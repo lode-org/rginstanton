@@ -56,7 +56,7 @@ class LinebResult:
 
     @property
     def log_rate_over_reactant(self) -> float:
-        """ln(k Z_r), or NaN when beads is 0."""
+        """Projected log flux, or NaN when beads is 0."""
 
     @property
     def search_counts(self) -> dict[str, int]: ...

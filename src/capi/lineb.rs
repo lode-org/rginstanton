@@ -89,7 +89,7 @@ pub struct RginstantonLinebResult {
     pub temperature: f64,
     /// Instanton temperature from the dynamics half period.
     pub temperature_dynamics: f64,
-    /// `ln(k Z_r)`, or NaN when `beads == 0`.
+    /// Projected log flux, or NaN when `beads == 0`.
     pub log_rate_over_reactant: f64,
     /// Optimizer steps completed.
     pub iterations: i64,

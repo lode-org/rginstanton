@@ -335,7 +335,7 @@ NB_MODULE(_core, m) {
                    "Instanton temperature from half_period_dynamics.")
       .def_prop_ro("log_rate_over_reactant",
                    [](const LinebResultPy &report) { return report.log_rate_over_reactant; },
-                   "ln(k Z_r), or NaN when beads is 0.")
+                   "Projected log flux, or NaN when beads is 0.")
       .def_prop_ro("search_counts", [](const LinebResultPy &r) {
           nb::dict d;
           d["training_evaluations"] = r.search.training_evaluations;

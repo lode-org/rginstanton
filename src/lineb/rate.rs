@@ -23,11 +23,16 @@
 //! absolute determinant and negative-mode count. An ill-conditioned
 //! bead pivot selects the dense orthogonal projection.
 //!
-//! The rate times the reactant partition function is Richardson's
+//! The projected flux uses Richardson's
 //! ring-polymer instanton expression (Int. Rev. Phys. Chem. 37, 171
 //! (2018), eq. 52), which is the harmonic quantum TST prefactor:
 //!
-//! `k Z_r = Λ_N^{−1} (β_N ℏ)^{−1} √B_N  Π' (β_N ℏ √|λ_k|)^{−1}  exp(−β_N U)`.
+//! `F = Λ_N^{−1} (β_N ℏ)^{−1} √B_N  Π' (β_N ℏ √|λ_k|)^{−1}  exp(−β_N U)`.
+//!
+//! With only the permutation mode projected out, `F = k Z_r`. For a free
+//! nonlinear molecule the primed product also excludes rigid motions.
+//! Recovering an absolute rate requires the rigid-body factors and the
+//! reactant normalization described in the LI-NEB guide.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
