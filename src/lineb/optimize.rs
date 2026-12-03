@@ -1131,15 +1131,11 @@ impl LinebSession {
             let x = trial.cartesian()?;
             let delta = &x - &start;
             let max_shift = delta
-                .rows()
-                .into_iter()
-                .flat_map(|r| {
-                    r.to_vec()
-                        .chunks_exact(3)
-                        .map(|v| v.iter().map(|a| a * a).sum::<f64>().sqrt())
-                        .collect::<Vec<_>>()
-                })
-                .fold(0., f64::max);
+                .as_slice()
+                .expect("contiguous Cartesian displacement")
+                .chunks_exact(3)
+                .map(|atom| atom.iter().map(|value| value * value).sum::<f64>().sqrt())
+                .fold(0.0, f64::max);
             if max_shift > self.config.max_move {
                 break;
             }

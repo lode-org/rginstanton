@@ -82,33 +82,23 @@ pub(crate) fn assemble<S: PointSurface>(
     restraint: EndpointRestraint,
     width: f64,
 ) -> Result<Option<Assembly>, SaddleError> {
-    let n = weighted.nrows();
-    let dof = weighted.ncols();
-    if n < 3 || dof != masses.dof() {
-        return Err(SaddleError::Shape("invalid LI-NEB band dimensions".into()));
-    }
-    // The surface sees the stored Cartesian geometries. Alignment is a
-    // gauge: the energy matches, and the force is rotated below. The images
-    // are independent, so they go to the surface as one batch and a
-    // provider may evaluate them concurrently.
-    let mut cartesian = Array2::zeros((n, dof));
-    for i in 0..n {
-        cartesian
-            .row_mut(i)
-            .assign(&masses.to_cartesian(weighted.row(i))?);
-    }
-    let observations = surface.eval_batch(cartesian.view())?;
-    assemble_measured(
-        masses,
-        weighted,
-        energy,
-        spring,
-        restraint,
-        width,
-        observations,
-    )
+    assemble_with(masses, weighted, energy, spring, restraint, width, || {
+        let (n, dof) = weighted.dim();
+        // The surface sees the stored Cartesian geometries. Alignment is a
+        // gauge: the energy matches, and the force is rotated below. The images
+        // are independent, so they go to the surface as one batch and a
+        // provider may evaluate them concurrently.
+        let mut cartesian = Array2::zeros((n, dof));
+        for i in 0..n {
+            cartesian
+                .row_mut(i)
+                .assign(&masses.to_cartesian(weighted.row(i))?);
+        }
+        surface.eval_batch(cartesian.view())
+    })
 }
 
+#[cfg(feature = "gpridge")]
 pub(crate) fn assemble_measured(
     masses: &Masses,
     weighted: ArrayView2<f64>,
@@ -117,6 +107,20 @@ pub(crate) fn assemble_measured(
     restraint: EndpointRestraint,
     width: f64,
     observations: Vec<(f64, Array1<f64>)>,
+) -> Result<Option<Assembly>, SaddleError> {
+    assemble_with(masses, weighted, energy, spring, restraint, width, || {
+        Ok(observations)
+    })
+}
+
+fn assemble_with(
+    masses: &Masses,
+    weighted: ArrayView2<f64>,
+    energy: f64,
+    spring: f64,
+    restraint: EndpointRestraint,
+    width: f64,
+    evaluate: impl FnOnce() -> Result<Vec<(f64, Array1<f64>)>, SaddleError>,
 ) -> Result<Option<Assembly>, SaddleError> {
     let n = weighted.nrows();
     let dof = weighted.ncols();
@@ -148,7 +152,7 @@ pub(crate) fn assemble_measured(
 
     let mut energies = Array1::zeros(n);
     let mut force = Array2::zeros((n, dof));
-
+    let observations = evaluate()?;
     if observations.len() != n {
         return Err(SaddleError::Shape(
             "the surface must return one observation per image".into(),
