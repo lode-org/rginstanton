@@ -47,6 +47,21 @@ uv pip install --python .venv/bin/python '.[rgpot]'
 .venv/bin/python examples/rgpot_surface.py
 ```
 
+With a cache-enabled rgpot Python build, attach its persistent result store to the potential. Here `atoms` and `coordinates` come from the dimer example.
+
+``` python
+from rgpot import LJPot, PotentialCache
+from rgpot.ase import RgpotCalculator
+from rginstanton.rgpot import rgpot_surface
+
+potential = LJPot()
+surface = rgpot_surface(atoms, RgpotCalculator(potential))
+cache = PotentialCache("lineb-results.db")
+potential.set_cache(cache)
+energies, gradients = surface(coordinates)
+computed, served = cache.counts()
+```
+
 The example evaluates two different argon dimer separations with rgpot's Lennard-Jones calculator. Use the returned callback as `surface` in `lineb_solve(..., batch_surface=True)` to evaluate a path.
 
 Rust callers can enable the `rgpot` Cargo feature and pass a configured `rgpot_core::engine::EnginePotential` to `RgpotSurface::new`. Its cell and atomic numbers are constant throughout a solve. The following example uses the rgpot classical engine built with the Meson option `-Dwith_cache=true`. The `ljcluster` builtin evaluates the argon dimer with an all-pairs kernel. The periodic `lj` builtin also requires a compatible linkcell shared library beside librgpot or in `RGPOT_LINKCELL_LIBRARY`. Set `RGPOT_SOURCE` to the rgpot source tree and `RGPOT_CLASSICAL_ENGINE` to the plugin file. The following commands encode the builtin potential and use a local cache:

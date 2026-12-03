@@ -77,6 +77,22 @@ uv pip install --python .venv/bin/python '.[rgpot]'
 .venv/bin/python examples/rgpot_surface.py
 #+end_src
 
+With a cache-enabled rgpot Python build, attach its persistent result store
+to the potential. Here =atoms= and =coordinates= come from the dimer example.
+
+#+begin_src python
+from rgpot import LJPot, PotentialCache
+from rgpot.ase import RgpotCalculator
+from rginstanton.rgpot import rgpot_surface
+
+potential = LJPot()
+surface = rgpot_surface(atoms, RgpotCalculator(potential))
+cache = PotentialCache("lineb-results.db")
+potential.set_cache(cache)
+energies, gradients = surface(coordinates)
+computed, served = cache.counts()
+#+end_src
+
 The example evaluates two different argon dimer separations with rgpot's
 Lennard-Jones calculator. Use the returned callback as =surface= in
 =lineb_solve(..., batch_surface=True)= to evaluate a path.
