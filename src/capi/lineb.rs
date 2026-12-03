@@ -658,6 +658,9 @@ pub unsafe extern "C" fn rginstanton_lineb_solve_counted_rate(
             rate_diagnostics,
             std::ptr::null(),
             std::ptr::null(),
+            0,
+            std::ptr::null(),
+            std::ptr::null(),
             std::ptr::null_mut(),
         )
     }
@@ -695,6 +698,9 @@ pub unsafe extern "C" fn rginstanton_lineb_solve_configured(
     rate_diagnostics: *mut RginstantonLinebRateDiagnostics,
     resolved_fields_json: *const std::ffi::c_char,
     atomic_numbers: *const i32,
+    n_frozen: i64,
+    frozen_atomic_numbers: *const i32,
+    frozen_positions: *const f64,
     diagnostics: *mut crate::gpridge::SearchDiagnostics,
 ) -> i32 {
     if resolved_fields_json.is_null() {
@@ -727,6 +733,9 @@ pub unsafe extern "C" fn rginstanton_lineb_solve_configured(
             rate_diagnostics,
             resolved_fields_json,
             atomic_numbers,
+            n_frozen,
+            frozen_atomic_numbers,
+            frozen_positions,
             diagnostics.cast(),
         )
     }
@@ -757,10 +766,20 @@ unsafe fn solve_inner(
     rate_diagnostics: *mut RginstantonLinebRateDiagnostics,
     fields: *const std::ffi::c_char,
     atomic_numbers: *const i32,
+    n_frozen: i64,
+    frozen_atomic_numbers: *const i32,
+    frozen_positions: *const f64,
     search: *mut c_void,
 ) -> i32 {
     #[cfg(not(feature = "gpridge"))]
-    let _ = (fields, atomic_numbers, search);
+    let _ = (
+        fields,
+        atomic_numbers,
+        n_frozen,
+        frozen_atomic_numbers,
+        frozen_positions,
+        search,
+    );
     #[cfg(feature = "gpridge")]
     let settings = if fields.is_null() {
         None
@@ -986,7 +1005,34 @@ unsafe fn solve_inner(
     #[cfg(feature = "gpridge")]
     if let Some(settings) = settings {
         let numbers = unsafe { slice::from_raw_parts(atomic_numbers, n_atoms_usize) };
-        if let Err(e) = session.propose_gpridge(&cs, numbers, &settings, max_steps_usize, search) {
+        let Ok(nf) = usize::try_from(n_frozen) else {
+            return RGINSTANTON_SHAPE;
+        };
+        if nf > i32::MAX as usize
+            || (nf > 0 && (frozen_atomic_numbers.is_null() || frozen_positions.is_null()))
+        {
+            set_last_error("invalid frozen environment");
+            return RGINSTANTON_SHAPE;
+        }
+        let (fixed, fixed_x) = if nf == 0 {
+            (&[][..], &[][..])
+        } else {
+            unsafe {
+                (
+                    slice::from_raw_parts(frozen_atomic_numbers, nf),
+                    slice::from_raw_parts(frozen_positions, nf * 3),
+                )
+            }
+        };
+        if let Err(e) = session.propose_gpridge(
+            &cs,
+            numbers,
+            fixed,
+            fixed_x,
+            &settings,
+            max_steps_usize,
+            search,
+        ) {
             return fail(&e);
         }
     }

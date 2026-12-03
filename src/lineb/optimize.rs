@@ -1058,6 +1058,8 @@ impl LinebSession {
         &mut self,
         surface: &S,
         numbers: &[i32],
+        fixed: &[i32],
+        fixed_positions: &[f64],
         settings: &crate::gpridge::SearchSettings,
         max_steps: usize,
         counts: &mut crate::gpridge::SearchDiagnostics,
@@ -1103,7 +1105,14 @@ impl LinebSession {
         if original <= 1.0 || max_steps == 0 {
             return Ok(());
         }
-        let model = crate::gpridge::Model::fit(numbers, start.view(), &measured, settings)?;
+        let model = crate::gpridge::Model::fit(
+            numbers,
+            fixed,
+            fixed_positions,
+            start.view(),
+            &measured,
+            settings,
+        )?;
         counts.model_fits += 1;
         counts.training_rows += measured.len() as i64;
         let mut trial = Self::new(

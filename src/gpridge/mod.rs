@@ -36,6 +36,7 @@ unsafe extern "C" {
         n: i32,
         numbers: *const i32,
         types: *const i32,
+        frozen: *const i32,
         positions: *const f64,
         settings: *const f64,
         iterations: i32,
@@ -90,13 +91,15 @@ pub(crate) struct Model {
 impl Model {
     pub(crate) fn fit(
         z: &[i32],
+        fixed: &[i32],
+        fixed_positions: &[f64],
         coords: ArrayView2<f64>,
         samples: &[(f64, Array1<f64>)],
         settings: &SearchSettings,
     ) -> Result<Self, SaddleError> {
         let (rows, dof) = coords.dim();
         let (n, k, d) = (
-            i32::try_from(z.len()),
+            i32::try_from(z.len().saturating_add(fixed.len())),
             i32::try_from(rows),
             i32::try_from(dof),
         );
@@ -107,7 +110,9 @@ impl Model {
         };
         if z.is_empty()
             || z.len().checked_mul(3) != Some(dof)
-            || z.iter().any(|i| !(1..=118).contains(i))
+            || fixed.len().checked_mul(3) != Some(fixed_positions.len())
+            || !fixed_positions.iter().all(|v| v.is_finite())
+            || z.iter().chain(fixed.iter()).any(|i| !(1..=118).contains(i))
             || samples.len() != rows
             || rows == 0
             || samples
@@ -118,10 +123,14 @@ impl Model {
                 "invalid GPRidge atomic data or gradient observations".into(),
             ));
         }
-        let mut species = z.to_vec();
+        let numbers = [z, fixed].concat();
+        let flags: Vec<i32> = (0..numbers.len())
+            .map(|i| i32::from(i >= z.len()))
+            .collect();
+        let mut species = numbers.clone();
         species.sort();
         species.dedup();
-        let types = z
+        let types = numbers
             .iter()
             .map(|a| species.binary_search(a).expect("atom species is present") as i32)
             .collect::<Vec<_>>();
@@ -135,12 +144,14 @@ impl Model {
         .map(|v| v.unwrap_or(f64::NAN));
         let x = coords.as_standard_layout();
         let x = x.as_slice().expect("contiguous band");
+        let reference = [&x[..dof], fixed_positions].concat();
         let ptr = unsafe {
             rginstanton_gp_create(
                 n,
-                z.as_ptr(),
+                numbers.as_ptr(),
                 types.as_ptr(),
-                x.as_ptr(),
+                flags.as_ptr(),
+                reference.as_ptr(),
                 p.as_ptr(),
                 settings.max_iterations.unwrap_or(0),
             )

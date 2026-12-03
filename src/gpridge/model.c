@@ -3,10 +3,11 @@
 #include <stddef.h>
 
 /* The installed C header determines both configuration layouts. */
-gpr_model_t rginstanton_gp_create(int n, const int *numbers, const int *types,
+gpr_model_t rginstanton_gp_create(int n, const int *numbers, const int *types, const int *frozen,
                                   const double *positions, const double *parameters, int max_iterations) {
     if (GPR_ABI_CHECK() != 0) return NULL;
     gpr_atoms_config_t ac = gpr_atoms_simple(n);
+    ac.is_frozen = frozen;
     ac.atomic_nrs = numbers;
     ac.atom_types = types;
     ac.positions = positions;

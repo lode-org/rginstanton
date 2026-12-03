@@ -323,7 +323,8 @@ rginstanton_status_t rginstanton_lineb_solve_configured(const rginstanton_lineb_
                                        rginstanton_lineb_counts_t *counts, int64_t *negative_modes, int64_t *modes,
                                        rginstanton_lineb_orbit_t *orbit, rginstanton_lineb_turning_t *turning,
                                        const double *image_hessian_step, rginstanton_lineb_rate_diagnostics_t *rate_diagnostics,
-                 const char *resolved_fields_json, const int32_t *atomic_numbers, rginstanton_lineb_search_diagnostics_t *search);
+                 const char *resolved_fields_json, const int32_t *atomic_numbers, int64_t n_frozen,
+                 const int32_t *frozen_atomic_numbers, const double *frozen_positions, rginstanton_lineb_search_diagnostics_t *search);
 
 #ifdef __cplusplus
 }
