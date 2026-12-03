@@ -98,20 +98,59 @@ jobs:
     needs: assets
     runs-on: ubuntu-latest
     environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Publish the tagged crate
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: verified-distributions
+          path: ${{ runner.temp }}/verified
+      - name: Check the registry version against the release asset
+        id: registry
         run: |
           version=${GITHUB_REF_NAME#v}
-          status=$(curl -sS -o crate.json -w '%{http_code}' -A 'rginstanton release' \
-            "https://crates.io/api/v1/crates/rginstanton/$version")
+          crate="rginstanton-$version.crate"
+          digest=$(sha256sum "$RUNNER_TEMP/verified/$crate" | cut -d' ' -f1)
+          url="https://crates.io/api/v1/crates/rginstanton/$version"
+          status=$(curl -sS --retry 3 -o "$RUNNER_TEMP/crate.json" -w '%{http_code}' -A 'rginstanton release' "$url")
           case "$status" in
-            200) jq -e --arg version "$version" '.version.num == $version' crate.json ;;
-            404) cargo publish --locked ;;
+            200) jq -e --arg digest "$digest" '.version.checksum == $digest' "$RUNNER_TEMP/crate.json" ;;
+            404) echo 'publish=true' >> "$GITHUB_OUTPUT" ;;
             *) echo "crates.io returned HTTP $status" >&2; exit 1 ;;
           esac
+      - if: steps.registry.outputs.publish == 'true'
+        uses: dtolnay/rust-toolchain@stable
+      - name: Compare the local Cargo archive with the release asset
+        if: steps.registry.outputs.publish == 'true'
+        run: |
+          crate="rginstanton-${GITHUB_REF_NAME#v}.crate"
+          cargo package --locked
+          cmp "target/package/$crate" "$RUNNER_TEMP/verified/$crate"
+      - name: Select registry authentication
+        id: credential
+        if: steps.registry.outputs.publish == 'true'
+        env:
+          FIRST_RELEASE_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          if [ -z "$FIRST_RELEASE_TOKEN" ]; then
+            echo 'trusted=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Obtain a short-lived registry credential
+        if: steps.credential.outputs.trusted == 'true'
+        uses: rust-lang/crates-io-auth-action@c6f97d42243bad5fab37ca0427f495c86d5b1a18
+        id: auth
+      - name: Publish and verify the tagged crate
+        if: steps.registry.outputs.publish == 'true'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          digest=$(sha256sum "$RUNNER_TEMP/verified/rginstanton-$version.crate" | cut -d' ' -f1)
+          cargo publish --locked
+          curl -fsS --retry 5 --retry-all-errors -A 'rginstanton release' \
+            "https://crates.io/api/v1/crates/rginstanton/$version" -o "$RUNNER_TEMP/crate.json"
+          jq -e --arg digest "$digest" '.version.checksum == $digest' "$RUNNER_TEMP/crate.json"
