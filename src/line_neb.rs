@@ -1105,7 +1105,8 @@ impl LineNebSession {
     /// an endpoint below the fixed energy. The message names that endpoint
     /// (`first` or `last`), `V - E`, and this one-based step.
     /// [`Self::endpoint_violation`] returns the same record, and the
-    /// session iteration does not advance. Also [`SaddleError::Shape`],
+    /// session iteration does not advance. A retry starts at the stored band
+    /// with the quick-min velocity reset. Also [`SaddleError::Shape`],
     /// [`SaddleError::NonFinite`], [`SaddleError::Solver`], and the errors
     /// of [`BandSurface::eval`].
     pub fn step<S: BandSurface>(&mut self, surface: &S) -> Result<LineNebReport, SaddleError> {
@@ -1157,30 +1158,33 @@ impl LineNebSession {
         let stored = match error.into_inner() {
             Ok(value) => value,
             Err(_) => {
-                self.solver.forget_evaluation();
+                self.solver.forget();
                 return Err(SaddleError::Invalid(
                     "a shared evaluation lock was poisoned".into(),
                 ));
             }
         };
         if let Some(err) = stored {
-            self.solver.forget_evaluation();
+            self.solver.forget();
             self.endpoint_violation = LineNebEndpointViolation::from_error(&err);
             return Err(err);
         }
-        stepped.map_err(|err| SaddleError::Solver(err.to_string()))?;
+        if let Err(err) = stepped {
+            self.solver.forget();
+            return Err(SaddleError::Solver(err.to_string()));
+        }
         let accepted = flat.clone();
         let accepted_q = flat
             .into_shape_with_order(shape)
             .map_err(|err| SaddleError::Shape(err.to_string()))?;
         if !accepted_q.iter().all(|v| v.is_finite()) {
-            self.solver.forget_evaluation();
+            self.solver.forget();
             return Err(SaddleError::NonFinite("LI-NEB step"));
         }
         let cached = match latest.into_inner() {
             Ok(value) => value,
             Err(_) => {
-                self.solver.forget_evaluation();
+                self.solver.forget();
                 return Err(SaddleError::Invalid(
                     "a shared evaluation lock was poisoned".into(),
                 ));
@@ -1194,7 +1198,7 @@ impl LineNebSession {
                     evaluation
                 }
                 Err(err) => {
-                    self.solver.forget_evaluation();
+                    self.solver.forget();
                     self.endpoint_violation = LineNebEndpointViolation::from_error(&err);
                     return Err(err);
                 }

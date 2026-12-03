@@ -882,3 +882,23 @@ fn the_opening_displacement_does_not_depend_on_where_the_saddle_sits() {
         );
     }
 }
+
+#[test]
+fn quick_min_restarts_from_the_stored_band_after_a_rejected_trial() {
+    let positions = array![
+        [-1.35, 0.0],
+        [-0.45, 0.05],
+        [0.0, 0.08],
+        [0.45, 0.05],
+        [1.35, 0.0]
+    ];
+    let config = below_energy_config(EndpointBelowEnergy::Strict);
+    let mut session = LineNebSession::new(config.clone(), positions).unwrap();
+    session.step(&ClampedEndpoints).unwrap();
+    let stored = session.positions();
+    session.step(&DropLastEndpoint).unwrap_err();
+    let mut restart = LineNebSession::new(config, stored).unwrap();
+    session.step(&ClampedEndpoints).unwrap();
+    restart.step(&ClampedEndpoints).unwrap();
+    assert_eq!(session.positions(), restart.positions());
+}
