@@ -49,12 +49,12 @@ uv pip install --python .venv/bin/python '.[rgpot]'
 
 The example evaluates two different argon dimer separations with rgpot's Lennard-Jones calculator. Use the returned callback as `surface` in `lineb_solve(..., batch_surface=True)` to evaluate a path.
 
-Rust callers can enable the `rgpot` Cargo feature and pass a configured `rgpot_core::engine::EnginePotential` to `RgpotSurface::new`. Its cell and atomic numbers are constant throughout a solve. The following example uses the rgpot classical engine built with the Meson option `-Dwith_cache=true`. Its Lennard-Jones backend needs the compatible linkcell shared library. Install it beside the rgpot library or set `RGPOT_LINKCELL_LIBRARY` to its absolute path. Set `RGPOT_SOURCE` to the rgpot source tree and `RGPOT_CLASSICAL_ENGINE` to the plugin file. The following commands encode the builtin potential and use a local cache:
+Rust callers can enable the `rgpot` Cargo feature and pass a configured `rgpot_core::engine::EnginePotential` to `RgpotSurface::new`. Its cell and atomic numbers are constant throughout a solve. The following example uses the rgpot classical engine built with the Meson option `-Dwith_cache=true`. The `ljcluster` builtin evaluates the argon dimer with an all-pairs kernel. The periodic `lj` builtin also requires a compatible linkcell shared library beside librgpot or in `RGPOT_LINKCELL_LIBRARY`. Set `RGPOT_SOURCE` to the rgpot source tree and `RGPOT_CLASSICAL_ENGINE` to the plugin file. The following commands encode the builtin potential and use a local cache:
 
 ``` bash
 RGPOT_LJ_PARAMS=lj.params
 RGPOT_CACHE=lj.cache
-printf '%s\n' '(name = "lj")' | capnp encode \
+printf '%s\n' '(name = "ljcluster")' | capnp encode \
     "$RGPOT_SOURCE/rgpot-core/schema/Potentials.capnp" BuiltinParams > "$RGPOT_LJ_PARAMS"
 cargo run --locked --release --features rgpot --example rgpot_surface -- \
     "$RGPOT_CLASSICAL_ENGINE" "$RGPOT_LJ_PARAMS" "$RGPOT_CACHE"
@@ -80,3 +80,20 @@ print(path.temperature, path.surface_calls)
 ```
 
 Here `eckart`, `images` and `np` come from the Python barrier example. The `eonLegacyIni` profile supplies its ħ and Boltzmann constant for energies in eV, lengths in Å and masses in amu. A direct `lineb_solve` call uses its explicit numerical constants and supports reduced units. A molecular calculation can select adjacent-image fits with `adjacent_alignment=True`. Molecular alignment requires a molecular mass mode. A configured zero `endpoint_kappa` or `image_hessian_step` selects the solver default. With zero beads the solve measures the optimized path and leaves the rate unavailable. The callback receives no rate geometries. A nonempty `result_cache` is passed to the provider through the caller's `configure_cache(path)` function.
+
+# Fit an LI band proposal with GPRidge
+
+Install the GPRidge C library, headers and pkg-config file. Build the optional path search and run the paired C example against a radial barrier with a fixed reference atom. The `mobile` argument gives the second atom a finite mass and runs the same comparison with two mobile atoms.
+
+``` bash
+cargo build --locked --release --features capi,gpridge
+cc -std=c11 -Iinclude examples/gpridge_search.c -Ltarget/release -lrginstanton -lm -o target/gpridge_search
+LD_LIBRARY_PATH="$PWD/target/release:$LD_LIBRARY_PATH" target/gpridge_search
+LD_LIBRARY_PATH="$PWD/target/release:$LD_LIBRARY_PATH" target/gpridge_search mobile
+```
+
+For a source installation without pkg-config, set `GPRIDGE_INCLUDE_DIR` to the directory containing `gpr/capi/gpridge_c.h` and `GPRIDGE_LIB_DIR` to the directory containing libgpridge. A Python source wheel enables the same backend with `pip install . -Ccmake.define.RGINSTANTON_GPRIDGE=ON`.
+
+Use `search_model = gpridge` in the rgconf `[Lineb]` section. Pass the mobile atomic numbers and any fixed atoms and their coordinates to the configured solver. Fixed reference atoms provide pair descriptors in an external field. A single free atom has no internal distances. The fixed-atom case requires a GPRidge atomic model that activates the supplied reference neighbors.
+
+The solver obtains energies and Cartesian gradients at the prepared physical seed, trains one GPRidge model, and optimizes a candidate on its predictions. It restricts the proposal displacement of each atom to the configured `max_move`. A candidate becomes the starting band for physical optimization only if its measured maximum force relative to the stopping tolerances improves and its interior images satisfy the fixed-energy constraint. All terminal convergence, clock, orbit and curvature evaluations use the physical provider. `LinebResult.search_counts` reports training and audit rows, model fits and predictions, trial iterations and accepted bands. Training acquisitions and audits also count toward the physical optimizer phase. Compare the observed physical totals for the particular problem.

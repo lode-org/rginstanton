@@ -1,4 +1,8 @@
+#if __has_include(<gpr/capi/gpridge_c.h>)
+#include <gpr/capi/gpridge_c.h>
+#else
 #include <gpr/capi/gpr_optim_c.h>
+#endif
 #include <math.h>
 #include <stddef.h>
 

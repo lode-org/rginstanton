@@ -18,17 +18,27 @@ fn build_gpridge() {
         env::var_os("GPRIDGE_INCLUDE_DIR"),
         env::var_os("GPRIDGE_LIB_DIR"),
     ) {
+        let modern = std::path::Path::new(&include)
+            .join("gpr/capi/gpridge_c.h")
+            .exists();
         shim.include(include);
         println!(
             "cargo:rustc-link-search=native={}",
             std::path::Path::new(&lib).display()
         );
-        println!("cargo:rustc-link-lib=gpr_optim");
+        println!(
+            "cargo:rustc-link-lib={}",
+            if modern { "gpridge" } else { "gpr_optim" }
+        );
     } else {
         let lib = pkg_config::Config::new()
-            .probe("gpr_optim")
-            .expect("install gpr_optim or set GPRIDGE_INCLUDE_DIR and GPRIDGE_LIB_DIR");
+            .probe("gpridge")
+            .or_else(|_| pkg_config::Config::new().probe("gpr_optim"))
+            .expect("install gpridge or set GPRIDGE_INCLUDE_DIR and GPRIDGE_LIB_DIR");
         for include in lib.include_paths {
+            let modern = std::path::Path::new(&include)
+                .join("gpr/capi/gpridge_c.h")
+                .exists();
             shim.include(include);
         }
     }

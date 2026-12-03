@@ -1126,7 +1126,9 @@ impl LinebSession {
         for _ in 0..max_steps {
             let result = trial.step(&model);
             counts.model_predictions = model.predictions.load(Ordering::Relaxed);
-            let report = result?;
+            let report = result.map_err(|err| {
+                SaddleError::Surface(format!("GPRidge band proposal failed: {err}"))
+            })?;
             counts.proposal_iterations += 1;
             let x = trial.cartesian()?;
             let delta = &x - &start;
