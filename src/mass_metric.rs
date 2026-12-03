@@ -20,7 +20,7 @@
 //!
 //! ```
 //! use ndarray::array;
-//! use rgsaddle::{MassMetric, MetricCovector, MetricPoint, MetricTangent, SaddleError};
+//! use rginstanton::{MassMetric, MetricCovector, MetricPoint, MetricTangent, SaddleError};
 //!
 //! let metric = MassMetric::coordinates(array![1.0, 4.0].view(), 2)?;
 //! let weighted = metric.weight_point(MetricPoint::new(array![2.0, 3.0].view()))?;

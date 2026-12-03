@@ -34,23 +34,22 @@ typedef enum {
   RGINSTANTON_NO_EVALUATION = -12,
   /**
    * A band step left the band unchanged while its largest force
-   * component is above force_tol; the band is unchanged. ABI minor 17.
+   * component is above force_tol; the band is unchanged.
    */
   RGINSTANTON_STALLED = -13,
-  /** The constrained-ensemble tail still drifts after equilibration. ABI minor 42. */
+  /** The constrained-ensemble tail still drifts after equilibration. */
   RGINSTANTON_NOT_EQUILIBRATED = -14,
-  /** The constrained-ensemble tail has too few effective samples. ABI minor 42. */
+  /** The constrained-ensemble tail has too few effective samples. */
   RGINSTANTON_INSUFFICIENT_EFFECTIVE_SAMPLES = -15,
   /**
    * A geodesic interpolation used all of its sweeps with an image still
-   * moving. The outputs hold the last iterate. ABI minor 64.
+   * moving. The outputs hold the last iterate.
    */
   RGINSTANTON_NOT_CONVERGED = -16,
   /**
    * A solution-landscape search met its node limit or its force-evaluation
    * limit. The report's counts are the nodes already accepted and the
    * evaluations already performed. Node and edge queries have no pathway.
-   * ABI minor 69.
    */
   RGINSTANTON_LANDSCAPE_BOUND = -17
 } rginstanton_status_t;
@@ -74,7 +73,7 @@ const char *rginstanton_last_error(void);
 #define RGINSTANTON_HAS_LINEB 1
 
 /**
- * Fixed-energy LI-NEB controls for rginstanton_lineb_solve, ABI minor 47.
+ * Fixed-energy LI-NEB controls for rginstanton_lineb_solve.
  * Initialize with rginstanton_lineb_config_default before changing fields.
  * Units are the caller's. opt_tol and perp_tol are absolute force norms
  * in mass-weighted coordinates.
@@ -119,7 +118,7 @@ rginstanton_status_t rginstanton_lineb_config_default(double opt_tol, double per
 
 /**
  * Optimize a fixed-energy tunneling path and optionally its harmonic
- * quantum TST rate, ABI minor 47. Positions are contiguous image, atom,
+ * quantum TST rate. Positions are contiguous image, atom,
  * xyz (n_images * n_atoms * 3). atom_masses holds n_atoms positive
  * masses: molecular 0 expands each mass to the three Cartesian
  * coordinates without rigid alignment; molecular 1 aligns every image
@@ -141,7 +140,7 @@ rginstanton_status_t rginstanton_lineb_solve(const rginstanton_lineb_config_t *c
                                        rginstanton_lineb_result_t *out);
 
 /** Solve with fixed endpoint coefficient κ. Pass NULL for the normalized
- * restraint. All other arguments follow rginstanton_lineb_solve. ABI minor 47. */
+ * restraint. All other arguments follow rginstanton_lineb_solve. */
 rginstanton_status_t rginstanton_lineb_solve_with_kappa(const rginstanton_lineb_config_t *cfg,
                                        int64_t n_images, int64_t n_atoms,
                                        const double *positions,
@@ -165,14 +164,14 @@ rginstanton_status_t rginstanton_lineb_solve_with_kappa(const rginstanton_lineb_
 #define RGINSTANTON_LINEB_INTERPOLATED_HESSIAN (1u << 4)
 /** Accept surface requests with multiple geometry rows in input order.
  * Both singleton and batched requests carry their row count in n_images.
- * LI-NEB call counts always count geometry rows. ABI minor 48. */
+ * LI-NEB call counts always count geometry rows. */
 #define RGINSTANTON_LINEB_BATCH_SURFACE (1u << 5)
 
 /** Optimize with a choice of initial path, convergence test, and
  * integrator. Combine RGINSTANTON_LINEB_LINEAR_SEED,
  * RGINSTANTON_LINEB_ENDPOINT_CONVERGENCE, and
- * RGINSTANTON_LINEB_PROJECTED_VERLET (ABI minor 47) in options, or pass
- * zero for the default behavior. ABI minor 47. */
+ * RGINSTANTON_LINEB_PROJECTED_VERLET in options, or pass
+ * zero for the default behavior. */
 rginstanton_status_t rginstanton_lineb_solve_options(const rginstanton_lineb_config_t *cfg,
                                        int64_t n_images, int64_t n_atoms,
                                        const double *positions,
@@ -188,7 +187,7 @@ typedef struct {
   int64_t seed, optimizer, preparation, quadrature, dynamics, rate;
 } rginstanton_lineb_counts_t;
 
-/** Same inputs as solve_options, with optional detailed counters. ABI minor 47. */
+/** Same inputs as solve_options, with optional detailed counters. */
 rginstanton_status_t rginstanton_lineb_solve_counted(const rginstanton_lineb_config_t *cfg,
                                        int64_t n_images, int64_t n_atoms,
                                        const double *positions,

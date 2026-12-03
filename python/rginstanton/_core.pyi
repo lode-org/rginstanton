@@ -95,11 +95,11 @@ class LinebResult:
 
     @property
     def optimizer_calls(self) -> int:
-        """Surface evaluations inside the optimizer."""
+        """Surface evaluations for seed preparation and optimizer steps."""
 
     @property
     def measure_calls(self) -> int:
-        """Surface evaluations of the action and period quadrature."""
+        """Surface evaluations for path preparation and quadrature."""
 
     @property
     def dynamics_calls(self) -> int:

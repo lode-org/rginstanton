@@ -314,9 +314,9 @@ NB_MODULE(_core, m) {
          "Energy and gradient evaluations of individual configurations, by phase.")
       .def_prop_ro("optimizer_calls",
                    [](const LinebResultPy &report) { return report.optimizer_calls; },
-                   "Surface evaluations inside the optimizer.")
+                   "Surface evaluations for seed preparation and optimizer steps.")
       .def_prop_ro("measure_calls", [](const LinebResultPy &report) { return report.measure_calls; },
-                   "Surface evaluations of the action and period quadrature.")
+                   "Surface evaluations for path preparation and quadrature.")
       .def_prop_ro("dynamics_calls",
                    [](const LinebResultPy &report) { return report.dynamics_calls; },
                    "Surface evaluations of the constrained dynamics.")

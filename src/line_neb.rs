@@ -385,7 +385,7 @@ fn segments(q: ArrayView2<'_, f64>) -> Result<(Vec<Array1<f64>>, Array1<f64>), S
 ///
 /// ```
 /// use ndarray::array;
-/// use rgsaddle::fixed_energy_action;
+/// use rginstanton::fixed_energy_action;
 /// let positions = array![[0.0], [1.0], [2.0]];
 /// let masses = array![1.0];
 /// let action = fixed_energy_action(
