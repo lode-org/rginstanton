@@ -17,8 +17,7 @@ jobs:
       - run: cargo run --locked --release --example eckart
       - run: cargo doc --locked --no-deps --features capi,rgpot
       - run: cargo package --locked
-      - if: github.event_name == 'release'
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: rginstanton-crate
           path: target/package/*.crate
