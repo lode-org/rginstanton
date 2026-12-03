@@ -1,0 +1,108 @@
+name: Publish distributions
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: distribute-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    uses: ./.github/workflows/ci.yml
+
+  stage:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: rginstanton-*
+          path: artifacts
+      - run: python3 scripts/stage_release.py "$GITHUB_REF_NAME" artifacts staging
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-distributions
+          path: staging/
+          if-no-files-found: error
+          overwrite: true
+
+  assets:
+    needs: stage
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: verified-distributions
+          path: staging
+      - name: Attach missing distributions and verify existing digests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME" > assets.json
+          for file in staging/*.crate staging/python/*; do
+            name=$(basename "$file")
+            if jq -e --arg name "$name" '.assets[] | select(.name == $name)' assets.json > existing.json; then
+              digest=$(sha256sum "$file" | cut -d' ' -f1)
+              jq -e --arg digest "sha256:$digest" '.digest == $digest' existing.json
+            else
+              gh release upload "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" "$file"
+            fi
+          done
+
+  pypi:
+    needs: assets
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: verified-distributions
+          path: staging
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
+        with:
+          packages-dir: staging/python
+          skip-existing: true
+
+      - name: Verify published file digests
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          curl -fsS --retry 5 --retry-all-errors \
+            "https://pypi.org/pypi/rginstanton/$version/json" -o published.json
+          for file in staging/python/*; do
+            digest=$(sha256sum "$file" | cut -d' ' -f1)
+            jq -e --arg name "$(basename "$file")" --arg digest "$digest" \
+              'any(.urls[]; .filename == $name and .digests.sha256 == $digest)' published.json
+          done
+
+  crates:
+    needs: assets
+    runs-on: ubuntu-latest
+    environment: crates-io
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Publish the tagged crate
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          status=$(curl -sS -o crate.json -w '%{http_code}' -A 'rginstanton release' \
+            "https://crates.io/api/v1/crates/rginstanton/$version")
+          case "$status" in
+            200) jq -e --arg version "$version" '.version.num == $version' crate.json ;;
+            404) cargo publish --locked ;;
+            *) echo "crates.io returned HTTP $status" >&2; exit 1 ;;
+          esac

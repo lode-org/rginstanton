@@ -4,6 +4,7 @@ on:
     branches: [main, develop]
   pull_request:
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 jobs:
@@ -16,6 +17,13 @@ jobs:
       - run: cargo run --locked --release --example eckart
       - run: cargo doc --locked --no-deps --features capi,rgpot
       - run: cargo package --locked
+      - if: github.event_name == 'release'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rginstanton-crate
+          path: target/package/*.crate
+          if-no-files-found: error
+          overwrite: true
   python:
     strategy:
       matrix:
@@ -64,3 +72,5 @@ jobs:
         with:
           name: rginstanton-python312-${{ matrix.os }}
           path: dist/*
+          if-no-files-found: error
+          overwrite: true
