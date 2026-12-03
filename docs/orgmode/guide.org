@@ -1,6 +1,17 @@
 #+TITLE: Install rginstanton and run an Eckart barrier
 #+OPTIONS: toc:nil num:nil
 
+* Obtain the source
+
+The development branch contains the standalone solver and its bindings.
+Record the commit used for each calculation alongside its settings and input geometry.
+
+#+begin_src sh
+git clone --branch develop https://github.com/lode-org/rginstanton.git
+cd rginstanton
+git rev-parse HEAD
+#+end_src
+
 * Build the Rust example
 
 From the source checkout, use a Rust toolchain supporting edition 2024 and Rust 1.88 or later. The lockfile records the numerical dependencies used in the examples.
@@ -16,6 +27,8 @@ mass-weighted path and reports the action, temperature and phase counters.
 The units in this example are reduced. When integrating a physical PES,
 supply consistent masses, coordinates, energies, Planck's constant and
 Boltzmann's constant.
+
+For this barrier the analytic action is $\pi/\sqrt{2}$ (about 2.22144) and the temperature is $1/(2\pi\sqrt{2})$ (about 0.11254). The reported values approach these limits as the numerical tolerances and quadrature are refined.
 
 To use the Rust library from another local project, run =cargo add rginstanton --path /path/to/rginstanton=. Implement =PointSurface::eval= with
 the potential energy and gradient at the supplied coordinates. See
@@ -60,6 +73,14 @@ per image for the transverse directions. Its NumPy callback supports a
 batch of images. The result contains the optimized path and temperature.
 =surface_calls["total"]= counts evaluated geometries even when the native
 solver requests several in one callback.
+
+With the inputs above, the Python example prints the following action and temperature in reduced units.
+
+#+begin_example
+Action 2.221443, temperature 0.112539
+#+end_example
+
+The following line breaks the surface requests down by phase. This example requests a path with zero rate beads, so its rate phase has zero calls.
 
 * Connect a native potential
 
