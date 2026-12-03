@@ -1,0 +1,52 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = [
+#   "pypandoc-binary==1.17",
+#   "shibuya==2026.1.9",
+#   "sphinx==8.2.3",
+#   "sphinxcontrib-bibtex==2.7.0",
+# ]
+# ///
+"""Export the Org manual and build a standalone version of the HTML site."""
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import tomllib
+
+import pypandoc
+
+DOCS = Path(__file__).resolve().parent
+ROOT = DOCS.parent
+
+
+def main():
+    version = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--version", default=version, help="version label shown in the manual")
+    parser.add_argument("--output", type=Path, required=True, help="HTML output directory")
+    parser.add_argument("--base-url", default="https://rginstanton.rgoswami.me/",
+                        help="absolute documentation root for canonical URLs")
+    args = parser.parse_args()
+    head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"],
+                          text=True, capture_output=True)
+    env = {**os.environ, "RGINSTANTON_DOC_REF": head.stdout.strip() or f"v{version}"}
+    with tempfile.TemporaryDirectory(prefix="rginstanton-docs-") as tmp:
+        source = Path(tmp) / "source"
+        source.mkdir()
+        for org in sorted((DOCS / "orgmode").glob("*.org")):
+            subprocess.run([pypandoc.get_pandoc_path(), "--from=org", "--to=rst",
+                            "--standalone", "--wrap=none", "--lua-filter", DOCS / "links.lua",
+                            "--output", source / org.with_suffix(".rst").name, org], env=env, check=True)
+        subprocess.run([sys.executable, "-m", "sphinx", "-W", "--keep-going",
+                        "-b", "html", "-c", DOCS, "-d", Path(tmp) / "doctrees",
+                        "-D", f"version={args.version}", "-D", f"release={args.version}",
+                        "-D", f"html_title=rginstanton {args.version}",
+                        "-D", f"html_baseurl={args.base_url.rstrip('/')}/",
+                        source, args.output.resolve()], check=True)
+
+
+if __name__ == "__main__":
+    main()

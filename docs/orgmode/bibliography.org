@@ -1,0 +1,6 @@
+#+TITLE: References
+#+OPTIONS: toc:nil num:nil
+
+#+begin_export rst
+.. bibliography::
+#+end_export
