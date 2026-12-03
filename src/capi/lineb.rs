@@ -41,7 +41,7 @@ impl PointSurface for LinebSurface {
     }
 }
 
-/// Fixed-energy LI-NEB controls for [`rginstanton_lineb_solve`] (ABI minor 47).
+/// Fixed-energy LI-NEB controls for [`rginstanton_lineb_solve`] (ABI 1.0).
 ///
 /// Field order matches `rginstanton_lineb_config_t` in `include/rginstanton.h`.
 /// Start from [`rginstanton_lineb_config_default`].
@@ -73,7 +73,7 @@ pub struct RginstantonLinebConfig {
 }
 
 /// Path, temperature and rate summary from [`rginstanton_lineb_solve`]
-/// (ABI minor 47).
+/// (ABI 1.0).
 ///
 /// Field order matches `rginstanton_lineb_result_t` in `include/rginstanton.h`.
 #[repr(C)]
@@ -103,12 +103,23 @@ pub struct RginstantonLinebResult {
     pub rate_calls: i64,
 }
 
+fn reject(status: i32, reason: &str) -> i32 {
+    set_last_error(reason);
+    status
+}
+
 fn config_from_c(cfg: &RginstantonLinebConfig) -> Result<LinebConfig, i32> {
     if cfg.quadrature_pairs < 1 {
-        return Err(RGINSTANTON_INVALID_PARAMETER);
+        return Err(reject(
+            RGINSTANTON_INVALID_PARAMETER,
+            "quadrature_pairs must be positive and fit in usize",
+        ));
     }
     let Some(pairs) = usize::try_from(cfg.quadrature_pairs).ok() else {
-        return Err(RGINSTANTON_INVALID_PARAMETER);
+        return Err(reject(
+            RGINSTANTON_INVALID_PARAMETER,
+            "quadrature_pairs must be positive and fit in usize",
+        ));
     };
     Ok(LinebConfig::new(cfg.opt_tol, cfg.perp_tol)
         .with_spring(cfg.spring)
@@ -136,7 +147,10 @@ fn masses_from_c(atom_masses: &[f64], molecular: i32) -> Result<Masses, i32> {
         2 => Masses::molecule(atom_masses)
             .map(|masses| masses.with_adjacent_alignment(true))
             .map_err(|err| fail(&err)),
-        _ => Err(RGINSTANTON_INVALID_PARAMETER),
+        _ => Err(reject(
+            RGINSTANTON_INVALID_PARAMETER,
+            "unknown molecular mass convention",
+        )),
     }
 }
 
@@ -145,7 +159,7 @@ fn as_i64(value: usize) -> i64 {
 }
 
 /// Fill `out` with the solver defaults for the given force tolerances
-/// (ABI minor 47).
+/// (ABI 1.0).
 ///
 /// # Safety
 /// `out` must be a valid writable pointer or null.
@@ -178,7 +192,7 @@ pub unsafe extern "C" fn rginstanton_lineb_config_default(
 }
 
 /// Optimize a fixed-energy tunneling path and optionally its HQ-TST rate
-/// (ABI minor 47).
+/// (ABI 1.0).
 ///
 /// Positions are contiguous image, atom, xyz (`n_images * n_atoms * 3`).
 /// `atom_masses` holds `n_atoms` positive masses: when `molecular` is 0
@@ -276,7 +290,7 @@ pub unsafe extern "C" fn rginstanton_lineb_solve_with_kappa(
 }
 
 /// Solve with configurable seed geometry, convergence, and integrator
-/// (ABI minor 47).
+/// (ABI 1.0).
 ///
 /// # Safety
 /// Pointer lifetimes and sizes follow [`rginstanton_lineb_solve_with_kappa`].
@@ -656,7 +670,7 @@ pub unsafe extern "C" fn rginstanton_lineb_solve_counted_rate(
             turning,
             image_hessian_step,
             rate_diagnostics,
-            std::ptr::null(),
+            None,
             std::ptr::null(),
             0,
             std::ptr::null(),
@@ -703,10 +717,6 @@ pub unsafe extern "C" fn rginstanton_lineb_solve_configured(
     frozen_positions: *const f64,
     diagnostics: *mut crate::gpridge::SearchDiagnostics,
 ) -> i32 {
-    if resolved_fields_json.is_null() {
-        set_last_error("configured search needs resolved fields");
-        return RGINSTANTON_INVALID_PARAMETER;
-    }
     unsafe {
         solve_inner(
             cfg,
@@ -731,7 +741,7 @@ pub unsafe extern "C" fn rginstanton_lineb_solve_configured(
             turning,
             image_hessian_step,
             rate_diagnostics,
-            resolved_fields_json,
+            Some(resolved_fields_json),
             atomic_numbers,
             n_frozen,
             frozen_atomic_numbers,
@@ -764,7 +774,7 @@ unsafe fn solve_inner(
     turning: *mut RginstantonLinebTurning,
     image_hessian_step: *const f64,
     rate_diagnostics: *mut RginstantonLinebRateDiagnostics,
-    fields: *const std::ffi::c_char,
+    fields: Option<*const std::ffi::c_char>,
     atomic_numbers: *const i32,
     n_frozen: i64,
     frozen_atomic_numbers: *const i32,
@@ -780,32 +790,6 @@ unsafe fn solve_inner(
         frozen_positions,
         search,
     );
-    #[cfg(feature = "gpridge")]
-    let settings = if fields.is_null() {
-        None
-    } else {
-        let Ok(json) = unsafe { std::ffi::CStr::from_ptr(fields) }.to_str() else {
-            set_last_error("resolved fields must contain UTF-8 JSON");
-            return RGINSTANTON_INVALID_PARAMETER;
-        };
-        match crate::gpridge::SearchSettings::from_fields(json) {
-            Ok(s) => s,
-            Err(e) => return fail(&e),
-        }
-    };
-    #[cfg(feature = "gpridge")]
-    let mut unused_diagnostics = crate::gpridge::SearchDiagnostics::default();
-    #[cfg(feature = "gpridge")]
-    let search = unsafe { search.cast::<crate::gpridge::SearchDiagnostics>().as_mut() }
-        .unwrap_or(&mut unused_diagnostics);
-    #[cfg(feature = "gpridge")]
-    {
-        *search = Default::default();
-        if settings.is_some() && atomic_numbers.is_null() {
-            set_last_error("GPRidge search needs atomic numbers");
-            return RGINSTANTON_INVALID_PARAMETER;
-        }
-    }
     let mut rate_diagnostics = unsafe { rate_diagnostics.as_mut() };
     let image_hessian_step = unsafe { image_hessian_step.as_ref() }.copied();
     if let Some(d) = rate_diagnostics.as_deref_mut() {
@@ -856,6 +840,34 @@ unsafe fn solve_inner(
     let counts = counts.unwrap_or(&mut discarded);
     *counts = RginstantonLinebCounts::default();
     clear_last_error();
+    #[cfg(feature = "gpridge")]
+    let mut unused_diagnostics = crate::gpridge::SearchDiagnostics::default();
+    #[cfg(feature = "gpridge")]
+    let search = unsafe { search.cast::<crate::gpridge::SearchDiagnostics>().as_mut() }
+        .unwrap_or(&mut unused_diagnostics);
+    #[cfg(feature = "gpridge")]
+    {
+        *search = Default::default();
+    }
+    #[cfg(feature = "gpridge")]
+    let settings = if let Some(fields) = fields {
+        if fields.is_null() {
+            return reject(
+                RGINSTANTON_INVALID_PARAMETER,
+                "configured search needs resolved fields",
+            );
+        }
+        let Ok(json) = unsafe { std::ffi::CStr::from_ptr(fields) }.to_str() else {
+            set_last_error("resolved fields must contain UTF-8 JSON");
+            return RGINSTANTON_INVALID_PARAMETER;
+        };
+        match crate::gpridge::SearchSettings::from_fields(json) {
+            Ok(s) => s,
+            Err(e) => return fail(&e),
+        }
+    } else {
+        None
+    };
     const LINEAR_SEED: u32 = 1;
     const ENDPOINT_CONVERGENCE: u32 = 2;
     const PROJECTED_VERLET: u32 = 4;
@@ -888,39 +900,62 @@ unsafe fn solve_inner(
         || atom_masses.is_null()
         || optimized_positions.is_null()
     {
-        return RGINSTANTON_INVALID_PARAMETER;
+        return reject(
+            RGINSTANTON_INVALID_PARAMETER,
+            "required LI configuration, position, mass or output position pointer is null",
+        );
     }
     if out.is_null() {
-        return RGINSTANTON_NULL_REPORT;
+        return reject(RGINSTANTON_NULL_REPORT, "LI result pointer is null");
     }
     let Some(f) = surface else {
-        return RGINSTANTON_NULL_SURFACE;
+        return reject(RGINSTANTON_NULL_SURFACE, "LI surface callback is null");
     };
     if n_images < 3 || n_atoms < 1 {
-        return RGINSTANTON_SHAPE;
+        return reject(
+            RGINSTANTON_SHAPE,
+            "LI needs at least three images and one atom",
+        );
     }
     if max_steps < 1 || beads < 0 || beads == 1 {
-        return RGINSTANTON_INVALID_PARAMETER;
+        return reject(
+            RGINSTANTON_INVALID_PARAMETER,
+            "positive maximum steps and either zero or at least two beads are required",
+        );
     }
     let Ok(n_images_usize) = usize::try_from(n_images) else {
-        return RGINSTANTON_SHAPE;
+        return reject(RGINSTANTON_SHAPE, "image count exceeds addressable memory");
     };
     let Ok(n_atoms_usize) = usize::try_from(n_atoms) else {
-        return RGINSTANTON_SHAPE;
+        return reject(RGINSTANTON_SHAPE, "atom count exceeds addressable memory");
     };
     let Ok(max_steps_usize) = usize::try_from(max_steps) else {
-        return RGINSTANTON_INVALID_PARAMETER;
+        return reject(
+            RGINSTANTON_INVALID_PARAMETER,
+            "optimizer step limit exceeds addressable memory",
+        );
     };
     let Ok(beads_usize) = usize::try_from(beads) else {
-        return RGINSTANTON_INVALID_PARAMETER;
+        return reject(
+            RGINSTANTON_INVALID_PARAMETER,
+            "bead count exceeds addressable memory",
+        );
     };
     let dof = match n_atoms_usize.checked_mul(3) {
         Some(dof) => dof,
-        None => return RGINSTANTON_SHAPE,
+        None => {
+            return reject(
+                RGINSTANTON_SHAPE,
+                "Cartesian coordinate count exceeds addressable memory",
+            );
+        }
     };
     if let Some(o) = orbit.as_deref() {
         let Some(n) = beads_usize.checked_mul(dof) else {
-            return RGINSTANTON_SHAPE;
+            return reject(
+                RGINSTANTON_SHAPE,
+                "orbit coordinates exceed addressable memory",
+            );
         };
         if std::alloc::Layout::array::<f64>(n).is_err()
             || ((!o.positions.is_null() || !o.gradients.is_null()) && o.capacity < n)
@@ -931,7 +966,12 @@ unsafe fn solve_inner(
     }
     let n_values = match n_images_usize.checked_mul(dof) {
         Some(n) if std::alloc::Layout::array::<f64>(n).is_ok() => n,
-        _ => return RGINSTANTON_SHAPE,
+        _ => {
+            return reject(
+                RGINSTANTON_SHAPE,
+                "input band coordinates exceed addressable memory",
+            );
+        }
     };
 
     // SAFETY: pointers non-null; lengths checked above.
@@ -987,6 +1027,52 @@ unsafe fn solve_inner(
         },
         batch: options & BATCH_SURFACE != 0,
     };
+    #[cfg(feature = "gpridge")]
+    let environment = if settings.is_some() {
+        if atomic_numbers.is_null() {
+            return reject(
+                RGINSTANTON_INVALID_PARAMETER,
+                "GPRidge search needs atomic numbers",
+            );
+        }
+        let Ok(nf) = usize::try_from(n_frozen) else {
+            return reject(RGINSTANTON_SHAPE, "negative frozen atom count");
+        };
+        let Some(values) = nf.checked_mul(3) else {
+            return reject(
+                RGINSTANTON_SHAPE,
+                "frozen coordinates exceed addressable memory",
+            );
+        };
+        if nf
+            .checked_add(n_atoms_usize)
+            .is_none_or(|n| n > i32::MAX as usize)
+            || std::alloc::Layout::array::<f64>(values).is_err()
+            || (nf > 0 && (frozen_atomic_numbers.is_null() || frozen_positions.is_null()))
+        {
+            return reject(RGINSTANTON_SHAPE, "invalid frozen environment");
+        }
+        let numbers = unsafe { slice::from_raw_parts(atomic_numbers, n_atoms_usize) };
+        let (fixed, fixed_x) = if nf == 0 {
+            (&[][..], &[][..])
+        } else {
+            unsafe {
+                (
+                    slice::from_raw_parts(frozen_atomic_numbers, nf),
+                    slice::from_raw_parts(frozen_positions, values),
+                )
+            }
+        };
+        if numbers.iter().chain(fixed).any(|&z| z <= 0) || fixed_x.iter().any(|x| !x.is_finite()) {
+            return reject(
+                RGINSTANTON_INVALID_PARAMETER,
+                "atomic numbers must be positive and frozen positions finite",
+            );
+        }
+        Some((numbers, fixed, fixed_x))
+    } else {
+        None
+    };
     let config = config
         .with_endpoint_convergence(endpoint_convergence)
         .with_projected_verlet(projected_verlet)
@@ -1004,26 +1090,7 @@ unsafe fn solve_inner(
     };
     #[cfg(feature = "gpridge")]
     if let Some(settings) = settings {
-        let numbers = unsafe { slice::from_raw_parts(atomic_numbers, n_atoms_usize) };
-        let Ok(nf) = usize::try_from(n_frozen) else {
-            return RGINSTANTON_SHAPE;
-        };
-        if nf > i32::MAX as usize
-            || (nf > 0 && (frozen_atomic_numbers.is_null() || frozen_positions.is_null()))
-        {
-            set_last_error("invalid frozen environment");
-            return RGINSTANTON_SHAPE;
-        }
-        let (fixed, fixed_x) = if nf == 0 {
-            (&[][..], &[][..])
-        } else {
-            unsafe {
-                (
-                    slice::from_raw_parts(frozen_atomic_numbers, nf),
-                    slice::from_raw_parts(frozen_positions, nf * 3),
-                )
-            }
-        };
+        let (numbers, fixed, fixed_x) = environment.expect("checked GPRidge environment");
         let seed_requests = cs.callback.rows.load(std::sync::atomic::Ordering::Relaxed);
         if let Err(e) = session.propose_gpridge(
             &cs,
