@@ -47,7 +47,7 @@ A Python call with =beads=0= requests a path. A positive bead count
 requests the rate. =return_orbit=True= returns the Cartesian bead
 positions and measured gradients. =LinebResult.surface_calls= separates
 optimization, path preparation, quadrature, dynamics and rate
-evaluations. The rate field =rate_evaluations= distinguishes curvature
+evaluations. The fields =curvature_evaluations= and =bead_evaluations= distinguish curvature
 and bead work when the chosen native call supplies that breakdown.
 Provider cache counters report computed and served results at a separate
 boundary. Geometry evaluations can be served without another physical
