@@ -19,7 +19,10 @@ lineb-interpolated-hessian = []
 lineb-oracle = ["lineb-interpolated-hessian"]
 par = ["dep:rayon", "rgmin/par"]
 
+rgpot = ["dep:rgpot-core"]
+
 [dependencies]
+rgpot-core = { version = "3.8", default-features = false, features = ["engine"], optional = true }
 rgsaddle = { version = "0.8", default-features = false }
 rgmin = "=0.9.0"
 ndarray = "0.17"
@@ -47,3 +50,7 @@ features = ["capi"]
 [[test]]
 name = "lineb_abi"
 required-features = ["capi"]
+
+[[example]]
+name = "rgpot_surface"
+required-features = ["rgpot"]
