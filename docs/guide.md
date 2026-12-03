@@ -57,3 +57,22 @@ cargo run --locked --release --features rgpot --example rgpot_surface -- \
 ```
 
 It evaluates one geometry twice. A fresh cache on an engine that supports native caching reports one computed and one served result. Take counter differences on the same engine handle to isolate the cost of successive solves.
+
+# Use a typed configuration profile
+
+The optional Python integration reads the same canonical LI settings that rgconf resolves for a client. Install a version of rgconf providing `resolve_ini_fields`. Supply the band coordinates in the same atom order as the callback and masses. For a path-only atomistic calculation:
+
+``` python
+from rginstanton import lineb_solve_from_ini
+
+settings = """[Main]
+job = lineb
+[Lineb]
+energy = 0.25
+beads = 0
+"""
+path = lineb_solve_from_ini(eckart, images, np.ones(1), settings)
+print(path.temperature, path.surface_calls)
+```
+
+Here `eckart`, `images` and `np` come from the Python barrier example. The `eonLegacyIni` profile supplies its ħ and Boltzmann constant for energies in eV, lengths in Å and masses in amu. A direct `lineb_solve` call uses its explicit numerical constants and supports reduced units. A molecular calculation can select adjacent-image fits with `adjacent_alignment=True`. Molecular alignment requires a molecular mass mode. A configured zero `endpoint_kappa` or `image_hessian_step` selects the solver default. With zero beads the solve measures the optimized path and leaves the rate unavailable. The callback receives no rate geometries. A nonempty `result_cache` is passed to the provider through the caller's `configure_cache(path)` function.
