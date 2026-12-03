@@ -7,3 +7,7 @@ include/rgbind/rgbind.hpp
 The rgsaddle dependency includes eOn band mechanics (BSD-3-Clause) and a
 Nichols update derived from i-PI (MIT). Their upstream notices are retained
 in eOn-BSD-3-Clause.txt and i-PI-MIT.txt.
+
+The Python extension links nanobind 3.1.0 and uses its bundled robin-map
+1.4.0 headers. Their notices are in nanobind-BSD-3-Clause.txt and
+robin-map-MIT.txt.
