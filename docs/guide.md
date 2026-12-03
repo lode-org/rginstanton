@@ -41,11 +41,21 @@ The consumer evaluates an analytic barrier, runs the counted solve and checks th
 
 # Install the Python bindings
 
-Python 3.10 or later, a C++ compiler, CMake and the Rust toolchain are needed to build from source. The build backend installs nanobind. From a checkout, use an isolated Python environment:
+The 0.1.0 distribution builds CPython 3.12 wheels for Linux x86-64 (glibc 2.28 or later), macOS 26 or later on Apple silicon, and 64-bit x86 Windows. Use the wheel in a clean environment and run the example from the tagged checkout above:
 
 ``` bash
-uv venv .venv
-uv pip install --python .venv/bin/python .
+uv venv --python 3.12 .venv
+uv pip install --python .venv --only-binary=:all: rginstanton==0.1.0
+uv run --no-project --python .venv examples/eckart.py
+```
+
+To build from the tagged checkout, use Python 3.10 or later with its development headers, a C++ compiler, CMake 3.22 or later and Rust 1.88 or later. On Ubuntu, `python3-dev` provides the headers for the system Python. For a different interpreter, install its matching development package. CMake needs the `Development.Module` component to compile the extension. The Python build backend installs nanobind.
+
+From the checkout on Linux or macOS, use the standard library to create an environment and build the binding with pip:
+
+``` bash
+python3 -m venv .venv
+.venv/bin/python -m pip install .
 .venv/bin/python examples/eckart.py
 ```
 

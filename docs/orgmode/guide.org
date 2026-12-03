@@ -69,13 +69,19 @@ uv pip install --python .venv --only-binary=:all: rginstanton==0.1.0
 uv run --no-project --python .venv examples/eckart.py
 #+end_src
 
-Python 3.10 or later, a C++ compiler, CMake and the Rust toolchain are
-needed to build from source. The build backend installs nanobind. From a
-checkout, use an isolated Python environment:
+To build from the tagged checkout, use Python 3.10 or later with its
+development headers, a C++ compiler, CMake 3.22 or later and Rust 1.88
+or later. On Ubuntu, =python3-dev= provides the headers for the system
+Python. For a different interpreter, install its matching development
+package. CMake needs the =Development.Module= component to compile the
+extension. The Python build backend installs nanobind.
+
+From the checkout on Linux or macOS, use the standard library to create
+an environment and build the binding with pip:
 
 #+begin_src sh
-uv venv .venv
-uv pip install --python .venv/bin/python .
+python3 -m venv .venv
+.venv/bin/python -m pip install .
 .venv/bin/python examples/eckart.py
 #+end_src
 
