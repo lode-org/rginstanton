@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -19,6 +20,37 @@ namespace nb = nanobind;
 namespace {
 using Matrix = nb::ndarray<const double, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
 using Vector = nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+template <typename Array>
+Array callback_array(nb::handle value, const char *name, std::initializer_list<std::size_t> shape) {
+  Array array;
+  if (!nb::try_cast(value, array, false)) {
+    nb::ndarray<nb::ro, nb::device::cpu> source;
+    const std::string label = std::string("surface callback ") + name;
+    if (!nb::try_cast(value, source, false))
+      throw std::invalid_argument(label + " must be a CPU array");
+    using Code = nb::dlpack::dtype_code;
+    const auto dtype = source.dtype();
+    const auto code = static_cast<Code>(dtype.code);
+    if (dtype.lanes != 1 || (code != Code::Int && code != Code::UInt && code != Code::Float &&
+                             code != Code::Bfloat))
+      throw std::invalid_argument(label + " must have a real numeric dtype");
+    if (source.ndim() != shape.size())
+      throw std::invalid_argument(label + " needs " + std::to_string(shape.size()) +
+                                  " dimensions, received " + std::to_string(source.ndim()));
+    if (!nb::try_cast(value, array))
+      throw std::invalid_argument(label + " cannot be converted to contiguous CPU float64");
+  }
+  std::size_t axis = 0;
+  for (const auto extent : shape) {
+    if (array.shape(axis) != extent)
+      throw std::invalid_argument(std::string("surface callback ") + name + " axis " +
+                                  std::to_string(axis) + " needs length " + std::to_string(extent) +
+                                  ", received " + std::to_string(array.shape(axis)));
+    ++axis;
+  }
+  return array;
+}
+
 void copy_callback_result(nb::object result, std::size_t rows, std::size_t dof, double *e, double *g) {
   if (!nb::isinstance<nb::tuple>(result)) {
     throw std::invalid_argument("surface callback must return (energy, gradient)");
@@ -27,13 +59,8 @@ void copy_callback_result(nb::object result, std::size_t rows, std::size_t dof, 
   if (pair.size() != 2) {
     throw std::invalid_argument("surface callback must return (energy, gradient)");
   }
-  auto energy = nb::cast<nb::ndarray<const double, nb::ndim<1>, nb::c_contig>>(pair[0]);
-  auto gradient = nb::cast<nb::ndarray<const double, nb::ndim<2>, nb::c_contig>>(pair[1]);
-  if (static_cast<std::size_t>(energy.shape(0)) != rows ||
-      static_cast<std::size_t>(gradient.shape(0)) != rows ||
-      static_cast<std::size_t>(gradient.shape(1)) != dof) {
-    throw std::invalid_argument("surface callback arrays do not match the position");
-  }
+  const auto energy = callback_array<Vector>(pair[0], "energy", {rows});
+  const auto gradient = callback_array<Matrix>(pair[1], "gradient", {rows, dof});
   std::memcpy(e, energy.data(), rows * sizeof(double));
   std::memcpy(g, gradient.data(), rows * dof * sizeof(double));
 }
@@ -162,8 +189,8 @@ LinebResultPy lineb_solve_python(nb::callable fn, Matrix positions, Vector atom_
   if (max_steps < 1) {
     throw nb::value_error("max_steps must be positive");
   }
-  if (beads < 0) {
-    throw nb::value_error("beads must be non-negative");
+  if (beads < 0 || beads == 1) {
+    throw nb::value_error("beads must be zero or at least two");
   }
 
   rginstanton_lineb_config_t cfg{};
@@ -197,6 +224,8 @@ LinebResultPy lineb_solve_python(nb::callable fn, Matrix positions, Vector atom_
     descriptor.positions = orbit.positions.data();
     descriptor.gradients = orbit.gradients.data();
   }
+  const std::vector<double> seed(positions.data(), positions.data() + count);
+  const std::vector<double> masses(atom_masses.data(), atom_masses.data() + n_atoms);
   std::vector<double> optimized(count, 0.0);
   rginstanton_lineb_result_t result{};
   std::int64_t negative_modes = -1, modes = -1;
@@ -212,7 +241,7 @@ LinebResultPy lineb_solve_python(nb::callable fn, Matrix positions, Vector atom_
                              (interpolated_force_clock ? RGINSTANTON_LINEB_INTERPOLATED_FORCE_CLOCK : 0u) |
                              (interpolated_hessian ? RGINSTANTON_LINEB_INTERPOLATED_HESSIAN : 0u) |
                              (batch_surface ? RGINSTANTON_LINEB_BATCH_SURFACE : 0u);
-    auto arguments = std::make_tuple(&cfg, n_images, n_atoms, positions.data(), atom_masses.data(),
+    auto arguments = std::make_tuple(&cfg, n_images, n_atoms, seed.data(), masses.data(),
                                   molecular ? (adjacent_alignment ? RGINSTANTON_LINEB_MASSES_MOLECULE_ADJACENT : RGINSTANTON_LINEB_MASSES_MOLECULE) : RGINSTANTON_LINEB_MASSES_COORDINATES, energy, max_steps, beads, python_surface,
                                   &state, optimized.data(), &result, endpoint_kappa ? &*endpoint_kappa : nullptr, options, &counts, &negative_modes, &modes, out.orbit ? &descriptor : nullptr, &out.turning, image_hessian_step ? &*image_hessian_step : nullptr, &out.rate_diagnostics);
 #ifdef RGINSTANTON_WITH_GPRIDGE
