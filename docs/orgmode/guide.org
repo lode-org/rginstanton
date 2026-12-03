@@ -32,7 +32,7 @@ For this barrier the analytic action is $\pi/\sqrt{2}$ (about 2.22144) and the t
 
 To use the Rust library from another local project, run =cargo add rginstanton --path /path/to/rginstanton=. Implement =PointSurface::eval= with
 the potential energy and gradient at the supplied coordinates. See
-[[file:../examples/eckart.rs][the complete Rust example]].
+[[file:../../examples/eckart.rs][the complete Rust example]].
 
 * Install the C ABI
 
