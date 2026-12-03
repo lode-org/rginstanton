@@ -100,7 +100,13 @@ It evaluates one geometry twice. A fresh cache on an engine that supports native
 
 # Use a typed configuration profile
 
-The optional Python integration reads the same canonical LI settings that rgconf resolves for a client. Install a version of rgconf providing `resolve_ini_fields`. Supply the band coordinates in the same atom order as the callback and masses. For a path-only atomistic calculation:
+The optional Python integration uses rgconf to validate the INI and resolve aliases, units and profile defaults. For a direct LI search, install the Python binding from the rgconf 0.1.0 release:
+
+``` sh
+uv pip install --python .venv/bin/python 'rgconf @ git+https://github.com/OmniPotentRPC/rgconf.git@v0.1.0#subdirectory=python'
+```
+
+Supply the band coordinates in the same atom order as the callback and masses. For a path-only atomistic calculation:
 
 ``` python
 from rginstanton import lineb_solve_from_ini
@@ -130,7 +136,7 @@ LD_LIBRARY_PATH="$PWD/target/release:$LD_LIBRARY_PATH" target/gpridge_search mob
 
 For a source installation without pkg-config, set `GPRIDGE_INCLUDE_DIR` to the directory containing `gpr/capi/gpridge_c.h` and `GPRIDGE_LIB_DIR` to the directory containing libgpridge. A Python source wheel enables the same backend with `pip install . -Ccmake.define.RGINSTANTON_GPRIDGE=ON`.
 
-Use `search_model = gpridge` in the rgconf `[Lineb]` section. Pass the mobile atomic numbers and any fixed atoms and their coordinates to the configured solver. Fixed reference atoms provide pair descriptors in an external field. A single free atom has no internal distances. The fixed-atom case requires a GPRidge atomic model that activates the supplied reference neighbors.
+A configured GPRidge search requires a version of rgconf that provides `resolve_lineb_ini_fields`. Use `search_model = gpridge` in the rgconf `[Lineb]` section. Pass the mobile atomic numbers and any fixed atoms and their coordinates to the configured solver. Fixed reference atoms provide pair descriptors in an external field. A single free atom has no internal distances. The fixed-atom case requires a GPRidge atomic model that activates the supplied reference neighbors.
 
 Set `[band] max_inner_iter` to limit model-based optimizer steps. Its canonical key is `gpridge.bandExtensions.maxInnerIterations`. A limit of zero leaves the physical optimization unchanged and makes no training acquisitions. The separate `surrogateGp.maxIterations` limits the GPRidge hyperparameter fit.
 
