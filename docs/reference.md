@@ -6,17 +6,17 @@ Python atom masses contain one positive value per atom. Rust `Masses` supports C
 
 # Path construction and convergence
 
-| Rust entry point                        | Purpose                                                                                      |
-|-----------------------------------------|----------------------------------------------------------------------------------------------|
-| `LinebConfig::new`                      | Set optimization tolerances on the path drive and perpendicular component.                   |
-| `LinebSession::new`                     | Start from prepared image coordinates at the target energy.                                  |
-| `LinebSession::from_seed`               | Clip a supplied path against the target energy to locate both turning sides.                 |
-| `LinebSession::run`                     | Advance the optimization to convergence or its step limit. Check the returned status.        |
-| `LinebSession::path`                    | Measure action, period, temperature and phase costs on the optimized band.                   |
-| `continue_from_mep_with_observer`       | Follow a descending ladder, observing completed energy levels.                               |
-| `continue_from_path_with_observer`      | Continue an existing path from its recorded energy.                                          |
-| `fixed_energy_action_force`             | Evaluate the segment action and its image force for the alternative line-NEB discretization. |
-| `FixedEnergyTrajectory::from_gradients` | Construct the imaginary-time trajectory from measured image gradients.                       |
+| Rust entry point                        | Purpose                                                                                                |
+|-----------------------------------------|--------------------------------------------------------------------------------------------------------|
+| `LinebConfig::new`                      | Set optimization tolerances on the path drive and perpendicular component.                             |
+| `LinebSession::new`                     | Start from prepared image coordinates at the target energy.                                            |
+| `LinebSession::from_seed`               | Clip a supplied path against the target energy to locate both turning sides.                           |
+| `LinebSession::run`                     | Advance the optimization to convergence or its step limit. Check the returned status.                  |
+| `LinebSession::path`                    | Measure action, period, temperature and phase costs on the optimized band.                             |
+| `continue_from_mep_with_observer`       | Follow a descending ladder, observing completed energy levels.                                         |
+| `continue_from_path_with_observer`      | Continue an existing path from its recorded energy.                                                    |
+| `fixed_energy_action_force`             | Return the Cartesian action force with zero endpoint rows for the alternative line-NEB discretization. |
+| `FixedEnergyTrajectory::from_gradients` | Construct the imaginary-time trajectory from measured image gradients.                                 |
 
 # Rates and their diagnostics
 

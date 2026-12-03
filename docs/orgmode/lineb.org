@@ -41,7 +41,7 @@ can admit different force imbalances across images or atoms. This
 conversion applies to interior images. Check the physical residual on
 the equal-time orbit separately, including at both turns.
 
-The default endpoint restraint has magnitude =endpoint_scale |V − E| / |∇V|= in mass-weighted coordinates. To use a constant coefficient as in Eqs. (19) and (21), set =with_endpoint_kappa(kappa)= in Rust, pass =endpoint_kappa= to Python, or call ~rginstanton_lineb_solve_with_kappa~ from C. Its force magnitude is =kappa |V − E|=. Express the coefficient and the spring constant in the units of the action and coordinates used by the solver.
+The default endpoint restraint has magnitude =endpoint_scale |V − E| / |M^(−1/2) ∇V|=, where the gradient is taken in Cartesian coordinates and M is the diagonal mass matrix. To use a constant coefficient as in Eqs. (19) and (21), set =with_endpoint_kappa(kappa)= in Rust, pass =endpoint_kappa= to Python, or call ~rginstanton_lineb_solve_with_kappa~ from C. Its force magnitude is =kappa |V − E|=. Express the coefficient and the spring constant in the units of the action and coordinates used by the solver.
 
 =Masses::coordinates= takes one mass per coordinate and leaves rigid motions alone. Use it for atoms in an external field, such as adsorbates over a fixed slab. =Masses::molecule= takes one mass per atom for a free molecule. It centers each image and fits it to the first image by a mass-weighted quaternion rotation. =Masses::with_adjacent_alignment(true)= fits each image to the preceding aligned image instead. Each chord then has the minimum length over relative rigid motions, so reversing the band preserves its discrete action. =Masses= stores a =MassMetric=. Both constructors refuse a mass that is not finite and positive. The metric multiplies a =MetricPoint= and a =MetricTangent= by the square root of the mass and divides a =MetricCovector= by it.
 
@@ -62,8 +62,7 @@ tangent estimates can differ for a curved path at finite image spacing.
 The clock interpolates the projected forces with a cubic
 spline in arc length and integrates the resulting one-dimensional
 motion by velocity Verlet. The period, temperature, equally spaced
-replicas and rate all use this orbit. Both reported periods agree by
-construction when the independent dynamics fields are requested.
+replicas and rate all use this orbit. In this mode the dynamics fields report the same velocity-Verlet period and temperature.
 
 The spline force can integrate to nonzero work between the two
 optimized turning images. The solver launches at rest from the end
@@ -153,14 +152,14 @@ additional curvature measurements and also lets the optimized path change.
 
 For an electronic-structure potential, =hqtst_rate_interpolated_hessian_with_step(surface, path, beads, step)= uses the same Cartesian displacement for every atom. Halving the displacement tests the sensitivity of the fluctuation spectrum to gradient noise. The result records =image_hessian_displacement= in the surface's length units and =negative_modes= on the gauge-deflated ring. A first-order instanton has one unstable mode.
 
-With the =lineb-oracle= feature, =cartesian_image_hessian(surface, cartesian, step)= measures one Cartesian energy Hessian. It evaluates the positive and negative displacement along each coordinate in one ordered batch. The matrix contains the raw gradient differences before symmetrization or mass weighting.
+With the =lineb-oracle= feature, =cartesian_image_hessian(surface, cartesian, step)= measures one Cartesian energy Hessian. It evaluates the positive and negative displacement along each coordinate in one ordered batch. Each column contains the central gradient difference divided by twice the displacement. The resulting Cartesian Hessian is unsymmetrized.
 
 =hqtst_rate_from_image_hessians(surface, path, beads, blocks)= takes one Cartesian energy Hessian per path image in path order. Evaluate each block at the corresponding row of =path.cartesian=, using the same Cartesian axes and atom order. For a free molecule these rows contain the aligned geometries. If an external calculator rotates a molecule to its own axes, rotate the Hessian back to the axes of that row before supplying it. The library mass weights the blocks and interpolates them onto the ring. It issues =beads= additional geometry requests for the replica energies. Measure the cost of the supplied blocks at their provider. For finite differences the cost is =2 * dof * images + beads= geometry requests. A surface implementing =PointSurface::eval_batch= can evaluate the independent displacements for each image and the replica energies in parallel. Return the results in input row order.
 
 * Python
-=LinebResult.surface_calls= gives integer configuration evaluations for =seed=, =optimization=, =path_preparation=, =quadrature=, =dynamics= and =rate=. Their sum is =total=. The rate entry is zero on a path-only run. In C, pass a =rginstanton_lineb_counts_t= to =rginstanton_lineb_solve_counted= (ABI minor 47). The combined =optimizer_calls= and =measure_calls= on the original result remain available.
+=LinebResult.surface_calls= gives integer configuration evaluations for =seed=, =optimization=, =path_preparation=, =quadrature=, =dynamics= and =rate=. Their sum is =total=. The rate entry is zero on a path-only run. In C, pass a =rginstanton_lineb_counts_t= to =rginstanton_lineb_solve_counted=. The combined =optimizer_calls= and =measure_calls= on the original result remain available.
 
-=rginstanton.lineb_solve(surface, positions, atom_masses, energy, opt_tol, perp_tol, molecular=False, max_steps=1000, beads=0, ...)= is the run-to-completion binding (=howto/python=). =positions= is =(n_images, 3N)=, =atom_masses= is one mass per atom, and =surface(x)= is the one-image =(energy, gradient)= callback used by =connect=. =molecular=False= expands each atom mass to three coordinates; =molecular=True= aligns the free molecule. =beads=0= returns the path only with =log_rate_over_reactant= set to NaN. =LinebResult= exposes the optimized =positions=, the quadrature temperature =temperature= and the constrained-dynamics estimate =temperature_dynamics=, their half periods, the log rate, and the per-phase call counts. A calculator exception propagates; an unconverged search raises with the C status.
+=rginstanton.lineb_solve(surface, positions, atom_masses, energy, opt_tol, perp_tol, molecular=False, max_steps=1000, beads=0, ...)= runs the path and any requested rate calculation. =positions= is =(n_images, 3N)=, =atom_masses= is one mass per atom, and the callback receives a matrix with one Cartesian geometry per row and returns the associated energy vector and gradient matrix. See [[file:../examples/eckart.py][the runnable Eckart example]]. =molecular=False= expands each atom mass to three coordinates; =molecular=True= aligns the free molecule. =beads=0= returns the path only with =log_rate_over_reactant= set to NaN. =LinebResult= exposes the optimized =positions=, the quadrature temperature =temperature= and the constrained-dynamics estimate =temperature_dynamics=, their half periods, the log rate, and the per-phase call counts. A calculator exception propagates; an unconverged search raises with the C status.
 
 Pass =batch_surface=True= when =surface= can evaluate a matrix of Cartesian
 geometries. A callback receives an array of shape =(rows, 3N)= and returns
@@ -168,7 +167,7 @@ energies of shape =(rows,)= and gradients of shape =(rows, 3N)=, in input
 order. Independent band, quadrature and curvature evaluations can use
 multiple rows. Adaptive queries can still use a single row. The reported
 call counts count geometries. The corresponding option in C is
-~RGINSTANTON_LINEB_BATCH_SURFACE~ (ABI minor 48).
+~RGINSTANTON_LINEB_BATCH_SURFACE~.
 
 For a rate calculation, =LinebResult.modes= gives the number of retained
 fluctuation eigenvalues and =LinebResult.negative_modes= counts those below
@@ -254,7 +253,7 @@ rginstanton_status_t st = rginstanton_lineb_solve(
     energy, max_steps, beads, surface, user, optimized, &out);
 #+end_src
 
-~rginstanton_lineb_config_default~ writes the same defaults as =LinebConfig::new=. Positions are contiguous image, atom, xyz. ~molecular~ 0 expands each of the ~n_atoms~ masses onto the three Cartesian coordinates without rigid alignment (=Masses::coordinates=); ~molecular~ 1 uses quaternion alignment to the first image (=Masses::molecule=) and ~molecular~ 2 aligns each image to its neighbour (=Masses::with_adjacent_alignment=). ~beads~ 0 returns the path only and leaves ~log_rate_over_reactant~ as NaN; otherwise ~beads~ must be at least 2. An unconverged search returns ~RGINSTANTON_STALLED~ after writing the last images. Read ~rginstanton_last_error()~ on the calling thread for the force residuals and their tolerances when the iteration budget is exhausted. See =howto/c-abi= and =tests/c/lineb_abi.c=.
+~rginstanton_lineb_config_default~ writes the same defaults as =LinebConfig::new=. Positions are contiguous image, atom, xyz. ~molecular~ 0 expands each of the ~n_atoms~ masses onto the three Cartesian coordinates without rigid alignment (=Masses::coordinates=); ~molecular~ 1 uses quaternion alignment to the first image (=Masses::molecule=) and ~molecular~ 2 aligns each image to its neighbour (=Masses::with_adjacent_alignment=). ~beads~ 0 returns the path only and leaves ~log_rate_over_reactant~ as NaN; otherwise ~beads~ must be at least 2. An unconverged search returns ~RGINSTANTON_STALLED~ after writing the last images. Read ~rginstanton_last_error()~ on the calling thread for the force residuals and their tolerances when the iteration budget is exhausted. See [[file:guide.md][the native consumer guide]] and [[file:../tests/c/lineb_abi.c][the C example]].
 
 * Comparing surfaces and rates
 For a surface with fixed substrate atoms, pass the coordinates and masses of the mobile atoms to the solver and reconstruct the full geometry in the surface callback. Use identical substrate coordinates, mass conventions and energy zeros when comparing barriers or rates. Record the image and bead counts, both force tolerances, and the temperature estimator with each result.
