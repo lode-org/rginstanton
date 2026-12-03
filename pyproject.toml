@@ -1,5 +1,5 @@
 [build-system]
-requires = ["scikit-build-core>=0.10", "nanobind==3.1.0"]
+requires = ["scikit-build-core>=0.11", "nanobind==3.1.0"]
 build-backend = "scikit_build_core.build"
 
 [project]
@@ -9,6 +9,7 @@ requires-python = ">=3.10"
 description = "Fixed-energy instanton paths and harmonic quantum transition-state rates"
 readme = "README.md"
 license = "MIT"
+license-files = ["LICENSE", "LICENSES/*.txt"]
 dependencies = ["numpy>=1.24"]
 
 [project.optional-dependencies]

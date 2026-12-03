@@ -30,6 +30,20 @@ jobs:
       - run: python -m pip install build pytest
       - run: python -m build
       - run: python -c "import glob,subprocess,sys;subprocess.check_call([sys.executable,'-m','pip','install',glob.glob('dist/*.whl')[0]])"
+      - name: Verify installed license notices
+        shell: python
+        run: |
+          from importlib.metadata import distribution
+          from pathlib import Path
+
+          expected = {Path("LICENSE"), *Path("LICENSES").glob("*.txt")}
+          dist = distribution("rginstanton")
+          names = dist.metadata.get_all("License-File", [])
+          assert {Path(name) for name in names} == expected, names
+          for source in expected:
+              suffix = ".dist-info/licenses/" + source.as_posix()
+              installed, = (item for item in dist.files if item.as_posix().endswith(suffix))
+              assert installed.locate().read_text(encoding="utf-8") == source.read_text(encoding="utf-8")
       - run: python -m pytest -q tests/python
       - run: python examples/eckart.py
       - uses: actions/upload-artifact@v4
