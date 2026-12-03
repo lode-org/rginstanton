@@ -1063,10 +1063,12 @@ unsafe fn solve_inner(
                 )
             }
         };
-        if numbers.iter().chain(fixed).any(|&z| z <= 0) || fixed_x.iter().any(|x| !x.is_finite()) {
+        if numbers.iter().chain(fixed).any(|z| !(1..=118).contains(z))
+            || fixed_x.iter().any(|x| !x.is_finite())
+        {
             return reject(
                 RGINSTANTON_INVALID_PARAMETER,
-                "atomic numbers must be positive and frozen positions finite",
+                "atomic numbers must lie in 1..=118 and frozen positions must be finite",
             );
         }
         Some((numbers, fixed, fixed_x))

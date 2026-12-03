@@ -165,8 +165,10 @@ hyperparameter fit.
 
 The solver obtains energies and Cartesian gradients at the prepared physical
 seed, trains one GPRidge model, and optimizes a candidate on its predictions.
-It restricts the proposal displacement of each atom to the configured
-=max_move=. A candidate becomes the starting band for physical optimization
+The total proposal displacement obeys the mass-weighted =max_move= limit
+per atom for molecular coordinates and over the whole band for coordinate
+masses. Zero leaves the displacement uncapped. Both bands use the momentum
+regularization width set by the physical input seed throughout the solve. A candidate becomes the starting band for physical optimization
 only if its measured maximum force relative to the stopping tolerances
 improves and its interior images satisfy the fixed-energy constraint.
 All terminal convergence, clock, orbit and curvature evaluations use the

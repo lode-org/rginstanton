@@ -1014,10 +1014,10 @@ enum StepCap {
 }
 
 impl StepCap {
-    fn apply(self, drift: &mut Array1<f64>) {
+    fn scale(self, drift: ArrayView1<f64>) -> f64 {
         let (length, limit) = match self {
-            Self::None => return,
-            Self::Band(limit) => (action::l2(drift.view()), limit),
+            Self::None => return 1.0,
+            Self::Band(limit) => (action::l2(drift), limit),
             Self::Atom(limit) => {
                 let largest = drift
                     .exact_chunks(3)
@@ -1027,8 +1027,13 @@ impl StepCap {
                 (largest, limit)
             }
         };
-        if length > limit {
-            *drift *= limit / length;
+        if length > limit { limit / length } else { 1.0 }
+    }
+
+    fn apply(self, drift: &mut Array1<f64>) {
+        let scale = self.scale(drift.view());
+        if scale < 1.0 {
+            *drift *= scale;
         }
     }
 
@@ -1147,19 +1152,15 @@ impl LinebSession {
                 SaddleError::Surface(format!("GPRidge band proposal failed: {err}"))
             })?;
             counts.proposal_iterations += 1;
-            let x = trial.cartesian()?;
-            let delta = &x - &start;
-            let max_shift = delta
-                .as_slice()
-                .expect("contiguous Cartesian displacement")
-                .chunks_exact(3)
-                .map(|atom| atom.iter().map(|value| value * value).sum::<f64>().sqrt())
-                .fold(0.0, f64::max);
-            if max_shift > self.config.max_move {
+            let delta = &trial.weighted - &self.weighted;
+            if self.cap.scale(ArrayView1::from(
+                delta.as_slice().expect("contiguous band displacement"),
+            )) < 1.0
+            {
                 break;
             }
-            if max_shift > 0. {
-                candidate = Some((trial.weighted.clone(), x));
+            if delta.iter().any(|&d| d != 0.0) {
+                candidate = Some((trial.weighted.clone(), trial.cartesian()?));
             }
             if report.status != LinebStatus::Running {
                 break;
