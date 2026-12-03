@@ -14,6 +14,7 @@ def test_direct_profile_matches_explicit_solver_and_supplies_cache_path():
     band = np.zeros((9, 3))
     turn = np.arccosh(2.)
     band[:, 0] = np.linspace(-turn, turn, len(band))
+    masses = np.ones(1)
     cache_paths = []
     settings = """[Main]
 job = lineb
@@ -27,9 +28,9 @@ hbar = 1.0
 boltzmann = 1.0
 result_cache = directory with spaces/cache=1
 """
-    profiled = lineb_solve_from_ini(barrier, band, [1.], settings,
+    profiled = lineb_solve_from_ini(barrier, band, masses, settings,
                                     configure_cache=cache_paths.append)
-    explicit = lineb_solve(barrier, band, [1.], 0.25, 0.01, 0.01, molecular=False,
+    explicit = lineb_solve(barrier, band, masses, 0.25, 0.01, 0.01, molecular=False,
                            beads=0, hbar=1., boltzmann=1.)
     assert cache_paths == ["directory with spaces/cache=1"]
     np.testing.assert_array_equal(profiled.positions, explicit.positions)
