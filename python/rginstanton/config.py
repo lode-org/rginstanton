@@ -1,0 +1,43 @@
+"""Run a callback-backed instanton calculation with an rgconf profile."""
+from ._core import lineb_solve
+
+_OPTIONS = {
+    "energyEv": "energy", "optTolSqrtEv": "opt_tol", "perpTolSqrtEv": "perp_tol",
+    "molecular": "molecular", "maxSteps": "max_steps", "beads": "beads",
+    "spring": "spring", "endpointScale": "endpoint_scale", "timeStep": "time_step",
+    "maxMove": "max_move", "turningWidth": "turning_width", "hbar": "hbar",
+    "boltzmann": "boltzmann", "quadraturePairs": "quadrature_pairs",
+    "endpointKappa": "endpoint_kappa", "linearSeed": "linear_seed",
+    "endpointConvergence": "endpoint_convergence", "projectedVerlet": "projected_verlet",
+    "interpolatedForceClock": "interpolated_force_clock",
+    "interpolatedHessian": "interpolated_hessian", "imageHessianStep": "image_hessian_step",
+    "adjacentAlignment": "adjacent_alignment",
+}
+
+
+def lineb_solve_from_ini(surface, positions, atom_masses, text, *, profile="eonLegacyIni",
+                         path="stdin.ini", return_orbit=False, batch_surface=False,
+                         configure_cache=None):
+    """Solve with the geometry provided by the caller and settings from rgconf.
+
+    The profile supplies physical hbar and Boltzmann constants. Pass the
+    provider's cache configurator when the profile requests a native cache.
+    """
+    from rgconf import resolve_ini_fields
+
+    fields = resolve_ini_fields(profile, text, path)
+    options = {option: fields["lineb." + field] for field, option in _OPTIONS.items()
+               if "lineb." + field in fields and fields["lineb." + field] is not None}
+    for key in ("energy", "opt_tol", "perp_tol", "hbar", "boltzmann"):
+        if key not in options:
+            raise ValueError(f"resolved LI-NEB profile is missing {key}")
+    for key in ("endpoint_kappa", "image_hessian_step"):
+        if options.get(key) == 0:
+            options[key] = None
+    cache = fields.get("lineb.resultCache")
+    if cache:
+        if configure_cache is None:
+            raise ValueError("a profile with resultCache needs the provider's configure_cache callback")
+        configure_cache(cache)
+    return lineb_solve(surface, positions, atom_masses, return_orbit=return_orbit,
+                       batch_surface=batch_surface, **options)
