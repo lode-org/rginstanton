@@ -580,9 +580,14 @@ fn fire_retains_a_feasible_shortened_trial() {
     session.step(&surface).unwrap();
     let accepted = session.cartesian().unwrap()[[1, 0]];
     let calls = surface.evaluations.lock().unwrap();
-    let rejected = calls.iter().position(|&x| (x - full).abs() < surface.width).unwrap();
+    let rejected = calls
+        .iter()
+        .position(|&x| (x - full).abs() < surface.width)
+        .unwrap();
     assert!(calls[rejected + 1..].iter().any(|&x| x == accepted));
-    assert!(calls[rejected + 1..].iter().all(|&x| x != start),
-            "FIRE revisited the seed after shortening a trial: {calls:?}");
+    assert!(
+        calls[rejected + 1..].iter().all(|&x| x != start),
+        "FIRE revisited the seed after shortening a trial: {calls:?}"
+    );
     assert!((accepted - start).abs() > 0.0 && (accepted - start).abs() < displacement);
 }
