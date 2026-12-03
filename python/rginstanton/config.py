@@ -17,6 +17,26 @@ _OPTIONS = {
 }
 
 
+def _resolved_fields(rgconf, profile, text, path):
+    for name in ("resolve_lineb_ini_fields", "resolve_ini_fields"):
+        resolver = getattr(rgconf, name, None)
+        if resolver is not None:
+            return resolver(profile, text, path)
+
+    # rgconf 0.1.0 writes canonical key=value lines with a trailing status.
+    fields = {}
+    for line in rgconf.resolve_ini(profile, text, path).splitlines():
+        if not line.startswith("lineb."):
+            continue
+        key, _, value_and_status = line.partition("=")
+        value, _, _status = value_and_status.rpartition(" ")
+        if key in ("lineb.resultCache", "lineb.searchModel"):
+            fields[key] = value
+        elif key.removeprefix("lineb.") in _OPTIONS:
+            fields[key] = None if value == "unset" else json.loads(value)
+    return fields
+
+
 def lineb_solve_from_ini(surface, positions, atom_masses, text, *, profile="eonLegacyIni",
                          path="stdin.ini", return_orbit=False, batch_surface=False,
                          configure_cache=None, atomic_numbers=(), frozen_atomic_numbers=(), frozen_positions=()):
@@ -27,8 +47,7 @@ def lineb_solve_from_ini(surface, positions, atom_masses, text, *, profile="eonL
     """
     import rgconf
 
-    resolver = getattr(rgconf, "resolve_lineb_ini_fields", rgconf.resolve_ini_fields)
-    fields = resolver(profile, text, path)
+    fields = _resolved_fields(rgconf, profile, text, path)
     options = {option: fields["lineb." + field] for field, option in _OPTIONS.items()
                if "lineb." + field in fields and fields["lineb." + field] is not None}
     for key in ("energy", "opt_tol", "perp_tol", "hbar", "boltzmann"):
