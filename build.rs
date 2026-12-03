@@ -36,9 +36,6 @@ fn build_gpridge() {
             .or_else(|_| pkg_config::Config::new().probe("gpr_optim"))
             .expect("install gpridge or set GPRIDGE_INCLUDE_DIR and GPRIDGE_LIB_DIR");
         for include in lib.include_paths {
-            let modern = std::path::Path::new(&include)
-                .join("gpr/capi/gpridge_c.h")
-                .exists();
             shim.include(include);
         }
     }

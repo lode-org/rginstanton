@@ -233,13 +233,15 @@ impl SearchSettings {
             .map_err(|err| {
                 SaddleError::Invalid(format!("invalid resolved configuration: {err}"))
             })?;
-        match fields
-            .get("lineb.searchModel")
-            .and_then(serde_json::Value::as_str)
-        {
-            None | Some("direct") => return Ok(None),
-            Some("gpridge") => (),
-            Some(s) => return Err(SaddleError::Invalid(format!("unknown LI search model {s}"))),
+        match fields.get("lineb.searchModel") {
+            None => return Ok(None),
+            Some(value) if value.as_str() == Some("direct") => return Ok(None),
+            Some(value) if value.as_str() == Some("gpridge") => (),
+            Some(value) => {
+                return Err(SaddleError::Invalid(format!(
+                    "invalid lineb.searchModel {value}"
+                )));
+            }
         }
         let max_inner_iterations = match fields.get("gpridge.bandExtensions.maxInnerIterations") {
             None | Some(serde_json::Value::Null) => None,
