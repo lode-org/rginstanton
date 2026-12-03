@@ -1,6 +1,6 @@
 //! Fixed-energy instanton paths, imaginary-time trajectories and harmonic rates.
 pub use rgsaddle::{eigensolve, error, kabsch, linalg, minmode, projection, reparam, spline, spring, tangent};
-pub use rgsaddle::{BandSurface, PointSurface, SaddleError, exact_eigh};
+pub use rgsaddle::{BandSurface, PointSurface, SaddleError, Spline, SplineEnds, exact_eigh};
 #[macro_use]
 mod config;
 pub mod arc_path;
