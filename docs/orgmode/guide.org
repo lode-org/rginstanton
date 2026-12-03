@@ -166,7 +166,7 @@ aliases, units and profile defaults. For direct and GPRidge searches, install th
 Python binding from the rgconf 0.2.0 release:
 
 #+begin_src sh
-uv pip install --python .venv/bin/python 'rgconf @ git+https://github.com/OmniPotentRPC/rgconf.git@v0.2.0#subdirectory=python'
+uv pip install --python .venv/bin/python --only-binary=:all: 'rgconf==0.2.0'
 #+end_src
 
 Supply the band coordinates in the same atom order as the callback and

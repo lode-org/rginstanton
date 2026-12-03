@@ -113,7 +113,7 @@ It evaluates one geometry twice. A fresh cache on an engine that supports native
 The optional Python integration uses rgconf to validate the INI and resolve aliases, units and profile defaults. For direct and GPRidge searches, install the Python binding from the rgconf 0.2.0 release:
 
 ``` sh
-uv pip install --python .venv/bin/python 'rgconf @ git+https://github.com/OmniPotentRPC/rgconf.git@v0.2.0#subdirectory=python'
+uv pip install --python .venv/bin/python --only-binary=:all: 'rgconf==0.2.0'
 ```
 
 Supply the band coordinates in the same atom order as the callback and masses. For a path-only atomistic calculation:
