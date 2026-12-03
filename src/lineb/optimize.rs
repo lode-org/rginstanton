@@ -616,7 +616,7 @@ impl LinebSession {
                     }
                     Ok(None) => {
                         if !matches!(*state, Trial::Failed(_)) {
-                            *state = Trial::Outside(action::l2((&trial - &before).view()));
+                            *state = Trial::Outside(self.cap.length((&trial - &before).view()));
                         }
                         (f64::INFINITY, Array1::zeros(flat_dof))
                     }
@@ -628,6 +628,9 @@ impl LinebSession {
             });
             let stepped = self.solver.step(&oracle, &mut x);
             drop(oracle);
+            let mut slots = evaluated.into_inner().unwrap_or_else(|e| e.into_inner());
+            let accepted_slot = slots.iter().rposition(|(at, _)| *at == x);
+            let accepted_trial = stepped.is_ok() && x != before && accepted_slot.is_some();
             match outcome.into_inner().unwrap_or_else(|e| e.into_inner()) {
                 Trial::Failed(err) => {
                     // The solver cached the failed point's infinite value
@@ -635,7 +638,7 @@ impl LinebSession {
                     self.solver.forget_evaluation();
                     return Err(err);
                 }
-                Trial::Outside(attempted) => {
+                Trial::Outside(attempted) if !accepted_trial => {
                     // The optimizer has advanced its velocity or curvature history
                     // to the rejected trial. Restart it at the accepted coordinates.
                     self.solver.forget();
@@ -653,10 +656,10 @@ impl LinebSession {
                     }
                     self.cap_held = true;
                 }
-                Trial::Inside => {
+                Trial::Inside | Trial::Outside(_) => {
+                    // FIRE can accept a feasible shorter trial within the same step.
                     stepped.map_err(|err| SaddleError::Solver(err.to_string()))?;
-                    let mut slots = evaluated.into_inner().unwrap_or_else(|e| e.into_inner());
-                    let cached = match slots.iter().rposition(|(at, _)| *at == x) {
+                    let cached = match accepted_slot {
                         Some(index) => Some(slots.swap_remove(index).1),
                         None if x == before => self.held.take(),
                         None => None,
@@ -1014,19 +1017,23 @@ enum StepCap {
 }
 
 impl StepCap {
+    fn length(self, drift: ArrayView1<f64>) -> f64 {
+        match self {
+            Self::Atom(_) => drift
+                .exact_chunks(3)
+                .into_iter()
+                .map(action::l2)
+                .fold(0.0, f64::max),
+            Self::Band(_) | Self::None => action::l2(drift),
+        }
+    }
+
     fn scale(self, drift: ArrayView1<f64>) -> f64 {
-        let (length, limit) = match self {
+        let limit = match self {
             Self::None => return 1.0,
-            Self::Band(limit) => (action::l2(drift), limit),
-            Self::Atom(limit) => {
-                let largest = drift
-                    .exact_chunks(3)
-                    .into_iter()
-                    .map(action::l2)
-                    .fold(0.0, f64::max);
-                (largest, limit)
-            }
+            Self::Atom(limit) | Self::Band(limit) => limit,
         };
+        let length = self.length(drift);
         if length > limit { limit / length } else { 1.0 }
     }
 
