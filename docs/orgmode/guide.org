@@ -79,10 +79,18 @@ Lennard-Jones calculator. Use the returned callback as =surface= in
 Rust callers can enable the =rgpot= Cargo feature and pass a configured
 =rgpot_core::engine::EnginePotential= to =RgpotSurface::new=. Its cell
 and atomic numbers are constant throughout a solve. The following example
-requires a compiled rgpot classical engine, the serialized builtin
-Lennard-Jones configuration for that engine and a writable cache path:
+uses the rgpot classical engine built with the Meson option
+=-Dwith_cache=true=. Its Lennard-Jones backend needs the compatible
+linkcell shared library. Install it beside the rgpot library or set
+=RGPOT_LINKCELL_LIBRARY= to its absolute path. Set =RGPOT_SOURCE= to the
+rgpot source tree and =RGPOT_CLASSICAL_ENGINE= to the plugin file. The
+following commands encode the builtin potential and use a local cache:
 
 #+begin_src sh
+RGPOT_LJ_PARAMS=lj.params
+RGPOT_CACHE=lj.cache
+printf '%s\n' '(name = "lj")' | capnp encode \
+    "$RGPOT_SOURCE/rgpot-core/schema/Potentials.capnp" BuiltinParams > "$RGPOT_LJ_PARAMS"
 cargo run --locked --release --features rgpot --example rgpot_surface -- \
     "$RGPOT_CLASSICAL_ENGINE" "$RGPOT_LJ_PARAMS" "$RGPOT_CACHE"
 #+end_src
