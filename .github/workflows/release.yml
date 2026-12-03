@@ -6,6 +6,10 @@ on:
         description: Version tag to verify
         required: true
         type: string
+      verified_run:
+        description: Successful staging run for this tag to publish to PyPI
+        required: false
+        type: string
   release:
     types: [published]
 
@@ -18,6 +22,7 @@ concurrency:
 
 jobs:
   build:
+    if: ${{ !inputs.verified_run }}
     uses: ./.github/workflows/ci.yml
 
   stage:
@@ -68,24 +73,32 @@ jobs:
           done
 
   pypi:
-    needs: assets
+    needs: [assets, verify_run]
+    if: >-
+      always() && !cancelled() &&
+      (needs.assets.result == 'success' || needs.verify_run.result == 'success')
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
       id-token: write
+      actions: read
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: verified-distributions
           path: staging
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.verified_run || github.run_id }}
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
         with:
           packages-dir: staging/python
           skip-existing: true
 
       - name: Verify published file digests
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          version=${GITHUB_REF_NAME#v}
+          version=${RELEASE_TAG#v}
           curl -fsS --retry 5 --retry-all-errors \
             "https://pypi.org/pypi/rginstanton/$version/json" -o published.json
           for file in staging/python/*; do
@@ -93,6 +106,30 @@ jobs:
             jq -e --arg name "$(basename "$file")" --arg digest "$digest" \
               'any(.urls[]; .filename == $name and .digests.sha256 == $digest)' published.json
           done
+
+  verify_run:
+    if: ${{ inputs.verified_run != '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+      - name: Verify the staging workflow, repository and tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.verified_run }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$SOURCE_RUN" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" |
+            jq -e --arg sha "$(git rev-parse HEAD)" --arg repo "$GITHUB_REPOSITORY" --arg tag "$TAG" '
+              .path == ".github/workflows/release.yml" and .event == "workflow_dispatch" and
+              .head_repository.full_name == $repo and .head_branch == $tag and
+              .head_sha == $sha and .conclusion == "success"'
 
   crates:
     needs: assets
