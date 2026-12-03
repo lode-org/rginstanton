@@ -5,9 +5,9 @@
 //!
 //! `(Hv)_i = κ (2 v_i − v_{i−1} − v_{i+1}) + ∇²V(q_i) v_i`,
 //!
-//! `κ = 1/(β_N² ℏ²)`, `β_N = τ / (ℏ P)`. Its fluctuation factor is the
-//! product of the absolute eigenvalues except the permutation mode (and,
-//! for a molecule, the rigid motions).
+//! `κ = 1/(β_N² ℏ²)`, `β_N = τ / (ℏ P)`. The primed product uses the eigenvalues
+//! λ_k of this Hessian after projecting out the permutation mode and,
+//! for a molecule, the rigid motions.
 //!
 //! [`hqtst_rate`] reads the surface through Hessian-vector products at
 //! the replicas: the surface's own product when it has one, otherwise a
@@ -27,7 +27,7 @@
 //! ring-polymer instanton expression (Int. Rev. Phys. Chem. 37, 171
 //! (2018), eq. 52), which is the harmonic quantum TST prefactor:
 //!
-//! `k Z_r = Λ_N^{−1} (β_N ℏ)^{−1} √B_N  Π' (β_N ℏ η_k)^{−1}  exp(−β_N U)`.
+//! `k Z_r = Λ_N^{−1} (β_N ℏ)^{−1} √B_N  Π' (β_N ℏ √|λ_k|)^{−1}  exp(−β_N U)`.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
