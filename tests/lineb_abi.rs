@@ -22,12 +22,22 @@ fn cc() -> Option<String> {
 #[test]
 #[cfg_attr(not(feature = "capi"), ignore)]
 fn lineb_c_abi() {
+    run_c_contract("lineb_abi", "RGINSTANTON_LINEB_ABI_OK");
+}
+
+#[cfg(all(feature = "gpridge", feature = "capi"))]
+#[test]
+fn configured_failure_counts() {
+    run_c_contract("search_errors", "RGINSTANTON_GP_FAILURE_COUNTS_OK");
+}
+
+fn run_c_contract(case: &str, success: &str) {
     let Some(cc) = cc() else {
         eprintln!("no C compiler; skipping");
         return;
     };
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let out = std::env::temp_dir().join(format!("rginstanton_lineb_abi_{}", std::process::id()));
+    let out = std::env::temp_dir().join(format!("rginstanton_{case}_{}", std::process::id()));
     let libdir = cdylib_dir();
 
     let build = Command::new(&cc)
@@ -35,7 +45,7 @@ fn lineb_c_abi() {
         .arg("-Wall")
         .arg("-Wextra")
         .arg("-Werror")
-        .arg(root.join("tests/c/lineb_abi.c"))
+        .arg(root.join(format!("tests/c/{case}.c")))
         .arg("-I")
         .arg(root.join("include"))
         .arg("-L")
@@ -53,7 +63,13 @@ fn lineb_c_abi() {
     );
 
     let run = Command::new(&out)
-        .env("LD_LIBRARY_PATH", &libdir)
+        .env(
+            "LD_LIBRARY_PATH",
+            std::env::join_paths(std::iter::once(libdir).chain(std::env::split_paths(
+                &std::env::var_os("LD_LIBRARY_PATH").unwrap_or_default(),
+            )))
+            .expect("native library paths"),
+        )
         .output()
         .expect("run the lineb C ABI test");
     let stdout = String::from_utf8_lossy(&run.stdout);
@@ -62,6 +78,6 @@ fn lineb_c_abi() {
         run.status.success(),
         "lineb C ABI test failed:\nstdout: {stdout}\nstderr: {stderr}"
     );
-    assert!(stdout.contains("RGINSTANTON_LINEB_ABI_OK"), "stdout: {stdout}");
+    assert!(stdout.contains(success), "stdout: {stdout}");
     let _ = std::fs::remove_file(&out);
 }
