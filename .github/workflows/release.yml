@@ -99,13 +99,22 @@ jobs:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           version=${RELEASE_TAG#v}
-          curl -fsS --retry 5 --retry-all-errors \
-            "https://pypi.org/pypi/rginstanton/$version/json" -o published.json
-          for file in staging/python/*; do
-            digest=$(sha256sum "$file" | cut -d' ' -f1)
-            jq -e --arg name "$(basename "$file")" --arg digest "$digest" \
-              'any(.urls[]; .filename == $name and .digests.sha256 == $digest)' published.json
+          cd staging/python
+          export LC_ALL=C
+          sha256sum *.whl *.tar.gz | sort > expected.sha256
+          for attempt in {1..12}; do
+            if curl -fsS "https://pypi.org/pypi/rginstanton/$version/json" -o published.json &&
+              jq -r '.urls[] | [.digests.sha256, .filename] | join("  ")' published.json > registry.sha256 &&
+              sort registry.sha256 > registry.names &&
+              comm -23 expected.sha256 registry.names > missing.sha256 &&
+              [[ ! -s missing.sha256 ]]; then
+              exit 0
+            fi
+            sleep 5
           done
+          echo "PyPI is missing the following filename and digest pairs:" >&2
+          if [[ -f missing.sha256 ]]; then cat missing.sha256 >&2; fi
+          exit 1
 
   verify_run:
     if: ${{ inputs.verified_run != '' }}
