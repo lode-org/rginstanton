@@ -18,6 +18,8 @@ import tomllib
 
 import pypandoc
 
+from check_links import check_links
+
 DOCS = Path(__file__).resolve().parent
 ROOT = DOCS.parent
 
@@ -46,6 +48,7 @@ def main():
                         "-D", f"html_title=rginstanton {args.version}",
                         "-D", f"html_baseurl={args.base_url.rstrip('/')}/",
                         source, args.output.resolve()], check=True)
+        check_links(args.output)
 
 
 if __name__ == "__main__":
