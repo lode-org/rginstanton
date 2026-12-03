@@ -11,6 +11,15 @@ impl PointSurface for Eckart {
 }
 
 
+fn eckart_force_tolerance() -> (f64, LinebConfig) {
+    let turning = (1.0 / 0.25_f64).sqrt().acosh();
+    let spacing = turning * 2.0 / 8.0;
+    let draft = LinebConfig::new(spacing, spacing);
+    let panels = (2 * draft.quadrature_pairs) as f64;
+    let tol = draft.endpoint_scale * spacing / (8.0 * panels.powi(4));
+    (tol, draft.with_opt_tol(tol).with_perp_tol(tol))
+}
+
 fn main() -> Result<(), SaddleError> {
     let turning = (1.0 / 0.25_f64).sqrt().acosh();
     let images = Array2::from_shape_fn((9, 1), |(i, _)| {

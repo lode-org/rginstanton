@@ -1,3 +1,5 @@
+from typing import Annotated
+from numpy.typing import NDArray
 from collections.abc import Callable
 import numpy
 import numpy.typing
