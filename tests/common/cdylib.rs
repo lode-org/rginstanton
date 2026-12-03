@@ -24,6 +24,7 @@ fn active_features() -> Vec<&'static str> {
         ("faer", cfg!(feature = "faer")),
         ("par", cfg!(feature = "par")),
         ("rgpot", cfg!(feature = "rgpot")),
+        ("gpridge", cfg!(feature = "gpridge")),
         ("lineb-interpolated-hessian", cfg!(feature = "lineb-interpolated-hessian")),
         ("lineb-oracle", cfg!(feature = "lineb-oracle")),
     ].into_iter().filter_map(|(name, enabled)| enabled.then_some(name)).collect()
