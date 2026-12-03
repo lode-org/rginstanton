@@ -13,7 +13,7 @@ html_theme_options = {
 }
 html_static_path = ["_static"]
 html_js_files = [
-    ("https://antics-api.turtletech.us/antics.js", {"loading_method": "defer"}),
-    ("antics.js", {"loading_method": "defer"}),
+    ("https://antics-api.turtletech.us/antics.js", {"defer": "defer"}),
+    ("antics.js", {"defer": "defer"}),
 ]
 html_show_sourcelink = False
