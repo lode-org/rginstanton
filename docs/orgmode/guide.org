@@ -41,7 +41,7 @@ the shared library, =rginstanton.h= and pkg-config metadata beneath the
 chosen prefix.
 
 #+begin_src sh
-cargo install cargo-c --version "=0.10.16" --locked
+cargo install cargo-c --version "=0.10.23" --locked
 prefix="$PWD/target/c-prefix"
 cargo cinstall --locked --release --features capi --prefix="$prefix" --libdir="$prefix/lib"
 export PKG_CONFIG_PATH="$prefix/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
