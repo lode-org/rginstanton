@@ -12,6 +12,7 @@ html_theme_options = {
     "nav_links": [{"title": "Versions", "url": "https://github.com/lode-org/rginstanton/tags"}],
 }
 html_static_path = ["_static"]
+html_extra_path = ["_headers"]
 html_js_files = [
     ("https://antics-api.turtletech.us/antics.js", {"defer": "defer"}),
     ("antics.js", {"defer": "defer"}),
