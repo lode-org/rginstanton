@@ -9,3 +9,9 @@ To build the HTML manual from its Org sources, run `uv run --script docs/build.p
 The solver accepts energy and gradient callbacks. The optional `rgpot` Cargo feature connects a native rgpot engine and its persistent result cache to the same solver. An eOn client can link the native library independently.
 
 The extraction source is the registry archive `rgsaddle-0.8.0.crate`, SHA-256 `779b28b7d0e502314eebc67269a2d2b6af607dc751c06867cd11b9a6ffc61e8f`. See [LICENSE](LICENSE) and [third-party notices](LICENSES/NOTICE.txt).
+
+## Publishing a release
+
+Build the candidate with CI and run the **Publish distributions** workflow manually on the candidate ref with the proposed tag (for example, `v0.1.0`). A manual run stages the Cargo archive, Python source distribution and wheels for inspection. Publishing a GitHub release builds the tagged source and attaches the verified distributions.
+
+For the first crates.io publication, configure a scoped `CARGO_REGISTRY_TOKEN` with permission to publish the crate in the `crates-io` GitHub environment. Once the crate exists, configure its trusted publisher for this repository, workflow `release.yml` and environment `crates-io`, then remove the bootstrap secret. For PyPI, configure the trusted publisher with the same repository and workflow and environment `pypi`. A new PyPI project can use a pending publisher. The workflow compares the published registry digests with the staged files.
