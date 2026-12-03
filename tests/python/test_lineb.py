@@ -273,3 +273,50 @@ def test_interpolated_hessian_orbit_reuses_each_measured_replica(beads):
     assert result.orbit is not None
     np.testing.assert_array_equal(result.orbit.positions,np.concatenate([row for row, _ in observed[-beads:]]))
     np.testing.assert_array_equal(result.orbit.gradients,np.concatenate([g for _,g in observed[-beads:]]))
+
+
+@pytest.mark.parametrize(
+    ("result", "message"),
+    [
+        (lambda n, d: (np.zeros((n, 1)), np.zeros((n, d))), "energy needs 1 dimensions"),
+        (lambda n, d: (np.zeros(n), np.zeros((n, d + 1))), "gradient axis 1 needs length"),
+        (lambda n, d: (np.zeros(n), np.zeros((n, d), complex)), "gradient must have a real numeric dtype"),
+        (lambda n, d: ([0.0] * n, np.zeros((n, d))), "energy must be a CPU array"),
+    ],
+)
+def test_callback_array_contract(result, message):
+    positions, energy, tol = eckart_seed()
+    with pytest.raises(ValueError, match=message):
+        lineb_solve(lambda x: result(*x.shape), positions, np.ones(1), energy, tol, tol)
+
+
+def test_callback_accepts_real_cpu_conversion_and_retained_positions():
+    positions, energy, tol = eckart_seed()
+    retained = []
+    def surface(x):
+        e, g = eckart(x)
+        if not retained:
+            retained.append((x, x.copy()))
+        # Store gradients in alternating columns of a wider float32 array.
+        packed = np.zeros((len(x), 2 * x.shape[1]), dtype=np.float32)
+        packed[:, ::2] = g
+        return e.astype(np.float32), packed[:, ::2]
+
+    def contiguous(x):
+        e, g = eckart(x)
+        return e.astype(np.float32).astype(float), g.astype(np.float32).astype(float)
+
+    ref = lineb_solve(contiguous, positions, np.ones(1), energy, tol, tol)
+    result = lineb_solve(surface, positions, np.ones(1), energy, tol, tol)
+    np.testing.assert_array_equal(result.positions, ref.positions)
+    assert result.action == ref.action
+    np.testing.assert_array_equal(*retained[0])
+
+
+def test_single_bead_fails_before_surface_evaluation():
+    positions, energy, tol = eckart_seed()
+    def unused(x):
+        pytest.fail("an invalid bead count reached the surface")
+
+    with pytest.raises(ValueError, match="zero or at least two"):
+        lineb_solve(unused, positions, np.ones(1), energy, tol, tol, beads=1)
