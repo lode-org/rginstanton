@@ -302,7 +302,9 @@ rginstanton_status_t rginstanton_lineb_solve_counted_rate(const rginstanton_line
 
 /** Counts from the model-assisted band proposal. True training and audit rows
  * also appear in the optimizer phase count. Predictions never enter that count.
- * Each accepted proposal represents one band. */
+ * Training and audit evaluations count successful physical responses. On
+ * acquisition failure, counts.seed and counts.optimizer contain attempted
+ * callback rows, including the failed request. Each accepted proposal is one band. */
 typedef struct {
     int64_t training_evaluations, training_rows, audit_evaluations;
     int64_t model_fits, model_predictions, proposal_iterations, accepted_proposals;

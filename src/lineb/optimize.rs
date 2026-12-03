@@ -1076,10 +1076,21 @@ impl LinebSession {
             return Ok(());
         }
         let start = self.cartesian()?;
-        let n = start.nrows();
-        let measured = surface.eval_batch(start.view())?;
-        counts.training_evaluations += n as i64;
-        self.evaluations.fetch_add(n, Ordering::Relaxed);
+        // The callback reports one status per request. A separate physical
+        // request per acquisition preserves its completion boundary on error.
+        let acquire = |points: &Array2<f64>, completed: &mut i64| {
+            points
+                .rows()
+                .into_iter()
+                .map(|row| {
+                    self.evaluations.fetch_add(1, Ordering::Relaxed);
+                    let observation = surface.eval(row)?;
+                    *completed += 1;
+                    Ok(observation)
+                })
+                .collect::<Result<Vec<_>, SaddleError>>()
+        };
+        let measured = acquire(&start, &mut counts.training_evaluations)?;
         let top = measured
             .iter()
             .map(|v| v.0)
@@ -1155,9 +1166,7 @@ impl LinebSession {
             }
         }
         if let Some((weighted, x)) = candidate {
-            let observations = surface.eval_batch(x.view())?;
-            counts.audit_evaluations += n as i64;
-            self.evaluations.fetch_add(n, Ordering::Relaxed);
+            let observations = acquire(&x, &mut counts.audit_evaluations)?;
             if assess(&weighted, observations)?.is_some_and(|v| v < original) {
                 self.weighted = weighted;
                 counts.accepted_proposals += 1;

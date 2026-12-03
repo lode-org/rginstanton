@@ -225,7 +225,19 @@ LinebResultPy lineb_solve_python(nb::callable fn, Matrix positions, Vector atom_
     {status=std::apply(rginstanton_lineb_solve_counted_rate,arguments);}
   }
   if (ctx.has_error()) {
-    ctx.rethrow_if_set();
+    try {
+      ctx.rethrow_if_set();
+    } catch (nb::python_error &error) {
+      if (resolved_fields_json && counts.optimizer > 0) {
+        nb::dict observations;
+        observations["seed_requests"] = counts.seed;
+        observations["optimization_requests"] = counts.optimizer;
+        observations["training_evaluations"] = out.search.training_evaluations;
+        observations["audit_evaluations"] = out.search.audit_evaluations;
+        error.value().attr("lineb_counts") = observations;
+      }
+      throw;
+    }
   }
   if (status != RGINSTANTON_OK) {
     if (!state.error.empty()) throw std::invalid_argument(state.error);

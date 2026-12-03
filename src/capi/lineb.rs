@@ -1024,6 +1024,7 @@ unsafe fn solve_inner(
                 )
             }
         };
+        let seed_requests = cs.callback.rows.load(std::sync::atomic::Ordering::Relaxed);
         if let Err(e) = session.propose_gpridge(
             &cs,
             numbers,
@@ -1033,6 +1034,10 @@ unsafe fn solve_inner(
             max_steps_usize,
             search,
         ) {
+            let requests = cs.callback.rows.load(std::sync::atomic::Ordering::Relaxed);
+            counts.seed = as_i64(seed_requests);
+            counts.optimizer = as_i64(requests - seed_requests);
+            out.optimizer_calls = as_i64(requests);
             return fail(&e);
         }
     }
