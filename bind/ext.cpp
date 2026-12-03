@@ -5,6 +5,8 @@
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/vector.h>
+#include <tuple>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -108,6 +110,7 @@ struct LinebOrbitPy {
 struct LinebResultPy {
   std::optional<LinebOrbitPy> orbit;
   rginstanton_lineb_turning_t turning{};
+  rginstanton_lineb_search_diagnostics_t search{};
   rginstanton_lineb_rate_diagnostics_t rate_diagnostics{};
   std::vector<double> positions;
   std::int64_t n_images = 0;
@@ -132,11 +135,20 @@ LinebResultPy lineb_solve_python(nb::callable fn, Matrix positions, Vector atom_
                                  double opt_tol, double perp_tol, bool molecular, std::int64_t max_steps,
                                  std::int64_t beads, double spring, double endpoint_scale, double time_step,
                                  double max_move, double turning_width, double hbar, double boltzmann,
-                                 std::int64_t quadrature_pairs, std::optional<double> endpoint_kappa, bool linear_seed, bool endpoint_convergence, bool projected_verlet, bool return_orbit, bool interpolated_force_clock, bool interpolated_hessian, std::optional<double> image_hessian_step, bool batch_surface, bool adjacent_alignment) {
+                                 std::int64_t quadrature_pairs, std::optional<double> endpoint_kappa, bool linear_seed, bool endpoint_convergence, bool projected_verlet, bool return_orbit, bool interpolated_force_clock, bool interpolated_hessian, std::optional<double> image_hessian_step, bool batch_surface, bool adjacent_alignment,
+                                 std::optional<std::string> resolved_fields_json, const std::vector<int32_t> &atomic_numbers,
+                                 const std::vector<int32_t> &frozen_atomic_numbers, const std::vector<double> &frozen_positions) {
   const std::int64_t n_images = static_cast<std::int64_t>(positions.shape(0));
   const std::int64_t n_atoms = static_cast<std::int64_t>(atom_masses.shape(0));
   if (n_images < 3 || n_atoms <= 0) {
     throw nb::value_error("lineb_solve needs at least three images and one atom");
+  }
+  if (resolved_fields_json) {
+#ifndef RGINSTANTON_WITH_GPRIDGE
+    throw nb::value_error("GPRidge search requires a build with RGINSTANTON_GPRIDGE enabled");
+#endif
+    if (atomic_numbers.size() != static_cast<std::size_t>(n_atoms) || frozen_positions.size() != 3*frozen_atomic_numbers.size())
+      throw nb::value_error("GPRidge needs one species per mobile atom and three coordinates per fixed atom");
   }
   if (adjacent_alignment && !molecular) {
     throw nb::value_error("adjacent_alignment requires molecular=True");
@@ -200,9 +212,17 @@ LinebResultPy lineb_solve_python(nb::callable fn, Matrix positions, Vector atom_
                              (interpolated_force_clock ? RGINSTANTON_LINEB_INTERPOLATED_FORCE_CLOCK : 0u) |
                              (interpolated_hessian ? RGINSTANTON_LINEB_INTERPOLATED_HESSIAN : 0u) |
                              (batch_surface ? RGINSTANTON_LINEB_BATCH_SURFACE : 0u);
-    status = rginstanton_lineb_solve_counted_rate(&cfg, n_images, n_atoms, positions.data(), atom_masses.data(),
+    auto arguments = std::make_tuple(&cfg, n_images, n_atoms, positions.data(), atom_masses.data(),
                                   molecular ? (adjacent_alignment ? RGINSTANTON_LINEB_MASSES_MOLECULE_ADJACENT : RGINSTANTON_LINEB_MASSES_MOLECULE) : RGINSTANTON_LINEB_MASSES_COORDINATES, energy, max_steps, beads, python_surface,
                                   &state, optimized.data(), &result, endpoint_kappa ? &*endpoint_kappa : nullptr, options, &counts, &negative_modes, &modes, out.orbit ? &descriptor : nullptr, &out.turning, image_hessian_step ? &*image_hessian_step : nullptr, &out.rate_diagnostics);
+#ifdef RGINSTANTON_WITH_GPRIDGE
+    if (resolved_fields_json) {
+      auto environment=std::make_tuple(resolved_fields_json->c_str(), atomic_numbers.data(),
+          static_cast<int64_t>(frozen_atomic_numbers.size()), frozen_atomic_numbers.data(), frozen_positions.data(), &out.search);
+      status=std::apply(rginstanton_lineb_solve_configured,std::tuple_cat(arguments,environment));
+    } else
+#endif
+    {status=std::apply(rginstanton_lineb_solve_counted_rate,arguments);}
   }
   if (ctx.has_error()) {
     ctx.rethrow_if_set();
@@ -275,6 +295,17 @@ NB_MODULE(_core, m) {
       .def_prop_ro("log_rate_over_reactant",
                    [](const LinebResultPy &report) { return report.log_rate_over_reactant; },
                    "ln(k Z_r), or NaN when beads is 0.")
+      .def_prop_ro("search_counts", [](const LinebResultPy &r) {
+          nb::dict d;
+          d["training_evaluations"] = r.search.training_evaluations;
+          d["training_rows"] = r.search.training_rows;
+          d["audit_evaluations"] = r.search.audit_evaluations;
+          d["model_fits"] = r.search.model_fits;
+          d["model_predictions"] = r.search.model_predictions;
+          d["proposal_iterations"] = r.search.proposal_iterations;
+          d["accepted_proposals"] = r.search.accepted_proposals;
+          return d;
+      })
       .def_prop_ro("curvature_evaluations", [](const LinebResultPy &r) { return r.rate_diagnostics.curvature_evaluations; })
       .def_prop_ro("bead_evaluations", [](const LinebResultPy &r) { return r.rate_diagnostics.bead_evaluations; })
       .def_prop_ro("image_hessian_step", [](const LinebResultPy &r) -> std::optional<double> {
@@ -335,6 +366,8 @@ NB_MODULE(_core, m) {
       nb::arg("projected_verlet") = false, nb::arg("return_orbit") = false, nb::arg("interpolated_force_clock") = false,
       nb::arg("interpolated_hessian") = false, nb::arg("image_hessian_step") = nb::none(),
       nb::arg("batch_surface") = false, nb::arg("adjacent_alignment") = false,
+      nb::arg("resolved_fields_json") = nb::none(), nb::arg("atomic_numbers") = std::vector<int32_t>{},
+      nb::arg("frozen_atomic_numbers") = std::vector<int32_t>{}, nb::arg("frozen_positions") = std::vector<double>{},
       nb::sig(
           "def lineb_solve(surface: collections.abc.Callable[..., "
           "tuple[numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64]]], "
@@ -342,7 +375,7 @@ NB_MODULE(_core, m) {
           "energy: float, opt_tol: float, perp_tol: float, molecular: bool = False, max_steps: int = 1000, "
           "beads: int = 0, spring: float = 0.1, endpoint_scale: float = 0.2, time_step: float = 0.1, "
           "max_move: float = 0.2, turning_width: float = 0.001, hbar: float = 1.0, boltzmann: float = 1.0, "
-          "quadrature_pairs: int = 4, endpoint_kappa: float | None = None, linear_seed: bool = False, endpoint_convergence: bool = False, projected_verlet: bool = False, return_orbit: bool = False, interpolated_force_clock: bool = False, interpolated_hessian: bool = False, image_hessian_step: float | None = None, batch_surface: bool = False, adjacent_alignment: bool = False) -> LinebResult"),
+          "quadrature_pairs: int = 4, endpoint_kappa: float | None = None, linear_seed: bool = False, endpoint_convergence: bool = False, projected_verlet: bool = False, return_orbit: bool = False, interpolated_force_clock: bool = False, interpolated_hessian: bool = False, image_hessian_step: float | None = None, batch_surface: bool = False, adjacent_alignment: bool = False, resolved_fields_json: str | None = None, atomic_numbers: collections.abc.Sequence[int] = (), frozen_atomic_numbers: collections.abc.Sequence[int] = (), frozen_positions: collections.abc.Sequence[float] = ()) -> LinebResult"),
       "Fixed-energy LI-NEB path and optional harmonic rate. positions is (n_images, 3N). "
       "atom_masses is one positive mass per atom; molecular=False expands them to coordinates, "
       "molecular=True aligns the free molecule. Set adjacent_alignment=True for adjacent-image fits. The default callback receives one image. "

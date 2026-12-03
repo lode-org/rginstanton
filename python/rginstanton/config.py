@@ -1,4 +1,6 @@
 """Run a callback-backed instanton calculation with an rgconf profile."""
+import json
+
 from ._core import lineb_solve
 
 _OPTIONS = {
@@ -17,7 +19,7 @@ _OPTIONS = {
 
 def lineb_solve_from_ini(surface, positions, atom_masses, text, *, profile="eonLegacyIni",
                          path="stdin.ini", return_orbit=False, batch_surface=False,
-                         configure_cache=None):
+                         configure_cache=None, atomic_numbers=(), frozen_atomic_numbers=(), frozen_positions=()):
     """Solve with the geometry provided by the caller and settings from rgconf.
 
     The profile supplies physical hbar and Boltzmann constants. Pass the
@@ -34,6 +36,12 @@ def lineb_solve_from_ini(surface, positions, atom_masses, text, *, profile="eonL
     for key in ("endpoint_kappa", "image_hessian_step"):
         if options.get(key) == 0:
             options[key] = None
+    model = fields.get("lineb.searchModel", "direct")
+    if model == "gpridge":
+        options.update(resolved_fields_json=json.dumps(fields, allow_nan=False), atomic_numbers=atomic_numbers,
+                       frozen_atomic_numbers=frozen_atomic_numbers, frozen_positions=frozen_positions)
+    elif model != "direct":
+        raise ValueError(f"unknown LI search model {model}")
     cache = fields.get("lineb.resultCache")
     if cache:
         if configure_cache is None:
