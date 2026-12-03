@@ -28,7 +28,7 @@ To use the Rust library from another local project, run `cargo add rginstanton -
 The `capi` feature exports the native library. The cargo-c installer places the shared library, `rginstanton.h` and pkg-config metadata beneath the chosen prefix.
 
 ``` bash
-cargo install cargo-c --locked
+cargo install cargo-c --version "=0.10.16" --locked
 prefix="$PWD/target/c-prefix"
 cargo cinstall --locked --release --features capi --prefix="$prefix" --libdir="$prefix/lib"
 export PKG_CONFIG_PATH="$prefix/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
