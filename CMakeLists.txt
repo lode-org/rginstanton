@@ -1,0 +1,23 @@
+cmake_minimum_required(VERSION 3.22)
+project(rginstanton LANGUAGES CXX)
+find_package(Python 3.10 REQUIRED COMPONENTS Interpreter Development.Module)
+find_package(nanobind CONFIG REQUIRED)
+find_program(CARGO cargo REQUIRED)
+set(rust_target "${CMAKE_CURRENT_BINARY_DIR}/cargo")
+set(rust_lib "${rust_target}/release/${CMAKE_STATIC_LIBRARY_PREFIX}rginstanton${CMAKE_STATIC_LIBRARY_SUFFIX}")
+file(GLOB_RECURSE rust_sources CONFIGURE_DEPENDS src/*.rs)
+add_custom_command(OUTPUT "${rust_lib}"
+  COMMAND "${CARGO}" build --release --locked --lib --features capi --target-dir "${rust_target}"
+  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  DEPENDS Cargo.toml Cargo.lock ${rust_sources} VERBATIM)
+add_custom_target(rust_core DEPENDS "${rust_lib}")
+nanobind_add_module(_core NB_STATIC bind/ext.cpp)
+add_dependencies(_core rust_core)
+target_include_directories(_core PRIVATE include)
+target_link_libraries(_core PRIVATE "${rust_lib}" "${CMAKE_DL_LIBS}")
+if(UNIX AND NOT APPLE)
+  target_link_options(_core PRIVATE "LINKER:--exclude-libs,ALL")
+elseif(WIN32)
+  target_link_libraries(_core PRIVATE ws2_32 userenv bcrypt ntdll)
+endif()
+install(TARGETS _core LIBRARY DESTINATION rginstanton RUNTIME DESTINATION rginstanton)

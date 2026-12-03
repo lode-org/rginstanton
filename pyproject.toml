@@ -1,0 +1,22 @@
+[build-system]
+requires = ["scikit-build-core>=0.10", "nanobind>=2.9"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "rginstanton"
+version = "0.1.0"
+requires-python = ">=3.10"
+description = "Fixed-energy instanton paths and harmonic quantum transition-state rates"
+readme = "README.md"
+license = "MIT"
+dependencies = ["numpy>=1.24"]
+
+[project.optional-dependencies]
+rgpot = ["ase>=3.22", "rgpot>=3.7"]
+
+[project.urls]
+Repository = "https://github.com/lode-org/rginstanton"
+
+[tool.scikit-build]
+wheel.packages = ["python/rginstanton"]
+sdist.include = ["Cargo.lock"]

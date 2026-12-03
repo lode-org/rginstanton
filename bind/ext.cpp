@@ -1,0 +1,350 @@
+// SPDX-License-Identifier: MIT
+#include <rginstanton.h>
+#include <rgbind/rgbind.hpp>
+#include <nanobind/nanobind.h>
+#include <nanobind/ndarray.h>
+#include <nanobind/stl/optional.h>
+#include <nanobind/stl/string.h>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace nb = nanobind;
+namespace {
+using Matrix = nb::ndarray<const double, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
+using Vector = nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+void copy_callback_result(nb::object result, std::size_t rows, std::size_t dof, double *e, double *g) {
+  if (!nb::isinstance<nb::tuple>(result)) {
+    throw std::invalid_argument("surface callback must return (energy, gradient)");
+  }
+  nb::tuple pair = nb::cast<nb::tuple>(result);
+  if (pair.size() != 2) {
+    throw std::invalid_argument("surface callback must return (energy, gradient)");
+  }
+  auto energy = nb::cast<nb::ndarray<const double, nb::ndim<1>, nb::c_contig>>(pair[0]);
+  auto gradient = nb::cast<nb::ndarray<const double, nb::ndim<2>, nb::c_contig>>(pair[1]);
+  if (static_cast<std::size_t>(energy.shape(0)) != rows ||
+      static_cast<std::size_t>(gradient.shape(0)) != rows ||
+      static_cast<std::size_t>(gradient.shape(1)) != dof) {
+    throw std::invalid_argument("surface callback arrays do not match the position");
+  }
+  std::memcpy(e, energy.data(), rows * sizeof(double));
+  std::memcpy(g, gradient.data(), rows * dof * sizeof(double));
+}
+
+void call_python_surface(const nb::callable &fn, std::size_t rows, std::size_t dof, const double *x,
+                         double *e, double *g) {
+  const std::size_t n = rows * dof == 0 ? 1 : rows * dof;
+  auto *raw = new double[n];
+  if (rows * dof != 0) {
+    std::memcpy(raw, x, rows * dof * sizeof(double));
+  }
+  nb::capsule owner(raw, [](void *ptr) noexcept { delete[] static_cast<double *>(ptr); });
+  const std::size_t shape[2] = {rows, dof};
+  nb::ndarray<nb::numpy, double> arr(raw, 2, shape, owner);
+  nb::object result = fn(arr);
+  copy_callback_result(result, rows, dof, e, g);
+}
+struct SurfaceCallback {
+  nb::callable *fn;
+  rgbind::CallContext *ctx;
+  std::string error;
+};
+
+extern "C" rginstanton_status_t python_surface(void *user, rginstanton_surface_request_t *req) {
+  auto *state = static_cast<SurfaceCallback *>(user);
+  if (state == nullptr || req == nullptr || req->positions == nullptr || req->energies == nullptr ||
+      req->gradients == nullptr || req->n_images <= 0 || req->n_atoms <= 0) {
+    return RGINSTANTON_INVALID_PARAMETER;
+  }
+  const std::size_t rows = static_cast<std::size_t>(req->n_images);
+  const std::size_t dof = static_cast<std::size_t>(req->n_atoms) * 3;
+  try {
+    nb::gil_scoped_acquire gil;
+    if (!gil.is_valid()) {
+      return RGINSTANTON_SURFACE_FAILED;
+    }
+    call_python_surface(*state->fn, rows, dof, req->positions, req->energies, req->gradients);
+    if (PyErr_CheckSignals() < 0) {
+      nb::python_error err;
+      state->ctx->capture(err);
+      return RGINSTANTON_SURFACE_FAILED;
+    }
+    return RGINSTANTON_OK;
+  } catch (nb::python_error &err) {
+    state->ctx->capture(err);
+    return RGINSTANTON_SURFACE_FAILED;
+  } catch (const std::exception &err) {
+    state->error = err.what();
+    return RGINSTANTON_SURFACE_FAILED;
+  }
+}
+nb::ndarray<nb::numpy, double> copy_matrix(const std::vector<double> &values, std::size_t rows,
+                                           std::size_t cols) {
+  const std::size_t n = rows * cols == 0 ? 1 : rows * cols;
+  auto *raw = new double[n];
+  if (!values.empty() && rows * cols != 0) {
+    std::memcpy(raw, values.data(), rows * cols * sizeof(double));
+  }
+  nb::capsule owner(raw, [](void *ptr) noexcept { delete[] static_cast<double *>(ptr); });
+  const std::size_t shape[2] = {rows, cols};
+  return nb::ndarray<nb::numpy, double>(raw, 2, shape, owner);
+}
+struct LinebOrbitPy {
+  std::size_t beads = 0;
+  std::size_t dof = 0;
+  std::vector<double> positions;
+  std::vector<double> gradients;
+  double max_abs_residual = 0.;
+  double rms_residual = 0.;
+  std::int64_t max_bead = -1;
+  std::int64_t max_coordinate = -1;
+};
+
+struct LinebResultPy {
+  std::optional<LinebOrbitPy> orbit;
+  rginstanton_lineb_turning_t turning{};
+  rginstanton_lineb_rate_diagnostics_t rate_diagnostics{};
+  std::vector<double> positions;
+  std::int64_t n_images = 0;
+  std::int64_t n_atoms = 0;
+  double action = 0.0;
+  double half_period = 0.0;
+  double half_period_dynamics = 0.0;
+  double temperature = 0.0;
+  double temperature_dynamics = 0.0;
+  double log_rate_over_reactant = 0.0;
+  std::int64_t iterations = 0;
+  std::int64_t optimizer_calls = 0;
+  std::int64_t measure_calls = 0;
+  std::int64_t dynamics_calls = 0;
+  std::int64_t rate_calls = 0;
+  std::optional<std::int64_t> negative_modes;
+  std::optional<std::int64_t> modes;
+  rginstanton_lineb_counts_t counts{};
+};
+
+LinebResultPy lineb_solve_python(nb::callable fn, Matrix positions, Vector atom_masses, double energy,
+                                 double opt_tol, double perp_tol, bool molecular, std::int64_t max_steps,
+                                 std::int64_t beads, double spring, double endpoint_scale, double time_step,
+                                 double max_move, double turning_width, double hbar, double boltzmann,
+                                 std::int64_t quadrature_pairs, std::optional<double> endpoint_kappa, bool linear_seed, bool endpoint_convergence, bool projected_verlet, bool return_orbit, bool interpolated_force_clock, bool interpolated_hessian, std::optional<double> image_hessian_step, bool batch_surface) {
+  const std::int64_t n_images = static_cast<std::int64_t>(positions.shape(0));
+  const std::int64_t n_atoms = static_cast<std::int64_t>(atom_masses.shape(0));
+  if (n_images < 3 || n_atoms <= 0) {
+    throw nb::value_error("lineb_solve needs at least three images and one atom");
+  }
+  if (molecular && n_atoms < 2) {
+    throw nb::value_error("molecular lineb_solve needs at least two atoms");
+  }
+  if (positions.shape(1) != static_cast<std::size_t>(3 * n_atoms)) {
+    throw nb::value_error("positions must be shaped (n_images, 3 * n_atoms)");
+  }
+  if (max_steps < 1) {
+    throw nb::value_error("max_steps must be positive");
+  }
+  if (beads < 0) {
+    throw nb::value_error("beads must be non-negative");
+  }
+
+  rginstanton_lineb_config_t cfg{};
+  const rginstanton_status_t defaults = rginstanton_lineb_config_default(opt_tol, perp_tol, &cfg);
+  if (defaults != RGINSTANTON_OK) {
+    status_error(defaults);
+  }
+  cfg.spring = spring;
+  cfg.endpoint_scale = endpoint_scale;
+  cfg.time_step = time_step;
+  cfg.max_move = max_move;
+  cfg.turning_width = turning_width;
+  cfg.hbar = hbar;
+  cfg.boltzmann = boltzmann;
+  cfg.quadrature_pairs = quadrature_pairs;
+
+  const std::size_t count =
+      static_cast<std::size_t>(n_images) * static_cast<std::size_t>(n_atoms) * 3u;
+  LinebResultPy out;
+  rginstanton_lineb_orbit_t descriptor{};
+  if (return_orbit && beads > 0) {
+    auto &orbit = out.orbit.emplace();
+    orbit.beads = static_cast<std::size_t>(beads);
+    orbit.dof = positions.shape(1);
+    if (orbit.beads > orbit.positions.max_size() / orbit.dof) {
+      throw nb::value_error("LI orbit is too large");
+    }
+    descriptor.capacity = orbit.beads * orbit.dof;
+    orbit.positions.resize(descriptor.capacity);
+    orbit.gradients.resize(descriptor.capacity);
+    descriptor.positions = orbit.positions.data();
+    descriptor.gradients = orbit.gradients.data();
+  }
+  std::vector<double> optimized(count, 0.0);
+  rginstanton_lineb_result_t result{};
+  std::int64_t negative_modes = -1, modes = -1;
+  rginstanton_lineb_counts_t counts{};
+  rgbind::CallContext ctx;
+  SurfaceCallback state{&fn, &ctx};
+  rginstanton_status_t status = RGINSTANTON_OK;
+  {
+    nb::gil_scoped_release release;
+    const uint32_t options = (linear_seed ? RGINSTANTON_LINEB_LINEAR_SEED : 0u) |
+                             (endpoint_convergence ? RGINSTANTON_LINEB_ENDPOINT_CONVERGENCE : 0u) |
+                             (projected_verlet ? RGINSTANTON_LINEB_PROJECTED_VERLET : 0u) |
+                             (interpolated_force_clock ? RGINSTANTON_LINEB_INTERPOLATED_FORCE_CLOCK : 0u) |
+                             (interpolated_hessian ? RGINSTANTON_LINEB_INTERPOLATED_HESSIAN : 0u) |
+                             (batch_surface ? RGINSTANTON_LINEB_BATCH_SURFACE : 0u);
+    status = rginstanton_lineb_solve_counted_rate(&cfg, n_images, n_atoms, positions.data(), atom_masses.data(),
+                                  molecular ? 1 : 0, energy, max_steps, beads, python_surface,
+                                  &state, optimized.data(), &result, endpoint_kappa ? &*endpoint_kappa : nullptr, options, &counts, &negative_modes, &modes, out.orbit ? &descriptor : nullptr, &out.turning, image_hessian_step ? &*image_hessian_step : nullptr, &out.rate_diagnostics);
+  }
+  if (ctx.has_error()) {
+    ctx.rethrow_if_set();
+  }
+  if (status != RGINSTANTON_OK) {
+    if (!state.error.empty()) throw std::invalid_argument(state.error);
+    throw std::runtime_error(std::string(rginstanton_status_name(status)) + ": " + rginstanton_last_error());
+  }
+
+  if (out.orbit) {
+    out.orbit->max_abs_residual = descriptor.max_abs_residual;
+    out.orbit->rms_residual = descriptor.rms_residual;
+    out.orbit->max_bead = descriptor.max_bead;
+    out.orbit->max_coordinate = descriptor.max_coordinate;
+  }
+  out.positions = std::move(optimized);
+  out.n_images = n_images;
+  out.n_atoms = n_atoms;
+  out.action = result.action;
+  out.half_period = result.half_period;
+  out.half_period_dynamics = result.half_period_dynamics;
+  out.temperature = result.temperature;
+  out.temperature_dynamics = result.temperature_dynamics;
+  out.log_rate_over_reactant = result.log_rate_over_reactant;
+  out.iterations = result.iterations;
+  out.optimizer_calls = result.optimizer_calls;
+  out.measure_calls = result.measure_calls;
+  out.dynamics_calls = result.dynamics_calls;
+  out.rate_calls = result.rate_calls;
+  out.counts = counts;
+  if (negative_modes >= 0) out.negative_modes = negative_modes;
+  if (modes >= 0) out.modes = modes;
+  return out;
+}
+
+} // namespace
+
+NB_MODULE(_core, m) {
+  nb::class_<LinebOrbitPy>(m, "LinebOrbit")
+      .def_prop_ro("positions", [](const LinebOrbitPy &o) { return copy_matrix(o.positions, o.beads, o.dof); },
+                   nb::rv_policy::move, "Measured Cartesian positions over one imaginary-time period.")
+      .def_prop_ro("gradients", [](const LinebOrbitPy &o) { return copy_matrix(o.gradients, o.beads, o.dof); },
+                   nb::rv_policy::move, "Cartesian energy gradients paired with the measured positions.")
+      .def_ro("max_abs_residual", &LinebOrbitPy::max_abs_residual)
+      .def_ro("rms_residual", &LinebOrbitPy::rms_residual)
+      .def_ro("max_bead", &LinebOrbitPy::max_bead)
+      .def_ro("max_coordinate", &LinebOrbitPy::max_coordinate);
+
+  nb::class_<LinebResultPy>(m, "LinebResult")
+      .def_ro("orbit", &LinebResultPy::orbit, "Bead observations when requested for a rate.")
+      .def_prop_ro(
+          "positions",
+          [](const LinebResultPy &report) {
+            return copy_matrix(report.positions, static_cast<std::size_t>(report.n_images),
+                               static_cast<std::size_t>(3 * report.n_atoms));
+          },
+          nb::rv_policy::move, "Optimized images shaped (n_images, 3 * n_atoms).")
+      .def_prop_ro("action", [](const LinebResultPy &report) { return report.action; },
+                   "Spline abbreviated action W.")
+      .def_prop_ro("half_period", [](const LinebResultPy &report) { return report.half_period; },
+                   "Half period from the action energy derivative.")
+      .def_prop_ro("half_period_dynamics",
+                   [](const LinebResultPy &report) { return report.half_period_dynamics; },
+                   "Half period from constrained dynamics along the path.")
+      .def_prop_ro("temperature", [](const LinebResultPy &report) { return report.temperature; },
+                   "Instanton temperature from half_period.")
+      .def_prop_ro("temperature_dynamics",
+                   [](const LinebResultPy &report) { return report.temperature_dynamics; },
+                   "Instanton temperature from half_period_dynamics.")
+      .def_prop_ro("log_rate_over_reactant",
+                   [](const LinebResultPy &report) { return report.log_rate_over_reactant; },
+                   "ln(k Z_r), or NaN when beads is 0.")
+      .def_prop_ro("curvature_evaluations", [](const LinebResultPy &r) { return r.rate_diagnostics.curvature_evaluations; })
+      .def_prop_ro("bead_evaluations", [](const LinebResultPy &r) { return r.rate_diagnostics.bead_evaluations; })
+      .def_prop_ro("image_hessian_step", [](const LinebResultPy &r) -> std::optional<double> {
+          const auto h = r.rate_diagnostics.image_hessian_step;
+          return std::isfinite(h) ? std::optional<double>(h) : std::nullopt;
+      })
+      .def_prop_ro("turning", [](const LinebResultPy &report) -> nb::object {
+          const auto &t = report.turning;
+          if (t.launch_image < 0) return nb::none();
+          nb::dict values;
+          values["launch_image"] = t.launch_image;
+          values["path_arc_length"] = t.path_arc_length;
+          values["return_arc"] = t.return_arc;
+          values["max_cartesian_displacement"] = t.max_cartesian_displacement;
+          values["energy_residual"] = t.energy_residual;
+          values["endpoint_energy_difference"] = t.endpoint_energy_difference;
+          return values;
+      }, "Measured return-turn agreement in the surface's units, or None.")
+      .def_ro("negative_modes", &LinebResultPy::negative_modes,
+              "Number of negative retained fluctuation eigenvalues, or None without a rate.")
+      .def_ro("modes", &LinebResultPy::modes,
+              "Fluctuation eigenvalues retained after gauge projection, or None without a rate.")
+      .def_prop_ro("iterations", [](const LinebResultPy &report) { return report.iterations; },
+                   "Optimizer steps taken.")
+      .def_prop_ro("surface_calls", [](const LinebResultPy &report) {
+        const auto &c = report.counts;
+        nb::dict calls;
+        calls["seed"] = c.seed;
+        calls["optimization"] = c.optimizer;
+        calls["path_preparation"] = c.preparation;
+        calls["quadrature"] = c.quadrature;
+        calls["dynamics"] = c.dynamics;
+        calls["rate"] = c.rate;
+        calls["total"] = c.seed + c.optimizer + c.preparation + c.quadrature + c.dynamics + c.rate;
+        return calls;
+      }, nb::sig("def surface_calls(self) -> dict[str, int]"),
+         "Energy and gradient evaluations of individual configurations, by phase.")
+      .def_prop_ro("optimizer_calls",
+                   [](const LinebResultPy &report) { return report.optimizer_calls; },
+                   "Surface evaluations inside the optimizer.")
+      .def_prop_ro("measure_calls", [](const LinebResultPy &report) { return report.measure_calls; },
+                   "Surface evaluations of the action and period quadrature.")
+      .def_prop_ro("dynamics_calls",
+                   [](const LinebResultPy &report) { return report.dynamics_calls; },
+                   "Surface evaluations of the constrained dynamics.")
+      .def_prop_ro("rate_calls", [](const LinebResultPy &report) { return report.rate_calls; },
+                   "Surface evaluations of the harmonic rate, or 0 when beads is 0.");
+
+  m.def(
+      "lineb_solve", &lineb_solve_python, nb::arg("surface"), nb::arg("positions").noconvert(),
+      nb::arg("atom_masses").noconvert(), nb::arg("energy"), nb::arg("opt_tol"), nb::arg("perp_tol"),
+      nb::arg("molecular") = false, nb::arg("max_steps") = static_cast<std::int64_t>(1000),
+      nb::arg("beads") = static_cast<std::int64_t>(0), nb::arg("spring") = 0.1,
+      nb::arg("endpoint_scale") = 0.2, nb::arg("time_step") = 0.1, nb::arg("max_move") = 0.2,
+      nb::arg("turning_width") = 1e-3, nb::arg("hbar") = 1.0, nb::arg("boltzmann") = 1.0,
+      nb::arg("quadrature_pairs") = static_cast<std::int64_t>(4), nb::arg("endpoint_kappa") = nb::none(),
+      nb::arg("linear_seed") = false, nb::arg("endpoint_convergence") = false,
+      nb::arg("projected_verlet") = false, nb::arg("return_orbit") = false, nb::arg("interpolated_force_clock") = false,
+      nb::arg("interpolated_hessian") = false, nb::arg("image_hessian_step") = nb::none(),
+      nb::arg("batch_surface") = false,
+      nb::sig(
+          "def lineb_solve(surface: collections.abc.Callable[..., "
+          "tuple[numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64]]], "
+          "positions: numpy.typing.NDArray[numpy.float64], atom_masses: numpy.typing.NDArray[numpy.float64], "
+          "energy: float, opt_tol: float, perp_tol: float, molecular: bool = False, max_steps: int = 1000, "
+          "beads: int = 0, spring: float = 0.1, endpoint_scale: float = 0.2, time_step: float = 0.1, "
+          "max_move: float = 0.2, turning_width: float = 0.001, hbar: float = 1.0, boltzmann: float = 1.0, "
+          "quadrature_pairs: int = 4, endpoint_kappa: float | None = None, linear_seed: bool = False, endpoint_convergence: bool = False, projected_verlet: bool = False, return_orbit: bool = False, interpolated_force_clock: bool = False, interpolated_hessian: bool = False, image_hessian_step: float | None = None, batch_surface: bool = False) -> LinebResult"),
+      "Fixed-energy LI-NEB path and optional harmonic rate. positions is (n_images, 3N). "
+      "atom_masses is one positive mass per atom; molecular=False expands them to coordinates, "
+      "molecular=True aligns the free molecule. The default callback receives one image. "
+      "With batch_surface=True, surface(x) receives (rows, 3N) and returns (rows,) energies "
+      "and (rows, 3N) gradients in input order. Call counts count geometries. "
+      "beads=0 skips the rate and leaves log_rate_over_reactant as NaN. A calculator exception "
+      "propagates. An unconverged search raises with the C status.");
+}
