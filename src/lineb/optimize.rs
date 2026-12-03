@@ -1037,6 +1037,16 @@ impl StepCap {
         if length > limit { limit / length } else { 1.0 }
     }
 
+    /// Test the accumulated GP move with the same relative rounding allowance
+    /// as rgmin uses when checking a trial against its displacement cap.
+    #[cfg(feature = "gpridge")]
+    fn admits(self, drift: ArrayView1<f64>) -> bool {
+        match self {
+            Self::None => true,
+            Self::Atom(limit) | Self::Band(limit) => self.length(drift) <= limit * (1.0 + 1e-12),
+        }
+    }
+
     fn apply(self, drift: &mut Array1<f64>) {
         let scale = self.scale(drift.view());
         if scale < 1.0 {
@@ -1160,10 +1170,9 @@ impl LinebSession {
             })?;
             counts.proposal_iterations += 1;
             let delta = &trial.weighted - &self.weighted;
-            if self.cap.scale(ArrayView1::from(
+            if !self.cap.admits(ArrayView1::from(
                 delta.as_slice().expect("contiguous band displacement"),
-            )) < 1.0
-            {
+            )) {
                 break;
             }
             if delta.iter().any(|&d| d != 0.0) {
@@ -1181,5 +1190,21 @@ impl LinebSession {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(all(test, feature = "gpridge"))]
+mod proposal_cap_tests {
+    use super::*;
+
+    #[test]
+    fn audit_accepts_roundoff_at_the_cap_and_rejects_larger_moves() {
+        let limit = 0.2_f64;
+        for cap in [StepCap::Atom(limit), StepCap::Band(limit)] {
+            let rounded = [limit.next_up(), 0.0, 0.0];
+            assert!(cap.admits(ArrayView1::from(&rounded)));
+            let outside = [limit * (1.0 + 1e-10), 0.0, 0.0];
+            assert!(!cap.admits(ArrayView1::from(&outside)));
+        }
     }
 }
