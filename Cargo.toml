@@ -1,0 +1,45 @@
+[package]
+name = "rginstanton"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+description = "Fixed-energy instanton paths and harmonic quantum transition-state rates"
+repository = "https://github.com/lode-org/rginstanton"
+include = ["/src", "/include", "/tests", "/examples", "/python", "/bind", "/docs", "/CMakeLists.txt", "/pyproject.toml", "/README.md", "/LICENSE", "/LICENSES"]
+
+[lib]
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[features]
+default = ["faer", "lineb-interpolated-hessian"]
+faer = ["dep:faer", "rgsaddle/faer"]
+capi = ["lineb-interpolated-hessian"]
+lineb-interpolated-hessian = []
+lineb-oracle = ["lineb-interpolated-hessian"]
+par = ["dep:rayon", "rgmin/par"]
+
+[dependencies]
+rgsaddle = { version = "0.8", default-features = false }
+rgmin = "0.9"
+ndarray = "0.17"
+rayon = { version = "1", optional = true }
+faer = { version = "0.24.4", optional = true, default-features = false, features = ["std", "linalg"] }
+
+[package.metadata.capi.header]
+name = "rginstanton"
+subdirectory = false
+generation = false
+
+[package.metadata.capi.install.include]
+asset = [{ from = "include/rginstanton.h", to = "" }]
+
+[package.metadata.capi.library]
+name = "rginstanton"
+
+[package.metadata.capi.pkg_config]
+name = "rginstanton"
+filename = "rginstanton"
+
+[package.metadata.docs.rs]
+features = ["capi"]

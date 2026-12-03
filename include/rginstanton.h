@@ -1,0 +1,306 @@
+#ifndef RGINSTANTON_H
+#define RGINSTANTON_H
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+#define RGINSTANTON_ABI_MAJOR 1
+#define RGINSTANTON_ABI_MINOR 0
+#define RGINSTANTON_REQ_ONE_IMAGE (1ull << 0)
+#define RGINSTANTON_REQ_CLIMBING_IMAGE (1ull << 1)
+typedef struct {
+  uint32_t major;
+  uint32_t minor;
+} rginstanton_version_t;
+
+#define RGINSTANTON_VERSION_INIT                                                  \
+  { RGINSTANTON_ABI_MAJOR, RGINSTANTON_ABI_MINOR }
+
+typedef enum {
+  RGINSTANTON_OK = 0,
+  RGINSTANTON_NULL_SESSION = -1,
+  RGINSTANTON_NULL_BAND = -2,
+  RGINSTANTON_NULL_SURFACE = -3,
+  RGINSTANTON_NULL_REPORT = -4,
+  RGINSTANTON_SHAPE = -5,
+  RGINSTANTON_SURFACE_FAILED = -6,
+  RGINSTANTON_NON_FINITE = -7,
+  RGINSTANTON_SOLVER = -8,
+  RGINSTANTON_ABI_MISMATCH = -9,
+  RGINSTANTON_ALLOC = -10,
+  RGINSTANTON_INVALID_PARAMETER = -11,
+  /** rginstanton_band_evaluation: no evaluation at the current band. */
+  RGINSTANTON_NO_EVALUATION = -12,
+  /**
+   * A band step left the band unchanged while its largest force
+   * component is above force_tol; the band is unchanged. ABI minor 17.
+   */
+  RGINSTANTON_STALLED = -13,
+  /** The constrained-ensemble tail still drifts after equilibration. ABI minor 42. */
+  RGINSTANTON_NOT_EQUILIBRATED = -14,
+  /** The constrained-ensemble tail has too few effective samples. ABI minor 42. */
+  RGINSTANTON_INSUFFICIENT_EFFECTIVE_SAMPLES = -15,
+  /**
+   * A geodesic interpolation used all of its sweeps with an image still
+   * moving. The outputs hold the last iterate. ABI minor 64.
+   */
+  RGINSTANTON_NOT_CONVERGED = -16,
+  /**
+   * A solution-landscape search met its node limit or its force-evaluation
+   * limit. The report's counts are the nodes already accepted and the
+   * evaluations already performed. Node and edge queries have no pathway.
+   * ABI minor 69.
+   */
+  RGINSTANTON_LANDSCAPE_BOUND = -17
+} rginstanton_status_t;
+typedef struct {
+  rginstanton_version_t version;
+  uint64_t flags;
+  int64_t n_images;
+  int64_t n_atoms;
+  const double *positions;
+  double *energies;
+  double *gradients;
+  int64_t image;
+} rginstanton_surface_request_t;
+
+typedef rginstanton_status_t (*rginstanton_surface_fn)(void *user,
+                                                 rginstanton_surface_request_t *req);
+
+int32_t rginstanton_abi_version(void);
+const char *rginstanton_status_name(rginstanton_status_t status);
+const char *rginstanton_last_error(void);
+#define RGINSTANTON_HAS_LINEB 1
+
+/**
+ * Fixed-energy LI-NEB controls for rginstanton_lineb_solve, ABI minor 47.
+ * Initialize with rginstanton_lineb_config_default before changing fields.
+ * Units are the caller's. opt_tol and perp_tol are absolute force norms
+ * in mass-weighted coordinates.
+ */
+typedef struct {
+  double opt_tol;
+  double perp_tol;
+  double spring;
+  double endpoint_scale;
+  double time_step;
+  double max_move;
+  double turning_width;
+  double hbar;
+  double boltzmann;
+  int64_t quadrature_pairs;
+} rginstanton_lineb_config_t;
+
+/**
+ * Path, temperature and rate summary from rginstanton_lineb_solve, ABI
+ * minor 47. log_rate_over_reactant is NaN when beads was 0.
+ */
+typedef struct {
+  double action;
+  double half_period;
+  double half_period_dynamics;
+  double temperature;
+  double temperature_dynamics;
+  double log_rate_over_reactant;
+  int64_t iterations;
+  int64_t optimizer_calls;
+  int64_t measure_calls;
+  int64_t dynamics_calls;
+  int64_t rate_calls;
+} rginstanton_lineb_result_t;
+
+/**
+ * Fill out with the solver defaults for the given force tolerances, ABI
+ * minor 47. Returns RGINSTANTON_INVALID_PARAMETER when out is NULL.
+ */
+rginstanton_status_t rginstanton_lineb_config_default(double opt_tol, double perp_tol,
+                                                rginstanton_lineb_config_t *out);
+
+/**
+ * Optimize a fixed-energy tunneling path and optionally its harmonic
+ * quantum TST rate, ABI minor 47. Positions are contiguous image, atom,
+ * xyz (n_images * n_atoms * 3). atom_masses holds n_atoms positive
+ * masses: molecular 0 expands each mass to the three Cartesian
+ * coordinates without rigid alignment; molecular 1 aligns every image
+ * of the molecule to the first by a quaternion fit; molecular 2 aligns
+ * each image to its neighbour. beads 0 returns the path only and writes NaN into
+ * log_rate_over_reactant; beads must be 0 or at least 2. An unconverged
+ * path returns RGINSTANTON_STALLED after writing the last images into
+ * optimized_positions. Reuses the host surface callback through
+ * CSurface and LinebConfig validation.
+ */
+rginstanton_status_t rginstanton_lineb_solve(const rginstanton_lineb_config_t *cfg,
+                                       int64_t n_images, int64_t n_atoms,
+                                       const double *positions,
+                                       const double *atom_masses,
+                                       int32_t molecular, double energy,
+                                       int64_t max_steps, int64_t beads,
+                                       rginstanton_surface_fn surface, void *user,
+                                       double *optimized_positions,
+                                       rginstanton_lineb_result_t *out);
+
+/** Solve with fixed endpoint coefficient κ. Pass NULL for the normalized
+ * restraint. All other arguments follow rginstanton_lineb_solve. ABI minor 47. */
+rginstanton_status_t rginstanton_lineb_solve_with_kappa(const rginstanton_lineb_config_t *cfg,
+                                       int64_t n_images, int64_t n_atoms,
+                                       const double *positions,
+                                       const double *atom_masses,
+                                       int32_t molecular, double energy,
+                                       int64_t max_steps, int64_t beads,
+                                       rginstanton_surface_fn surface, void *user,
+                                       double *optimized_positions,
+                                       rginstanton_lineb_result_t *out, const double *endpoint_kappa);
+
+#define RGINSTANTON_LINEB_LINEAR_SEED (1u << 0)
+#define RGINSTANTON_LINEB_ENDPOINT_CONVERGENCE (1u << 1)
+#define RGINSTANTON_LINEB_PROJECTED_VERLET (1u << 2)
+/* Values of the molecular argument of the LI-NEB entry points. */
+#define RGINSTANTON_LINEB_MASSES_COORDINATES 0
+#define RGINSTANTON_LINEB_MASSES_MOLECULE 1
+#define RGINSTANTON_LINEB_MASSES_MOLECULE_ADJACENT 2
+/* Imaginary-time velocity Verlet on the cubic signed image force. */
+#define RGINSTANTON_LINEB_INTERPOLATED_FORCE_CLOCK (1u << 3)
+/* Interpolate Cartesian image Hessians onto the equal-time replicas. */
+#define RGINSTANTON_LINEB_INTERPOLATED_HESSIAN (1u << 4)
+/** Accept surface requests with multiple geometry rows in input order.
+ * Both singleton and batched requests carry their row count in n_images.
+ * LI-NEB call counts always count geometry rows. ABI minor 48. */
+#define RGINSTANTON_LINEB_BATCH_SURFACE (1u << 5)
+
+/** Optimize with a choice of initial path, convergence test, and
+ * integrator. Combine RGINSTANTON_LINEB_LINEAR_SEED,
+ * RGINSTANTON_LINEB_ENDPOINT_CONVERGENCE, and
+ * RGINSTANTON_LINEB_PROJECTED_VERLET (ABI minor 47) in options, or pass
+ * zero for the default behavior. ABI minor 47. */
+rginstanton_status_t rginstanton_lineb_solve_options(const rginstanton_lineb_config_t *cfg,
+                                       int64_t n_images, int64_t n_atoms,
+                                       const double *positions,
+                                       const double *atom_masses,
+                                       int32_t molecular, double energy,
+                                       int64_t max_steps, int64_t beads,
+                                       rginstanton_surface_fn surface, void *user,
+                                       double *optimized_positions,
+                                       rginstanton_lineb_result_t *out, const double *endpoint_kappa, uint32_t options);
+
+/** Disjoint configuration evaluations for one successful solve. */
+typedef struct {
+  int64_t seed, optimizer, preparation, quadrature, dynamics, rate;
+} rginstanton_lineb_counts_t;
+
+/** Same inputs as solve_options, with optional detailed counters. ABI minor 47. */
+rginstanton_status_t rginstanton_lineb_solve_counted(const rginstanton_lineb_config_t *cfg,
+                                       int64_t n_images, int64_t n_atoms,
+                                       const double *positions,
+                                       const double *atom_masses,
+                                       int32_t molecular, double energy,
+                                       int64_t max_steps, int64_t beads,
+                                       rginstanton_surface_fn surface, void *user,
+                                       double *optimized_positions,
+                                       rginstanton_lineb_result_t *out, const double *endpoint_kappa, uint32_t options,
+                                       rginstanton_lineb_counts_t *counts);
+
+
+#define RGINSTANTON_HAS_LINEB_RATE_DIAGNOSTICS 1
+
+/** Counted solve with the number of negative and total retained fluctuation
+ * modes. Each optional output points to a distinct int64_t. A path-only
+ * solve or error sets the requested mode counts to -1. */
+rginstanton_status_t rginstanton_lineb_solve_counted_diagnostics(const rginstanton_lineb_config_t *cfg,
+                                       int64_t n_images, int64_t n_atoms,
+                                       const double *positions,
+                                       const double *atom_masses,
+                                       int32_t molecular, double energy,
+                                       int64_t max_steps, int64_t beads,
+                                       rginstanton_surface_fn surface, void *user,
+                                       double *optimized_positions,
+                                       rginstanton_lineb_result_t *out, const double *endpoint_kappa, uint32_t options,
+                                       rginstanton_lineb_counts_t *counts, int64_t *negative_modes, int64_t *modes);
+
+#define RGINSTANTON_HAS_LINEB_ORBIT 1
+
+/** Opt-in observations from the rate's own surface calls. Each supplied buffer
+ * has capacity doubles, at least beads * 3 * n_atoms. Positions are Cartesian
+ * lengths and gradients are energy per length. Rows on the return leg repeat
+ * the measured outbound coordinates and gradients. The maximum and RMS
+ * discrete equation-of-motion residuals are in energy per length. Indices are
+ * zero-based. With no rate, summary values are NaN and indices are -1. */
+typedef struct {
+    size_t capacity;
+    double *positions;
+    double *gradients;
+    double max_abs_residual;
+    double rms_residual;
+    int64_t max_bead;
+    int64_t max_coordinate;
+} rginstanton_lineb_orbit_t;
+
+/** Counted solve with optional bead observations. Distinct non-null output
+ * buffers are caller-owned. A null orbit uses the ordinary counted solve. */
+rginstanton_status_t rginstanton_lineb_solve_counted_orbit(const rginstanton_lineb_config_t *cfg,
+                                       int64_t n_images, int64_t n_atoms,
+                                       const double *positions,
+                                       const double *atom_masses,
+                                       int32_t molecular, double energy,
+                                       int64_t max_steps, int64_t beads,
+                                       rginstanton_surface_fn surface, void *user,
+                                       double *optimized_positions,
+                                       rginstanton_lineb_result_t *out, const double *endpoint_kappa, uint32_t options,
+                                       rginstanton_lineb_counts_t *counts, int64_t *negative_modes, int64_t *modes,
+                                       rginstanton_lineb_orbit_t *orbit);
+
+/** Return-turn agreement for the interpolated-force clock, in the caller's units.
+ * launch_image = -1 and the floating fields are NaN without a measured turn. */
+typedef struct {
+    rginstanton_version_t version;
+    uint64_t flags;
+    int64_t launch_image;
+    double path_arc_length;
+    double return_arc;
+    double max_cartesian_displacement;
+    double energy_residual;
+    double endpoint_energy_difference;
+} rginstanton_lineb_turning_t;
+
+/** Counted orbit solve with optional return-turn geometry and energy checks. */
+rginstanton_status_t rginstanton_lineb_solve_counted_turning(const rginstanton_lineb_config_t *cfg,
+                                       int64_t n_images, int64_t n_atoms,
+                                       const double *positions,
+                                       const double *atom_masses,
+                                       int32_t molecular, double energy,
+                                       int64_t max_steps, int64_t beads,
+                                       rginstanton_surface_fn surface, void *user,
+                                       double *optimized_positions,
+                                       rginstanton_lineb_result_t *out, const double *endpoint_kappa, uint32_t options,
+                                       rginstanton_lineb_counts_t *counts, int64_t *negative_modes, int64_t *modes,
+                                       rginstanton_lineb_orbit_t *orbit, rginstanton_lineb_turning_t *turning);
+
+/** Geometry counts within the rate, and the Cartesian finite-difference
+ * displacement used at the path images (NaN for direct or path-only solves). */
+typedef struct {
+    rginstanton_version_t version;
+    uint64_t flags;
+    int64_t curvature_evaluations;
+    int64_t bead_evaluations;
+    double image_hessian_step;
+} rginstanton_lineb_rate_diagnostics_t;
+
+/** Counted solve with selectable image-Hessian interpolation. A null step
+ * uses the native displacement. Optional diagnostic and orbit output buffers
+ * add no energy or gradient requests. */
+rginstanton_status_t rginstanton_lineb_solve_counted_rate(const rginstanton_lineb_config_t *cfg,
+                                       int64_t n_images, int64_t n_atoms,
+                                       const double *positions,
+                                       const double *atom_masses,
+                                       int32_t molecular, double energy,
+                                       int64_t max_steps, int64_t beads,
+                                       rginstanton_surface_fn surface, void *user,
+                                       double *optimized_positions,
+                                       rginstanton_lineb_result_t *out, const double *endpoint_kappa, uint32_t options,
+                                       rginstanton_lineb_counts_t *counts, int64_t *negative_modes, int64_t *modes,
+                                       rginstanton_lineb_orbit_t *orbit, rginstanton_lineb_turning_t *turning,
+                                       const double *image_hessian_step, rginstanton_lineb_rate_diagnostics_t *rate_diagnostics);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

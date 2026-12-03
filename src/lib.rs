@@ -1,0 +1,17 @@
+//! Fixed-energy instanton paths, imaginary-time trajectories and harmonic rates.
+pub use rgsaddle::{eigensolve, error, kabsch, linalg, minmode, projection, reparam, spline, spring, tangent};
+pub use rgsaddle::{BandSurface, PointSurface, SaddleError, exact_eigh};
+pub mod arc_path;
+pub mod line_neb;
+pub mod lineb;
+pub mod mass_metric;
+mod sparse_hessian;
+mod band;
+#[cfg(feature = "capi")]
+pub mod capi;
+pub use arc_path::{ArcPath, FixedEnergyTrajectory, PathFrame, PathGeometry, TrajectoryPoint, arc_at_time};
+pub use line_neb::*;
+pub use lineb::*;
+pub use mass_metric::{MassMetric, MetricCovector, MetricPoint, MetricTangent};
+#[cfg(test)]
+pub(crate) use rgsaddle::{IrcConfig,IrcDirection,IrcKind,IrcSession};
