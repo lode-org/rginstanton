@@ -43,3 +43,7 @@ filename = "rginstanton"
 
 [package.metadata.docs.rs]
 features = ["capi"]
+
+[[test]]
+name = "lineb_abi"
+required-features = ["capi"]

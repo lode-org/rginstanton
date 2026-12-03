@@ -156,6 +156,8 @@ fn lanczos_projection(
         diagonal,
         off_diagonal,
     })
+}
+
 fn orthogonalize_against(w: &mut Array1<f64>, basis: &[Array1<f64>]) {
     if basis.is_empty() {
         return;
@@ -222,3 +224,4 @@ fn lanczos_start(n: usize) -> Array1<f64> {
         v[0] = 1.0;
     }
     v
+}

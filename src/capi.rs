@@ -279,13 +279,6 @@ impl PointSurface for CSurface {
     }
 }
 
-/// The RginstantonBand.
-pub struct RginstantonBand {
-    session: BandSession,
-    n_images: i64,
-    n_atoms: i64,
-    per_image: bool,
-    climbing_request: bool,
 pub(crate) fn status_of(err: &SaddleError) -> i32 {
     match err {
         SaddleError::Shape(_) => RGINSTANTON_SHAPE,
