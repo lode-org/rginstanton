@@ -1,5 +1,6 @@
 #ifndef RGINSTANTON_H
 #define RGINSTANTON_H
+#include <stddef.h>
 #include <stdint.h>
 #ifdef __cplusplus
 extern "C" {

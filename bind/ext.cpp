@@ -154,7 +154,7 @@ LinebResultPy lineb_solve_python(nb::callable fn, Matrix positions, Vector atom_
   rginstanton_lineb_config_t cfg{};
   const rginstanton_status_t defaults = rginstanton_lineb_config_default(opt_tol, perp_tol, &cfg);
   if (defaults != RGINSTANTON_OK) {
-    status_error(defaults);
+    throw nb::value_error(rginstanton_status_name(defaults));
   }
   cfg.spring = spring;
   cfg.endpoint_scale = endpoint_scale;

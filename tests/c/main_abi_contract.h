@@ -24,6 +24,13 @@ typedef struct {
   int64_t dynamics_calls;
   int64_t rate_calls;
 } abi46_rginstanton_lineb_result_t;
+typedef rginstanton_status_t (*abi46_signature_rginstanton_lineb_config_default)(
+    double opt_tol, double perp_tol, rginstanton_lineb_config_t *out);
+typedef rginstanton_status_t (*abi46_signature_rginstanton_lineb_solve)(
+    const rginstanton_lineb_config_t *cfg, int64_t n_images, int64_t n_atoms,
+    const double *positions, const double *atom_masses, int32_t molecular,
+    double energy, int64_t max_steps, int64_t beads, rginstanton_surface_fn surface,
+    void *user, double *optimized_positions, rginstanton_lineb_result_t *out);
 _Static_assert(RGINSTANTON_LINEB_LINEAR_SEED == (1u << 0), "lineb flag bit 0");
 _Static_assert(RGINSTANTON_LINEB_ENDPOINT_CONVERGENCE == (1u << 1), "lineb flag bit 1");
 _Static_assert(RGINSTANTON_LINEB_PROJECTED_VERLET == (1u << 2), "lineb flag bit 2");
