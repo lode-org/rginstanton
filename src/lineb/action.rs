@@ -85,6 +85,42 @@ pub(crate) fn assemble<S: PointSurface>(
     let n = weighted.nrows();
     let dof = weighted.ncols();
     if n < 3 || dof != masses.dof() {
+        return Err(SaddleError::Shape("invalid LI-NEB band dimensions".into()));
+    }
+    // The surface sees the stored Cartesian geometries. Alignment is a
+    // gauge: the energy matches, and the force is rotated below. The images
+    // are independent, so they go to the surface as one batch and a
+    // provider may evaluate them concurrently.
+    let mut cartesian = Array2::zeros((n, dof));
+    for i in 0..n {
+        cartesian
+            .row_mut(i)
+            .assign(&masses.to_cartesian(weighted.row(i))?);
+    }
+    let observations = surface.eval_batch(cartesian.view())?;
+    assemble_measured(
+        masses,
+        weighted,
+        energy,
+        spring,
+        restraint,
+        width,
+        observations,
+    )
+}
+
+pub(crate) fn assemble_measured(
+    masses: &Masses,
+    weighted: ArrayView2<f64>,
+    energy: f64,
+    spring: f64,
+    restraint: EndpointRestraint,
+    width: f64,
+    observations: Vec<(f64, Array1<f64>)>,
+) -> Result<Option<Assembly>, SaddleError> {
+    let n = weighted.nrows();
+    let dof = weighted.ncols();
+    if n < 3 || dof != masses.dof() {
         return Err(SaddleError::Shape(
             "the action needs at least three images and one mass per coordinate".into(),
         ));
@@ -112,17 +148,7 @@ pub(crate) fn assemble<S: PointSurface>(
 
     let mut energies = Array1::zeros(n);
     let mut force = Array2::zeros((n, dof));
-    // The surface sees the stored Cartesian geometries. Alignment is a
-    // gauge: the energy matches, and the force is rotated below. The images
-    // are independent, so they go to the surface as one batch and a
-    // provider may evaluate them concurrently.
-    let mut cartesian = Array2::zeros((n, dof));
-    for i in 0..n {
-        cartesian
-            .row_mut(i)
-            .assign(&masses.to_cartesian(weighted.row(i))?);
-    }
-    let observations = surface.eval_batch(cartesian.view())?;
+
     if observations.len() != n {
         return Err(SaddleError::Shape(
             "the surface must return one observation per image".into(),

@@ -20,8 +20,14 @@ lineb-oracle = ["lineb-interpolated-hessian"]
 par = ["dep:rayon", "rgmin/par"]
 
 rgpot = ["dep:rgpot-core"]
+gpridge = ["dep:cc", "dep:pkg-config", "dep:serde_json"]
+
+[build-dependencies]
+cc = { version = "1", optional = true }
+pkg-config = { version = "0.3", optional = true }
 
 [dependencies]
+serde_json = { version = "1", optional = true }
 rgpot-core = { version = "3.8", default-features = false, features = ["engine"], optional = true }
 rgsaddle = { version = "0.8", default-features = false }
 rgmin = "=0.9.0"

@@ -1048,3 +1048,108 @@ enum Trial {
     Outside(f64),
     Failed(SaddleError),
 }
+
+#[cfg(feature = "gpridge")]
+impl LinebSession {
+    /// Propose a band on an atomic GP and accept it only when the measured
+    /// normalized LI force residual decreases on the physical surface.
+    /// The proposal precedes a fresh optimizer run on the physical surface.
+    pub fn propose_gpridge<S: PointSurface>(
+        &mut self,
+        surface: &S,
+        numbers: &[i32],
+        settings: &crate::gpridge::SearchSettings,
+        max_steps: usize,
+        counts: &mut crate::gpridge::SearchDiagnostics,
+    ) -> Result<(), SaddleError> {
+        if self.iteration != 0 {
+            return Err(SaddleError::Invalid(
+                "a GP proposal requires an unstepped LI session".into(),
+            ));
+        }
+        let start = self.cartesian()?;
+        let n = start.nrows();
+        let measured = surface.eval_batch(start.view())?;
+        counts.training_evaluations += n as i64;
+        self.evaluations.fetch_add(n, Ordering::Relaxed);
+        let top = measured
+            .iter()
+            .map(|v| v.0)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let width = self.config.turning_width * (top - self.energy);
+        let assess = |weighted: &Array2<f64>, samples| -> Result<Option<f64>, SaddleError> {
+            let band = action::assemble_measured(
+                &self.masses,
+                weighted.view(),
+                self.energy,
+                self.config.spring,
+                self.config.endpoint_restraint(),
+                width,
+                samples,
+            )?;
+            Ok(band.map(|b| {
+                let opt = if self.config.endpoint_convergence {
+                    b.endpoint_max
+                } else {
+                    b.opt_max
+                };
+                (opt / self.config.opt_tol).max(b.perp_max / self.config.perp_tol)
+            }))
+        };
+        let original = assess(&self.weighted, measured.clone())?.ok_or_else(|| {
+            SaddleError::Invalid("physical GP training band is infeasible".into())
+        })?;
+        self.width = Some(width);
+        if original <= 1.0 || max_steps == 0 {
+            return Ok(());
+        }
+        let model = crate::gpridge::Model::fit(numbers, start.view(), &measured, settings)?;
+        counts.model_fits += 1;
+        counts.training_rows += measured.len() as i64;
+        let mut trial = Self::new(
+            self.config.clone(),
+            self.masses.clone(),
+            start.clone(),
+            self.energy,
+        )?;
+        trial.width = Some(width);
+        let mut candidate = None;
+        for _ in 0..max_steps {
+            let result = trial.step(&model);
+            counts.model_predictions = model.predictions.load(Ordering::Relaxed);
+            let report = result?;
+            counts.proposal_iterations += 1;
+            let x = trial.cartesian()?;
+            let delta = &x - &start;
+            let max_shift = delta
+                .rows()
+                .into_iter()
+                .flat_map(|r| {
+                    r.to_vec()
+                        .chunks_exact(3)
+                        .map(|v| v.iter().map(|a| a * a).sum::<f64>().sqrt())
+                        .collect::<Vec<_>>()
+                })
+                .fold(0., f64::max);
+            if max_shift > self.config.max_move {
+                break;
+            }
+            if max_shift > 0. {
+                candidate = Some((trial.weighted.clone(), x));
+            }
+            if report.status != LinebStatus::Running {
+                break;
+            }
+        }
+        if let Some((weighted, x)) = candidate {
+            let observations = surface.eval_batch(x.view())?;
+            counts.audit_evaluations += n as i64;
+            self.evaluations.fetch_add(n, Ordering::Relaxed);
+            if assess(&weighted, observations)?.is_some_and(|v| v < original) {
+                self.weighted = weighted;
+                counts.accepted_proposals += 1;
+            }
+        }
+        Ok(())
+    }
+}

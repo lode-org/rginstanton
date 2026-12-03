@@ -632,6 +632,161 @@ pub unsafe extern "C" fn rginstanton_lineb_solve_counted_rate(
     image_hessian_step: *const f64,
     rate_diagnostics: *mut RginstantonLinebRateDiagnostics,
 ) -> i32 {
+    unsafe {
+        solve_inner(
+            cfg,
+            n_images,
+            n_atoms,
+            positions,
+            atom_masses,
+            molecular,
+            energy,
+            max_steps,
+            beads,
+            surface,
+            user,
+            optimized_positions,
+            out,
+            endpoint_kappa,
+            options,
+            counts,
+            negative_modes,
+            modes,
+            orbit,
+            turning,
+            image_hessian_step,
+            rate_diagnostics,
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+        )
+    }
+}
+
+/// LI solve with physical-surface validation of a GPRidge band proposal.
+///
+/// # Safety
+/// Same buffers as the counted rate solve. The JSON must be NUL-terminated
+/// and atomic numbers must contain one entry per atom for a GPRidge search.
+#[cfg(feature = "gpridge")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rginstanton_lineb_solve_configured(
+    cfg: *const RginstantonLinebConfig,
+    n_images: i64,
+    n_atoms: i64,
+    positions: *const f64,
+    atom_masses: *const f64,
+    molecular: i32,
+    energy: f64,
+    max_steps: i64,
+    beads: i64,
+    surface: Option<RginstantonSurfaceFn>,
+    user: *mut c_void,
+    optimized_positions: *mut f64,
+    out: *mut RginstantonLinebResult,
+    endpoint_kappa: *const f64,
+    options: u32,
+    counts: *mut RginstantonLinebCounts,
+    negative_modes: *mut i64,
+    modes: *mut i64,
+    orbit: *mut RginstantonLinebOrbit,
+    turning: *mut RginstantonLinebTurning,
+    image_hessian_step: *const f64,
+    rate_diagnostics: *mut RginstantonLinebRateDiagnostics,
+    resolved_fields_json: *const std::ffi::c_char,
+    atomic_numbers: *const i32,
+    diagnostics: *mut crate::gpridge::SearchDiagnostics,
+) -> i32 {
+    if resolved_fields_json.is_null() {
+        set_last_error("configured search needs resolved fields");
+        return RGINSTANTON_INVALID_PARAMETER;
+    }
+    unsafe {
+        solve_inner(
+            cfg,
+            n_images,
+            n_atoms,
+            positions,
+            atom_masses,
+            molecular,
+            energy,
+            max_steps,
+            beads,
+            surface,
+            user,
+            optimized_positions,
+            out,
+            endpoint_kappa,
+            options,
+            counts,
+            negative_modes,
+            modes,
+            orbit,
+            turning,
+            image_hessian_step,
+            rate_diagnostics,
+            resolved_fields_json,
+            atomic_numbers,
+            diagnostics.cast(),
+        )
+    }
+}
+
+unsafe fn solve_inner(
+    cfg: *const RginstantonLinebConfig,
+    n_images: i64,
+    n_atoms: i64,
+    positions: *const f64,
+    atom_masses: *const f64,
+    molecular: i32,
+    energy: f64,
+    max_steps: i64,
+    beads: i64,
+    surface: Option<RginstantonSurfaceFn>,
+    user: *mut c_void,
+    optimized_positions: *mut f64,
+    out: *mut RginstantonLinebResult,
+    endpoint_kappa: *const f64,
+    options: u32,
+    counts: *mut RginstantonLinebCounts,
+    negative_modes: *mut i64,
+    modes: *mut i64,
+    orbit: *mut RginstantonLinebOrbit,
+    turning: *mut RginstantonLinebTurning,
+    image_hessian_step: *const f64,
+    rate_diagnostics: *mut RginstantonLinebRateDiagnostics,
+    fields: *const std::ffi::c_char,
+    atomic_numbers: *const i32,
+    search: *mut c_void,
+) -> i32 {
+    #[cfg(not(feature = "gpridge"))]
+    let _ = (fields, atomic_numbers, search);
+    #[cfg(feature = "gpridge")]
+    let settings = if fields.is_null() {
+        None
+    } else {
+        let Ok(json) = unsafe { std::ffi::CStr::from_ptr(fields) }.to_str() else {
+            set_last_error("resolved fields must contain UTF-8 JSON");
+            return RGINSTANTON_INVALID_PARAMETER;
+        };
+        match crate::gpridge::SearchSettings::from_fields(json) {
+            Ok(s) => s,
+            Err(e) => return fail(&e),
+        }
+    };
+    #[cfg(feature = "gpridge")]
+    let mut unused_diagnostics = crate::gpridge::SearchDiagnostics::default();
+    #[cfg(feature = "gpridge")]
+    let search = unsafe { search.cast::<crate::gpridge::SearchDiagnostics>().as_mut() }
+        .unwrap_or(&mut unused_diagnostics);
+    #[cfg(feature = "gpridge")]
+    {
+        *search = Default::default();
+        if settings.is_some() && atomic_numbers.is_null() {
+            set_last_error("GPRidge search needs atomic numbers");
+            return RGINSTANTON_INVALID_PARAMETER;
+        }
+    }
     let mut rate_diagnostics = unsafe { rate_diagnostics.as_mut() };
     let image_hessian_step = unsafe { image_hessian_step.as_ref() }.copied();
     if let Some(d) = rate_diagnostics.as_deref_mut() {
@@ -828,6 +983,13 @@ pub unsafe extern "C" fn rginstanton_lineb_solve_counted_rate(
         Ok(session) => session,
         Err(err) => return fail(&err),
     };
+    #[cfg(feature = "gpridge")]
+    if let Some(settings) = settings {
+        let numbers = unsafe { slice::from_raw_parts(atomic_numbers, n_atoms_usize) };
+        if let Err(e) = session.propose_gpridge(&cs, numbers, &settings, max_steps_usize, search) {
+            return fail(&e);
+        }
+    }
     let outcome = session.run(&cs, max_steps_usize);
     out.iterations = as_i64(session.iteration());
     out.optimizer_calls = as_i64(cs.callback.rows.load(std::sync::atomic::Ordering::Relaxed));

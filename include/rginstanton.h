@@ -300,6 +300,31 @@ rginstanton_status_t rginstanton_lineb_solve_counted_rate(const rginstanton_line
                                        rginstanton_lineb_orbit_t *orbit, rginstanton_lineb_turning_t *turning,
                                        const double *image_hessian_step, rginstanton_lineb_rate_diagnostics_t *rate_diagnostics);
 
+/** Counts from the model-assisted band proposal. True training and audit rows
+ * also appear in the optimizer phase count. Predictions never enter that count.
+ * Each accepted proposal represents one band. */
+typedef struct {
+    int64_t training_evaluations, training_rows, audit_evaluations;
+    int64_t model_fits, model_predictions, proposal_iterations, accepted_proposals;
+} rginstanton_lineb_search_diagnostics_t;
+
+/** Available when built with capi,gpridge. The resolved flat JSON object
+ * selects direct or gpridge through lineb.searchModel. GPRidge needs one
+ * atomic number per mobile atom. The physical callback supplies all rate work. */
+rginstanton_status_t rginstanton_lineb_solve_configured(const rginstanton_lineb_config_t *cfg,
+                                       int64_t n_images, int64_t n_atoms,
+                                       const double *positions,
+                                       const double *atom_masses,
+                                       int32_t molecular, double energy,
+                                       int64_t max_steps, int64_t beads,
+                                       rginstanton_surface_fn surface, void *user,
+                                       double *optimized_positions,
+                                       rginstanton_lineb_result_t *out, const double *endpoint_kappa, uint32_t options,
+                                       rginstanton_lineb_counts_t *counts, int64_t *negative_modes, int64_t *modes,
+                                       rginstanton_lineb_orbit_t *orbit, rginstanton_lineb_turning_t *turning,
+                                       const double *image_hessian_step, rginstanton_lineb_rate_diagnostics_t *rate_diagnostics,
+                 const char *resolved_fields_json, const int32_t *atomic_numbers, rginstanton_lineb_search_diagnostics_t *search);
+
 #ifdef __cplusplus
 }
 #endif

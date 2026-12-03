@@ -25,3 +25,7 @@ pub(crate) use rgsaddle::{IrcConfig, IrcDirection, IrcKind, IrcSession};
 /// Connect a native rgpot engine to the fixed-energy solver.
 #[cfg(feature = "rgpot")]
 pub mod rgpot;
+
+/// Gaussian-process proposals checked against the physical surface.
+#[cfg(feature = "gpridge")]
+pub mod gpridge;
