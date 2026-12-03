@@ -6,8 +6,11 @@
 Rust =PointSurface::eval= takes one coordinate vector and returns its energy
 and the energy gradient. Python =lineb_solve= accepts a callable
 =surface(positions)=, where the NumPy input has shape =(rows, 3 * atoms)=.
-Return contiguous float64 arrays of shapes =(rows,)= and
-=(rows, 3 * atoms)=. The native ABI passes the corresponding row-major
+Return CPU arrays of shapes =(rows,)= and =(rows, 3 * atoms)= for energies
+and gradients. Contiguous float64 arrays can be copied directly. The Python
+binding converts other supported real numeric CPU arrays to contiguous
+float64. Each callback owns its position snapshot and may retain it after
+returning. The native ABI passes the corresponding row-major
 arrays in =rginstanton_surface_request_t=. Fill both output buffers and
 return =RGINSTANTON_OK= on success. Forces produced by an atomistic
 calculator are the negative of these gradients.
@@ -38,8 +41,8 @@ potential in those units.
 =hqtst_rate= computes bead curvature directly; =hqtst_rate_interpolated_hessian=
 samples image Hessians and interpolates them to the rate beads. Both
 report a log flux. For free molecules this quantity excludes the rigid
-translation and rotation factors. Use the molecular normalization in the LI-
-NEB tutorial with a reactant reference on the same surface and in the same
+translation and rotation factors. Use the molecular normalization in the
+LI-NEB tutorial with a reactant reference on the same surface and in the same
 units. Report the fluctuation index alongside the rate.
 
 A Python call with =beads=0= requests a path. A positive bead count
@@ -67,3 +70,21 @@ The header documents capacities and optional null pointers for each call.
 Use =rginstanton_status_name= and =rginstanton_last_error= to report a
 failed native request. The diagnostic string belongs to the calling
 thread. Generate Rust API documentation with =cargo doc --locked --features capi,rgpot --no-deps=.
+
+* Physical and model evaluations
+
+With =capi,gpridge=, =rginstanton_lineb_solve_configured= accepts the
+resolved rgconf fields, mobile atom numbers and optional frozen reference
+atoms. Its =training_evaluations= and =audit_evaluations= count successful
+physical energy/gradient responses for the training and proposed bands.
+=training_rows= counts rows used by a completed fit. A seed that already
+meets the requested tolerance can give positive =training_evaluations=
+and zero fits. Record the provider's computed and served counts to recover
+the number of physical calculations required to supply those responses.
+
+During a failed acquisition the native =counts.optimizer= includes the
+attempt that failed. For example, if the third training request fails,
+the phase records three optimizer requests and the search diagnostics
+record two training evaluations. The original Python provider exception
+carries these counts in its =lineb_counts= attribute. A GP prediction
+uses the fitted model and incurs zero physical provider requests.
