@@ -1,10 +1,10 @@
 # Obtain the source
 
-The development branch contains the standalone solver and its bindings.
+The release tag fixes the solver, bindings, and documentation to the same source revision.
 Record the commit used for each calculation alongside its settings and input geometry.
 
 ```bash
-git clone --branch develop https://github.com/lode-org/rginstanton.git
+git clone --branch v0.1.0 --depth 1 https://github.com/lode-org/rginstanton.git
 cd rginstanton
 git rev-parse HEAD
 ```
