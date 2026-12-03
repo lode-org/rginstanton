@@ -291,6 +291,7 @@ pub(crate) fn status_of(err: &SaddleError) -> i32 {
         SaddleError::NotEquilibrated { .. } => RGINSTANTON_NOT_EQUILIBRATED,
         SaddleError::InsufficientEffectiveSamples { .. } => RGINSTANTON_INSUFFICIENT_EFFECTIVE_SAMPLES,
         SaddleError::LandscapeBound { .. } => RGINSTANTON_LANDSCAPE_BOUND,
+        _ => RGINSTANTON_SOLVER,
     }
 }
 
