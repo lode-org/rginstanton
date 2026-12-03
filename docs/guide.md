@@ -40,7 +40,7 @@ The Python example passes nine Cartesian coordinates with two zeros per image fo
 
 # Connect a native potential
 
-The Python rgpot adapter takes an ASE prototype and an existing `RgpotCalculator`. It calls `calculate_many` for both energy and forces and reverses the sign of the forces for the variational solver.
+The Python rgpot adapter takes an ASE prototype and an existing `RgpotCalculator`. It evaluates energy and forces together and returns the negative of the forces as the variational gradient. For a cache-capable potential the callback evaluates every image on the supplied native handle, using rgpot's ASE geometry preparation and cell normalization. Duplicate images count as separate requests. With a fresh store two identical images produce one computed result and one served result. Reopening that store serves both. Other potentials use `calculate_many`.
 
 ``` bash
 uv pip install --python .venv/bin/python '.[rgpot]'
