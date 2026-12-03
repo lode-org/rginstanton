@@ -1,0 +1,113 @@
+from collections.abc import Callable
+import numpy
+import numpy.typing
+
+class LinebOrbit:
+    @property
+    def positions(self) -> NDArray[numpy.float64]:
+        """Measured Cartesian positions over one imaginary-time period."""
+
+    @property
+    def gradients(self) -> NDArray[numpy.float64]:
+        """Cartesian energy gradients paired with the measured positions."""
+
+    @property
+    def max_abs_residual(self) -> float: ...
+
+    @property
+    def rms_residual(self) -> float: ...
+
+    @property
+    def max_bead(self) -> int: ...
+
+    @property
+    def max_coordinate(self) -> int: ...
+
+class LinebResult:
+    @property
+    def orbit(self) -> LinebOrbit | None:
+        """Bead observations when requested for a rate."""
+
+    @property
+    def positions(self) -> NDArray[numpy.float64]:
+        """Optimized images shaped (n_images, 3 * n_atoms)."""
+
+    @property
+    def action(self) -> float:
+        """Spline abbreviated action W."""
+
+    @property
+    def half_period(self) -> float:
+        """Half period from the action energy derivative."""
+
+    @property
+    def half_period_dynamics(self) -> float:
+        """Half period from constrained dynamics along the path."""
+
+    @property
+    def temperature(self) -> float:
+        """Instanton temperature from half_period."""
+
+    @property
+    def temperature_dynamics(self) -> float:
+        """Instanton temperature from half_period_dynamics."""
+
+    @property
+    def log_rate_over_reactant(self) -> float:
+        """ln(k Z_r), or NaN when beads is 0."""
+
+    @property
+    def curvature_evaluations(self) -> int: ...
+
+    @property
+    def bead_evaluations(self) -> int: ...
+
+    @property
+    def image_hessian_step(self) -> float | None: ...
+
+    @property
+    def turning(self) -> object:
+        """Measured return-turn agreement in the surface's units, or None."""
+
+    @property
+    def negative_modes(self) -> int | None:
+        """
+        Number of negative retained fluctuation eigenvalues, or None without a rate.
+        """
+
+    @property
+    def modes(self) -> int | None:
+        """
+        Fluctuation eigenvalues retained after gauge projection, or None without a rate.
+        """
+
+    @property
+    def iterations(self) -> int:
+        """Optimizer steps taken."""
+
+    @property
+    def surface_calls(self) -> dict[str, int]:
+        """
+        Energy and gradient evaluations of individual configurations, by phase.
+        """
+
+    @property
+    def optimizer_calls(self) -> int:
+        """Surface evaluations inside the optimizer."""
+
+    @property
+    def measure_calls(self) -> int:
+        """Surface evaluations of the action and period quadrature."""
+
+    @property
+    def dynamics_calls(self) -> int:
+        """Surface evaluations of the constrained dynamics."""
+
+    @property
+    def rate_calls(self) -> int:
+        """Surface evaluations of the harmonic rate, or 0 when beads is 0."""
+
+def lineb_solve(surface: Callable[..., tuple[numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64]]], positions: numpy.typing.NDArray[numpy.float64], atom_masses: numpy.typing.NDArray[numpy.float64], energy: float, opt_tol: float, perp_tol: float, molecular: bool = False, max_steps: int = 1000, beads: int = 0, spring: float = 0.1, endpoint_scale: float = 0.2, time_step: float = 0.1, max_move: float = 0.2, turning_width: float = 0.001, hbar: float = 1.0, boltzmann: float = 1.0, quadrature_pairs: int = 4, endpoint_kappa: float | None = None, linear_seed: bool = False, endpoint_convergence: bool = False, projected_verlet: bool = False, return_orbit: bool = False, interpolated_force_clock: bool = False, interpolated_hessian: bool = False, image_hessian_step: float | None = None, batch_surface: bool = False) -> LinebResult:
+    """
+    Fixed-energy LI-NEB path and optional harmonic rate. positions is (n_images, 3N). atom_masses is one positive mass per atom; molecular=False expands them to coordinates, molecular=True aligns the free molecule. The default callback receives one image. With batch_surface=True, surface(x) receives (rows, 3N) and returns (rows,) energies and (rows, 3N) gradients in input order. Call counts count geometries. beads=0 skips the rate and leaves log_rate_over_reactant as NaN. A calculator exception propagates. An unconverged search raises with the C status.
+    """

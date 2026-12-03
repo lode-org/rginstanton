@@ -1,13 +1,9 @@
-The rgsaddle sources identify these incorporated components.
-
-src/spring.rs, src/tangent.rs and src/projection.rs
-    eOn band mechanics. See eOn-BSD-3-Clause.txt.
+The fixed-energy algorithms and binding sources were extracted from the public
+rgsaddle 0.8.0 release under the MIT license (see LICENSE).
 
 include/rgbind/rgbind.hpp
-    rgpot nanobind policy. See rgpot-MIT.txt.
+    Shared nanobind interface code from rgpot. Its MIT notice is in rgpot-MIT.txt.
 
-src/nichols.rs
-    The Nichols displacement and Powell update follow i-PI's ipi/utils/mintools.py.
-    Copyright (C) 2013, Joshua More and Michele Ceriotti
-    Algorithms implemented by Michele Ceriotti and Benjamin Helfrecht, 2015.
-    This component uses the MIT option. See i-PI-MIT.txt.
+The rgsaddle dependency includes eOn band mechanics (BSD-3-Clause) and a
+Nichols update derived from i-PI (MIT). Their upstream notices are retained
+in eOn-BSD-3-Clause.txt and i-PI-MIT.txt.
