@@ -3,7 +3,7 @@ project(rginstanton LANGUAGES CXX)
 find_package(Python 3.10 REQUIRED COMPONENTS Interpreter Development.Module)
 find_package(nanobind CONFIG REQUIRED)
 find_program(CARGO cargo REQUIRED)
-set(rust_target "${CMAKE_CURRENT_BINARY_DIR}/cargo")
+set(rust_target "${CMAKE_CURRENT_BINARY_DIR}/cargo" CACHE PATH "Cargo artifact directory")
 set(rust_lib "${rust_target}/release/${CMAKE_STATIC_LIBRARY_PREFIX}rginstanton${CMAKE_STATIC_LIBRARY_SUFFIX}")
 file(GLOB_RECURSE rust_sources CONFIGURE_DEPENDS src/*.rs)
 add_custom_command(OUTPUT "${rust_lib}"

@@ -1,0 +1,59 @@
+# Build the Rust example
+
+From the source checkout, use a Rust toolchain supporting edition 2024 and Rust 1.88 or later. The lockfile records the numerical dependencies used in the examples.
+
+``` bash
+cargo run --locked --release --example eckart
+```
+
+The example sets the target energy to 0.25 on the one-dimensional barrier $V(x)=\mathrm{sech}^2(x)$. Its two turning coordinates are $\pm\mathrm{acosh}(2)$. It constructs nine trial images, relaxes their mass-weighted path and reports the action, temperature and phase counters. The units in this example are reduced. When integrating a physical PES, supply consistent masses, coordinates, energies, Planck's constant and Boltzmann's constant.
+
+To use the Rust library from another local project, run `cargo add rginstanton --path /path/to/rginstanton`. Implement `PointSurface::eval` with the potential energy and gradient at the supplied coordinates. See [the complete Rust example](../examples/eckart.rs).
+
+# Install the C ABI
+
+The `capi` feature exports the native library. The cargo-c installer places the shared library, `rginstanton.h` and pkg-config metadata beneath the chosen prefix.
+
+``` bash
+cargo install cargo-c --locked
+prefix="$PWD/target/c-prefix"
+cargo cinstall --locked --release --features capi --prefix="$prefix" --libdir="$prefix/lib"
+export PKG_CONFIG_PATH="$prefix/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+cc -std=c11 tests/c/lineb_abi.c -o target/lineb-abi \
+   $(pkg-config --cflags --libs rginstanton) -Wl,-rpath,"$prefix/lib" -lm
+target/lineb-abi
+```
+
+The consumer evaluates an analytic barrier, runs the counted solve and checks the eight-image rate orbit. It checks the callback count against the library's counters and validates the finite-bead residual using the returned Cartesian gradients. Call `rginstanton_abi_version()` to read the linked library's ABI major (upper 16 bits) and minor (lower 16 bits).
+
+# Install the Python bindings
+
+Python 3.10 or later, a C++ compiler, CMake and the Rust toolchain are needed to build from source. The build backend installs nanobind. From a checkout, use an isolated Python environment:
+
+``` bash
+uv venv .venv
+uv pip install --python .venv/bin/python .
+.venv/bin/python examples/eckart.py
+```
+
+The Python example passes nine Cartesian coordinates with two zeros per image for the transverse directions. Its NumPy callback supports a batch of images. The result contains the optimized path and temperature. `surface_calls["total"]` counts evaluated geometries even when the native solver requests several in one callback.
+
+# Connect a native potential
+
+The Python rgpot adapter takes an ASE prototype and an existing `RgpotCalculator`. It calls `calculate_many` for both energy and forces and reverses the sign of the forces for the variational solver.
+
+``` bash
+uv pip install --python .venv/bin/python '.[rgpot]'
+.venv/bin/python examples/rgpot_surface.py
+```
+
+The example evaluates two different argon dimer separations with rgpot's Lennard-Jones calculator. Use the returned callback as `surface` in `lineb_solve(..., batch_surface=True)` to evaluate a path.
+
+Rust callers can enable the `rgpot` Cargo feature and pass a configured `rgpot_core::engine::EnginePotential` to `RgpotSurface::new`. Its cell and atomic numbers are constant throughout a solve. The following example requires a compiled rgpot classical engine, the serialized builtin Lennard-Jones configuration for that engine and a writable cache path:
+
+``` bash
+cargo run --locked --release --features rgpot --example rgpot_surface -- \
+    "$RGPOT_CLASSICAL_ENGINE" "$RGPOT_LJ_PARAMS" "$RGPOT_CACHE"
+```
+
+It evaluates one geometry twice. A fresh cache on an engine that supports native caching reports one computed and one served result. Take counter differences on the same engine handle to isolate the cost of successive solves.

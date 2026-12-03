@@ -1,0 +1,29 @@
+# Coordinates and callbacks
+
+Rust `PointSurface::eval` takes one coordinate vector and returns its energy and the energy gradient. Python `lineb_solve` accepts a callable `surface(positions)`, where the NumPy input has shape `(rows, 3 * atoms)`. Return contiguous float64 arrays of shapes `(rows,)` and `(rows, 3 * atoms)`. The native ABI passes the corresponding row-major arrays in `rginstanton_surface_request_t`. Fill both output buffers and return `RGINSTANTON_OK` on success. Forces produced by an atomistic calculator are the negative of these gradients.
+
+Python atom masses contain one positive value per atom. Rust `Masses` supports Cartesian-coordinate masses and molecular alignment. Choose units consistently across the callback, target energy, masses, ħ and Boltzmann constant. In particular, use eV and Å with the constants appropriate to an amu/eV/Å mass-weighted path when driving an atomistic potential in those units.
+
+# Path construction and convergence
+
+| Rust entry point                        | Purpose                                                                                      |
+|-----------------------------------------|----------------------------------------------------------------------------------------------|
+| `LinebConfig::new`                      | Set optimization tolerances on the path drive and perpendicular component.                   |
+| `LinebSession::new`                     | Start from prepared image coordinates at the target energy.                                  |
+| `LinebSession::from_seed`               | Clip a supplied path against the target energy to locate both turning sides.                 |
+| `LinebSession::run`                     | Advance the optimization to convergence or its step limit. Check the returned status.        |
+| `LinebSession::path`                    | Measure action, period, temperature and phase costs on the optimized band.                   |
+| `continue_from_mep_with_observer`       | Follow a descending ladder, observing completed energy levels.                               |
+| `continue_from_path_with_observer`      | Continue an existing path from its recorded energy.                                          |
+| `fixed_energy_action_force`             | Evaluate the segment action and its image force for the alternative line-NEB discretization. |
+| `FixedEnergyTrajectory::from_gradients` | Construct the imaginary-time trajectory from measured image gradients.                       |
+
+# Rates and their diagnostics
+
+`hqtst_rate` computes bead curvature directly; `hqtst_rate_interpolated_hessian` samples image Hessians and interpolates them to the rate beads. Both report a log numerator, $\ln(k Z_r)$, for the path's temperature. To obtain an absolute rate, use a reactant partition function on the same surface, with the same electronic energy origin, mass convention and time units. For a molecular rate report the fluctuation index alongside the result.
+
+A Python call with `beads=0` requests a path. A positive bead count requests the rate. `return_orbit=True` returns the Cartesian bead positions and measured gradients. `LinebResult.surface_calls` separates optimization, path preparation, quadrature, dynamics and rate evaluations. The rate field `rate_evaluations` distinguishes curvature and bead work when the chosen native call supplies that breakdown. Provider cache counters report computed and served results at a separate boundary. Geometry evaluations can be served without another physical calculation.
+
+# Native calls and ownership
+
+Initialize `rginstanton_lineb_config_t` with `rginstanton_lineb_config_default`. Use `rginstanton_lineb_solve` for the basic solve. The progressively richer entry points `rginstanton_lineb_solve_counted`, `rginstanton_lineb_solve_counted_diagnostics`, `rginstanton_lineb_solve_counted_orbit`, `rginstanton_lineb_solve_counted_turning` and `rginstanton_lineb_solve_counted_rate` expose phase counts, curvature index, sampled orbit, force-clock turning error and rate breakdown. Caller-owned output arrays must stay valid throughout the call. The header documents capacities and optional null pointers for each call. Use `rginstanton_status_name` and `rginstanton_last_error` to report a failed native request. The diagnostic string belongs to the calling thread. Generate Rust API documentation with `cargo doc --locked --features capi,rgpot --no-deps`.
