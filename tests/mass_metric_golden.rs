@@ -1,8 +1,11 @@
 //! Fixed-energy paths against reference samples distributed with rgsaddle 0.8.0.
-use std::collections::BTreeMap;
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array};
-use rginstanton::{BandSurface, PointSurface, SaddleError, FixedEnergySeed, FixedEnergyTrajectory,
-    LineNebConfig, LineNebSession, arc_at_time, fixed_energy_action, fixed_energy_action_force, fixed_energy_mep_seed};
+use rginstanton::{
+    BandSurface, FixedEnergySeed, FixedEnergyTrajectory, LineNebConfig, LineNebSession,
+    PointSurface, SaddleError, arc_at_time, fixed_energy_action, fixed_energy_action_force,
+    fixed_energy_mep_seed,
+};
+use std::collections::BTreeMap;
 const LIGHT: f64 = 1.008;
 const HEAVY: f64 = 15.999;
 
@@ -101,6 +104,12 @@ fn expect_close(stored: &BTreeMap<&'static str, Vec<f64>>, name: &str, got: &[f6
         );
     }
 }
+fn launch_mode() -> Array1<f64> {
+    let mut mode = Array1::zeros(6);
+    mode[0] = 1.0;
+    mode
+}
+
 fn line_images() -> Array2<f64> {
     array![
         [-0.35, 0.02, -0.01, 0.04, 0.0, 0.01],

@@ -1,8 +1,10 @@
-use ndarray::{Array1,Array2,ArrayView1};
-use rgmin::vecops::axpy;
 use crate::SaddleError;
-#[cfg(not(feature="faer"))]
+#[cfg(not(feature = "faer"))]
 use crate::exact_eigh;
+#[cfg(not(feature = "faer"))]
+use ndarray::Array2;
+use ndarray::{Array1, ArrayView1};
+use rgmin::vecops::axpy;
 const DOT_CHUNK: usize = 4096;
 const DOT_SERIAL_BELOW: usize = 65536;
 /// Below [`DOT_SERIAL_BELOW`] the sum is one serial pass. At that length
@@ -58,7 +60,7 @@ fn chunk_dot(x: ArrayView1<f64>, y: ArrayView1<f64>, start: usize) -> f64 {
 }
 
 /// Every eigenvalue of a symmetric operator of size `n`, ascending:
-/// the Lanczos of [`lanczos_lowest`] with full reorthogonalization run
+/// the Lanczos algorithm with full reorthogonalization run
 /// for all `n` steps. The thick restart there sizes its cycle for a few
 /// wanted pairs and cannot return all of them. Memory is `n²`.
 pub(crate) fn lanczos_spectrum(
@@ -101,12 +103,12 @@ pub(crate) fn lanczos_spectrum(
     }
 }
 struct LanczosProjection {
-    basis: Vec<Array1<f64>>,
     diagonal: Vec<f64>,
     off_diagonal: Vec<f64>,
 }
 
 impl LanczosProjection {
+    #[cfg(not(feature = "faer"))]
     fn matrix(&self) -> Array2<f64> {
         let mut matrix = Array2::from_diag(&ArrayView1::from(self.diagonal.as_slice()));
         for (j, &beta) in self.off_diagonal.iter().enumerate() {
@@ -152,7 +154,6 @@ fn lanczos_projection(
         }
     }
     Ok(LanczosProjection {
-        basis,
         diagonal,
         off_diagonal,
     })

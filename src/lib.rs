@@ -1,22 +1,26 @@
 //! Fixed-energy instanton paths, imaginary-time trajectories and harmonic rates.
-pub use rgsaddle::{eigensolve, error, kabsch, linalg, minmode, projection, reparam, spline, spring, tangent};
 pub use rgsaddle::{BandSurface, PointSurface, SaddleError, Spline, SplineEnds, exact_eigh};
+pub use rgsaddle::{
+    eigensolve, error, kabsch, linalg, minmode, projection, reparam, spline, spring, tangent,
+};
 #[macro_use]
 mod config;
 pub mod arc_path;
+mod band;
+#[cfg(feature = "capi")]
+pub mod capi;
 pub mod line_neb;
 pub mod lineb;
 pub mod mass_metric;
 mod sparse_hessian;
-mod band;
-#[cfg(feature = "capi")]
-pub mod capi;
-pub use arc_path::{ArcPath, FixedEnergyTrajectory, PathFrame, PathGeometry, TrajectoryPoint, arc_at_time};
+pub use arc_path::{
+    ArcPath, FixedEnergyTrajectory, PathFrame, PathGeometry, TrajectoryPoint, arc_at_time,
+};
 pub use line_neb::*;
 pub use lineb::*;
 pub use mass_metric::{MassMetric, MetricCovector, MetricPoint, MetricTangent};
 #[cfg(test)]
-pub(crate) use rgsaddle::{IrcConfig,IrcDirection,IrcKind,IrcSession};
+pub(crate) use rgsaddle::{IrcConfig, IrcDirection, IrcKind, IrcSession};
 
 /// Connect a native rgpot engine to the fixed-energy solver.
 #[cfg(feature = "rgpot")]

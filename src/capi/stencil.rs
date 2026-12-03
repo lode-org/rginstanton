@@ -1,7 +1,7 @@
-use std::cell::RefCell;
-use std::ffi::{CString,c_char};
-use crate::SaddleError;
 use super::status_of;
+use crate::SaddleError;
+use std::cell::RefCell;
+use std::ffi::{CString, c_char};
 thread_local! {
     static LAST_ERROR: RefCell<CString> = RefCell::new(c_string(""));
 }

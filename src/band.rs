@@ -1,6 +1,6 @@
-pub(crate) use rgsaddle::BandSurface;
-use rgmin::Method;
 use crate::SaddleError;
+use rgmin::Method;
+pub(crate) use rgsaddle::BandSurface;
 
 pub(crate) fn check_force_driven(method: &Method) -> Result<(), SaddleError> {
     match method {

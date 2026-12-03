@@ -1,9 +1,9 @@
 //! Native callback and fixed-energy solver ABI.
-use std::ffi::{c_char,c_void};
-use ndarray::{Array1,Array2,ArrayView2};
 use crate::{BandSurface, PointSurface, SaddleError};
-mod stencil;
+use ndarray::{Array1, Array2, ArrayView2};
+use std::ffi::{c_char, c_void};
 pub mod lineb;
+mod stencil;
 pub use lineb::*;
 pub const RGINSTANTON_ABI_MAJOR: u32 = 1;
 pub const RGINSTANTON_ABI_MINOR: u32 = 0;
@@ -105,27 +105,6 @@ struct CSurface {
 unsafe impl Sync for CSurface {}
 unsafe impl Send for CSurface {}
 impl CSurface {
-    fn evaluation_rows_checked(&self) -> Option<i32> {
-        i32::try_from(self.rows.load(std::sync::atomic::Ordering::Relaxed)).ok()
-    }
-
-    /// One geometry, with no per-image or climbing request flags.
-    fn point(f: RginstantonSurfaceFn, user: *mut c_void, n_atoms: i64) -> Self {
-        Self {
-            f,
-            user,
-            n_atoms,
-            n_images: 1,
-            per_image: false,
-            climbing_request: false,
-            rows: Default::default(),
-        }
-    }
-
-    fn evaluation_rows(&self) -> i32 {
-        i32::try_from(self.rows.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(i32::MAX)
-    }
-
     fn call(
         &self,
         n_images: i64,
@@ -236,9 +215,14 @@ impl BandSurface for CSurface {
                 &mut e,
                 &mut g,
             )?,
-            (false, true) => {
-                self.request(RGINSTANTON_REQ_CLIMBING_IMAGE, 1, image, &flat, &mut e, &mut g)?
-            }
+            (false, true) => self.request(
+                RGINSTANTON_REQ_CLIMBING_IMAGE,
+                1,
+                image,
+                &flat,
+                &mut e,
+                &mut g,
+            )?,
         }
         Ok((e[0], Array1::from(g)))
     }
@@ -289,12 +273,13 @@ pub(crate) fn status_of(err: &SaddleError) -> i32 {
         SaddleError::ArtIndexOneLost { .. } => RGINSTANTON_SOLVER,
         SaddleError::Stalled(_) => RGINSTANTON_STALLED,
         SaddleError::NotEquilibrated { .. } => RGINSTANTON_NOT_EQUILIBRATED,
-        SaddleError::InsufficientEffectiveSamples { .. } => RGINSTANTON_INSUFFICIENT_EFFECTIVE_SAMPLES,
+        SaddleError::InsufficientEffectiveSamples { .. } => {
+            RGINSTANTON_INSUFFICIENT_EFFECTIVE_SAMPLES
+        }
         SaddleError::LandscapeBound { .. } => RGINSTANTON_LANDSCAPE_BOUND,
         _ => RGINSTANTON_SOLVER,
     }
 }
-
 
 #[unsafe(no_mangle)]
 pub extern "C" fn rginstanton_abi_version() -> i32 {

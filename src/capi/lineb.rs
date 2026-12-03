@@ -7,8 +7,8 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
 use super::stencil::{clear_last_error, fail, set_last_error};
 use super::{
-    CSurface, RGINSTANTON_INVALID_PARAMETER, RGINSTANTON_NULL_REPORT, RGINSTANTON_NULL_SURFACE, RGINSTANTON_OK,
-    RGINSTANTON_SHAPE, RGINSTANTON_STALLED, RginstantonSurfaceFn,
+    CSurface, RGINSTANTON_INVALID_PARAMETER, RGINSTANTON_NULL_REPORT, RGINSTANTON_NULL_SURFACE,
+    RGINSTANTON_OK, RGINSTANTON_SHAPE, RGINSTANTON_STALLED, RginstantonSurfaceFn,
 };
 use crate::error::SaddleError;
 use crate::lineb::hqtst_rate_interpolated_hessian_observed;
