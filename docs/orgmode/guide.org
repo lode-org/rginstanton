@@ -157,6 +157,12 @@ solver. Fixed reference atoms provide pair descriptors in an external field.
 A single free atom has no internal distances. The fixed-atom case requires a
 GPRidge atomic model that activates the supplied reference neighbors.
 
+Set =[band] max_inner_iter= to limit model-based optimizer steps. Its
+canonical key is =gpridge.bandExtensions.maxInnerIterations=. A limit of
+zero leaves the physical optimization unchanged and makes no training
+acquisitions. The separate =surrogateGp.maxIterations= limits the GPRidge
+hyperparameter fit.
+
 The solver obtains energies and Cartesian gradients at the prepared physical
 seed, trains one GPRidge model, and optimizes a candidate on its predictions.
 It restricts the proposal displacement of each atom to the configured

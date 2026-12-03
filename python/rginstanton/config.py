@@ -25,9 +25,10 @@ def lineb_solve_from_ini(surface, positions, atom_masses, text, *, profile="eonL
     The profile supplies physical hbar and Boltzmann constants. Pass the
     provider's cache configurator when the profile requests a native cache.
     """
-    from rgconf import resolve_ini_fields
+    import rgconf
 
-    fields = resolve_ini_fields(profile, text, path)
+    resolver = getattr(rgconf, "resolve_lineb_ini_fields", rgconf.resolve_ini_fields)
+    fields = resolver(profile, text, path)
     options = {option: fields["lineb." + field] for field, option in _OPTIONS.items()
                if "lineb." + field in fields and fields["lineb." + field] is not None}
     for key in ("energy", "opt_tol", "perp_tol", "hbar", "boltzmann"):
@@ -38,6 +39,8 @@ def lineb_solve_from_ini(surface, positions, atom_masses, text, *, profile="eonL
             options[key] = None
     model = fields.get("lineb.searchModel", "direct")
     if model == "gpridge":
+        if not hasattr(rgconf, "resolve_lineb_ini_fields"):
+            raise ValueError("configured GPRidge searches require rgconf.resolve_lineb_ini_fields")
         options.update(resolved_fields_json=json.dumps(fields, allow_nan=False), atomic_numbers=atomic_numbers,
                        frozen_atomic_numbers=frozen_atomic_numbers, frozen_positions=frozen_positions)
     elif model != "direct":

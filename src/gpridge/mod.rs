@@ -16,6 +16,8 @@ pub struct SearchSettings {
     pub function_tolerance: Option<f64>,
     pub solution_tolerance: Option<f64>,
     pub max_iterations: Option<i32>,
+    /// Upper bound on GP optimizer steps, distinct from training iterations.
+    pub max_inner_iterations: Option<u32>,
 }
 
 /// Geometry rows requested during a surrogate proposal, and band-level outcomes.
@@ -239,6 +241,11 @@ impl SearchSettings {
             Some("gpridge") => (),
             Some(s) => return Err(SaddleError::Invalid(format!("unknown LI search model {s}"))),
         }
+        let max_inner_iterations = match fields.get("gpridge.bandExtensions.maxInnerIterations") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(value) if value.as_str() == Some("conditionDriven") => None,
+            Some(value) => Some(value.as_u64().and_then(|n|u32::try_from(n).ok()).ok_or_else(||SaddleError::Invalid("gpridge.bandExtensions.maxInnerIterations requires an unsigned count or conditionDriven".into()))?),
+        };
         let number = |name: &str| -> Result<Option<f64>, SaddleError> {
             let key = format!("surrogateGp.{name}");
             fields
@@ -268,6 +275,7 @@ impl SearchSettings {
             function_tolerance: number("functionTolerance")?,
             solution_tolerance: number("solutionTolerance")?,
             max_iterations,
+            max_inner_iterations,
         }))
     }
 }

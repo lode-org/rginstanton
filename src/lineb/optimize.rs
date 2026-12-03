@@ -1069,6 +1069,12 @@ impl LinebSession {
                 "a GP proposal requires an unstepped LI session".into(),
             ));
         }
+        let max_steps = settings
+            .max_inner_iterations
+            .map_or(max_steps, |n| max_steps.min(n as usize));
+        if max_steps == 0 {
+            return Ok(());
+        }
         let start = self.cartesian()?;
         let n = start.nrows();
         let measured = surface.eval_batch(start.view())?;
@@ -1102,7 +1108,7 @@ impl LinebSession {
             SaddleError::Invalid("physical GP training band is infeasible".into())
         })?;
         self.width = Some(width);
-        if original <= 1.0 || max_steps == 0 {
+        if original <= 1.0 {
             return Ok(());
         }
         let model = crate::gpridge::Model::fit(
