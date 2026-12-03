@@ -181,4 +181,13 @@ Wrap both neighbor indices around the ring. Use the physical Cartesian energy gr
 
 The rate uses adjacent beads to normalize translation around the periodic orbit. For mass-weighted coordinates `q`, the squared length in the prefactor is the sum of `|q[j] - q[j-1]|^2` over the full ring. The same differences define the direction removed from the fluctuation determinant. When comparing with Eq. (8) of Ásgeirsson et al., record the indexing convention. The printed expression uses the displacement from bead `j-1` to bead `j+1`. This spans two time intervals, so a centered estimate of displacement per interval includes a factor of one half before squaring.
 
-For an absolute thermal rate, subtract the logarithm of the reactant partition function from `log_rate_over_reactant` using the same energy zero, period and unit convention. Account for molecular rotation, translation and the number of equivalent reaction paths consistently on both sides of the comparison. Convert the inverse time unit to inverse seconds before comparing with a published rate.
+For a system with coordinate masses and no rigid-body projection, subtract the log of the reactant partition function on the same energy origin and convert the resulting rate to inverse seconds.
+
+For an unconstrained nonlinear molecule, `log_rate_over_reactant` is the log flux with translations, rotations and the path mode projected out of the fluctuation determinant. To obtain a single-channel unimolecular rate in inverse seconds, use the same energy origin for the ring and the reactant electronic energy $E_r$. For $P$ beads, inverse temperature $\beta$, and a native time unit of $t_0$ seconds, the conversion is
+
+$$
+\ln k = \mathrm{log\_rate\_over\_reactant} + \beta E_r - \ln Q_{\mathrm{vib},r}^{(P)}
++ 6\ln P + \tfrac12 \ln(\det I_{\mathrm{ring}}/\det I_r) - \ln t_0 .
+$$
+
+Here $Q_{\mathrm{vib},r}^{(P)}$ is the finite-bead harmonic partition function of the internal reactant modes. The six rigid directions each contribute a free-ring spring factor of $1/P$ in the reactant. Translation cancels at equal total mass. Compute the ring inertia about the common center of mass with each bead weighted by $1/P$. Apply symmetry and equivalent-path multiplicities for the physical channel. Linear molecules and constrained systems require the rigid-mode count and partition functions appropriate to their geometry.

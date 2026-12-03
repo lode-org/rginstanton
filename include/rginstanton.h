@@ -92,8 +92,9 @@ typedef struct {
 } rginstanton_lineb_config_t;
 
 /**
- * Path, temperature and rate summary from rginstanton_lineb_solve, ABI
- * minor 47. log_rate_over_reactant is NaN when beads was 0.
+ * Path, temperature and rate summary from rginstanton_lineb_solve.
+ * log_rate_over_reactant is the projected log flux, or NaN with zero beads.
+ * Absolute molecular rates require the reactant and rigid-body factors.
  */
 typedef struct {
   double action;
@@ -110,8 +111,8 @@ typedef struct {
 } rginstanton_lineb_result_t;
 
 /**
- * Fill out with the solver defaults for the given force tolerances, ABI
- * minor 47. Returns RGINSTANTON_INVALID_PARAMETER when out is NULL.
+ * Fill out with the solver defaults for the given force tolerances.
+ * Returns RGINSTANTON_INVALID_PARAMETER when out is NULL.
  */
 rginstanton_status_t rginstanton_lineb_config_default(double opt_tol, double perp_tol,
                                                 rginstanton_lineb_config_t *out);

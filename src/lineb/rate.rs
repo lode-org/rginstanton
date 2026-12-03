@@ -74,9 +74,10 @@ pub struct HqtstRate {
     pub image_hessian_displacement: Option<f64>,
     /// How many eigenvalues that sum keeps.
     pub modes: usize,
-    /// `ln(k Z_r)`.
+    /// Log flux with the chosen gauge directions projected out. Free molecules
+    /// require rigid-body factors and reactant normalization for an absolute rate.
     pub log_rate_over_reactant: f64,
-    /// `k Z_r`, the exponential of the log. It carries `exp(−β_N U)` on
+    /// The exponential of the log flux. It carries `exp(−β_N U)` on
     /// the surface's own energy zero, so on a total energy far from zero
     /// it overflows to infinity or underflows to zero; the log is finite
     /// whenever this is returned.

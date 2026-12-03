@@ -20,7 +20,7 @@ Python atom masses contain one positive value per atom. Rust `Masses` supports C
 
 # Rates and their diagnostics
 
-`hqtst_rate` computes bead curvature directly; `hqtst_rate_interpolated_hessian` samples image Hessians and interpolates them to the rate beads. Both report a log numerator, $\ln(k Z_r)$, for the path's temperature. To obtain an absolute rate, use a reactant partition function on the same surface, with the same electronic energy origin, mass convention and time units. For a molecular rate report the fluctuation index alongside the result.
+`hqtst_rate` computes bead curvature directly; `hqtst_rate_interpolated_hessian` samples image Hessians and interpolates them to the rate beads. Both report a log flux. For free molecules this quantity excludes the rigid translation and rotation factors. Use the molecular normalization in the LI-NEB tutorial with a reactant reference on the same surface and in the same units. Report the fluctuation index alongside the rate.
 
 A Python call with `beads=0` requests a path. A positive bead count requests the rate. `return_orbit=True` returns the Cartesian bead positions and measured gradients. `LinebResult.surface_calls` separates seed preparation, optimizer steps, path preparation, quadrature, dynamics and rate evaluations. The fields `curvature_evaluations` and `bead_evaluations` distinguish curvature and bead work when the chosen native call supplies that breakdown. The Rust provider method `RgpotSurface::cache_counts` reports computed and served results from the rgpot engine. Geometry evaluations can be served without another physical calculation.
 
