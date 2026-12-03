@@ -534,3 +534,55 @@ fn continuation_from_turning_images_preserves_and_lowers_energy() {
         paths[1].calls.total_with_seed()
     );
 }
+
+/// A narrow potential well excludes the full FIRE trial, while its half step
+/// stays above the turning energy.
+#[test]
+fn fire_retains_a_feasible_shortened_trial() {
+    struct NotchedBarrier {
+        center: f64,
+        width: f64,
+        evaluations: std::sync::Mutex<Vec<f64>>,
+    }
+    impl PointSurface for NotchedBarrier {
+        fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+            self.evaluations.lock().unwrap().push(x[0]);
+            let (energy, mut gradient) = Eckart.eval(x)?;
+            let offset = (x[0] - self.center) / self.width;
+            let well = (-offset * offset).exp();
+            gradient[0] += 2.0 * offset * well / self.width;
+            Ok((energy - well, gradient))
+        }
+    }
+    let turning = 2.0_f64.acosh();
+    let seed = ndarray::array![[-turning], [0.25 * turning], [turning]];
+    let start = seed[[1, 0]];
+    let make_session = || {
+        LinebSession::new(
+            LinebConfig::new(1e-8, 1e-8),
+            Masses::coordinates(Array1::ones(1).view()).unwrap(),
+            seed.clone(),
+            0.25,
+        )
+        .unwrap()
+    };
+    let mut control = make_session();
+    control.step(&Eckart).unwrap();
+    let full = control.cartesian().unwrap()[[1, 0]];
+    let displacement = (full - start).abs();
+    assert!(displacement > 1e-10);
+    let surface = NotchedBarrier {
+        center: full,
+        width: displacement / 50.0,
+        evaluations: Default::default(),
+    };
+    let mut session = make_session();
+    session.step(&surface).unwrap();
+    let accepted = session.cartesian().unwrap()[[1, 0]];
+    let calls = surface.evaluations.lock().unwrap();
+    let rejected = calls.iter().position(|&x| (x - full).abs() < surface.width).unwrap();
+    assert!(calls[rejected + 1..].iter().any(|&x| x == accepted));
+    assert!(calls[rejected + 1..].iter().all(|&x| x != start),
+            "FIRE revisited the seed after shortening a trial: {calls:?}");
+    assert!((accepted - start).abs() > 0.0 && (accepted - start).abs() < displacement);
+}
