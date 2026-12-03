@@ -28,7 +28,21 @@ jobs:
           python-version: '3.12'
       - uses: dtolnay/rust-toolchain@stable
       - run: python -m pip install build pytest
-      - run: python -m build
+      - if: runner.os != 'Linux'
+        run: python -m build
+      - if: runner.os == 'Linux'
+        run: python -m build --sdist
+      - name: Build portable Linux wheel from the sdist
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          python -m pip install cibuildwheel==4.3.0
+          python -m cibuildwheel dist/*.tar.gz --output-dir dist
+        env:
+          CIBW_BUILD: cp312-manylinux_x86_64
+          CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
+          CIBW_BEFORE_ALL_LINUX: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal
+          CIBW_ENVIRONMENT_LINUX: 'PATH="/root/.cargo/bin:$PATH"'
       - run: python -c "import glob,subprocess,sys;subprocess.check_call([sys.executable,'-m','pip','install',glob.glob('dist/*.whl')[0]])"
       - name: Verify installed license notices
         shell: python
