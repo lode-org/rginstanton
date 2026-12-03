@@ -26,8 +26,7 @@ int main(void) {
     double seed[3*images]={0}, optimized[3*images];
     for (int i=0; i<images; ++i) seed[3*i] = 2.2 + 1.7*i/(images-1);
     rginstanton_lineb_config_t cfg;
-    rginstanton_lineb_config_default(&cfg);
-    cfg.opt_tol=0.001; cfg.perp_tol=0.001;
+    if (rginstanton_lineb_config_default(0.001,0.001,&cfg)!=RGINSTANTON_OK) return 1;
     const char *profiles[2]={"{\"lineb.searchModel\":\"direct\"}","{\"lineb.searchModel\":\"gpridge\",\"surrogateGp.maxIterations\":40}"};
     rginstanton_lineb_result_t runs[2];
     for (int arm=0; arm<2; ++arm) {
