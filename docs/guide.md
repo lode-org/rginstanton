@@ -25,7 +25,7 @@ To use the Rust library from another local project, run `cargo add rginstanton -
 
 # Install the C ABI
 
-The `capi` feature exports the native library. The cargo-c installer places the shared library, `rginstanton.h` and pkg-config metadata beneath the chosen prefix.
+The `capi` feature exports the native library. The cargo-c installer places the shared library, `rginstanton.h` and pkg-config metadata beneath the chosen prefix. Building cargo-c 0.10.23 from source requires Rust 1.94 or later.
 
 ``` bash
 cargo install cargo-c --version "=0.10.23" --locked

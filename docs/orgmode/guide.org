@@ -38,7 +38,7 @@ the potential energy and gradient at the supplied coordinates. See
 
 The =capi= feature exports the native library. The cargo-c installer places
 the shared library, =rginstanton.h= and pkg-config metadata beneath the
-chosen prefix.
+chosen prefix. Building cargo-c 0.10.23 from source requires Rust 1.94 or later.
 
 #+begin_src sh
 cargo install cargo-c --version "=0.10.23" --locked
