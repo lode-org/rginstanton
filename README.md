@@ -1,6 +1,6 @@
 # rginstanton
 
-rginstanton computes fixed-energy tunneling paths and harmonic quantum transition-state rates. Its name covers a family of instanton solvers under development. This release contains the linear instanton nudged elastic band (LI-NEB) algorithms from the public rgsaddle 0.8.0 release.
+rginstanton computes fixed-energy tunneling paths and harmonic quantum transition-state rates. Its name covers a family of instanton solvers under development. This release contains the line integral nudged elastic band (LI-NEB) algorithms from the public rgsaddle 0.8.0 release.
 
 The [getting started guide](docs/guide.md) builds a Rust example, a native C consumer and the Python bindings. The [API reference](docs/reference.md) describes callback shapes, units, phase counts and rate observations. The [LI-NEB tutorial](docs/lineb.md) covers fixed-energy optimization and the [trajectory guide](docs/line-neb.md) explains MEP seeds and imaginary-time integration.
 
