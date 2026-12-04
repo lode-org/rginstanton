@@ -45,6 +45,7 @@ html_theme_options = {
         {"title": "Get started", "url": "guide"},
         {"title": "LI-NEB tutorial", "url": "lineb"},
         {"title": "LI-NEB", "url": "line-neb"},
+        {"title": "Theory", "url": "theory"},
         {"title": "API", "url": "reference"},
         {
             "title": "Ecosystem",
