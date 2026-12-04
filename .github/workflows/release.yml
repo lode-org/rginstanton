@@ -28,15 +28,39 @@ jobs:
   stage:
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Find staged distributions for the release tag
+        if: github.event_name == 'release'
+        id: tagged
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          run=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs" \
+            -f event=workflow_dispatch -f status=success -f branch="$GITHUB_REF_NAME" -f head_sha="$sha" \
+            --jq '.workflow_runs[] | select(.head_repository.full_name == .repository.full_name) | .id' | head -n 1)
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+      - name: Restore the distributions tested on the tag
+        if: steps.tagged.outputs.run != ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: verified-distributions
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.tagged.outputs.run }}
+          path: staging
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: steps.tagged.outputs.run == ''
         with:
           pattern: rginstanton-*
           path: artifacts
       - run: python3 scripts/stage_release.py "$EXPECTED_TAG" artifacts staging
+        if: steps.tagged.outputs.run == ''
         env:
           EXPECTED_TAG: ${{ inputs.tag || github.ref_name }}
       - uses: actions/upload-artifact@v4
@@ -61,6 +85,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          version=${GITHUB_REF_NAME#v}
+          status=$(curl -sS --retry 3 -o registry.json -w '%{http_code}' "https://pypi.org/pypi/rginstanton/$version/json")
+          case "$status" in
+            200)
+              jq -er '.urls[] | [.digests.sha256, .filename] | join("  ")' registry.json > registry.sha256
+              (cd staging/python && sha256sum --check ../../registry.sha256)
+              ;;
+            404) ;;
+            *) echo "PyPI returned HTTP $status" >&2; exit 1 ;;
+          esac
           gh api "repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME" > assets.json
           for file in staging/*.crate staging/python/*; do
             name=$(basename "$file")

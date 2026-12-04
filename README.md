@@ -14,7 +14,7 @@ The extraction source is the registry archive `rgsaddle-0.8.0.crate`, SHA-256 `7
 
 ## Publishing a release
 
-Build the candidate with CI and run the **Publish distributions** workflow manually on the candidate ref with the proposed tag (for example, `v0.1.0`). A manual run stages the Cargo archive, Python source distribution and wheels for inspection. Publishing a GitHub release builds the tagged source and attaches the verified distributions.
+Build the candidate with CI and run the **Publish distributions** workflow manually on the candidate ref with the proposed tag (for example, `v0.1.0`). A manual run stages the Cargo archive, Python source distribution and wheels for inspection. Publishing a GitHub release attaches the distributions from the successful staging run on the same tag and commit. When the tag has no staging run, the release workflow stages its own tested build.
 
 To publish the staged Python files, select the version tag for the staging run. Then run **Publish distributions** on `main` with the same tag and the staging run's numeric ID in `verified_run`. The workflow checks the source repository, workflow, tag, commit and successful result before uploading the tested files to PyPI.
 
