@@ -16,7 +16,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
       - name: Build the manual from Org sources
-        run: uv run --script docs/build.py --output target/site
+        run: |
+          uv run --script docs/build.py --output target/site
+          git rev-parse HEAD > target/site/source-revision.txt
       - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b
         with:
           path: target/site
@@ -36,3 +38,39 @@ jobs:
       - name: Publish the release manual
         id: site
         uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e
+
+      - name: Download the published Pages artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: github-pages
+          path: pages-artifact
+      - name: Extract the static site
+        run: |
+          mkdir site
+          tar -xf pages-artifact/artifact.tar -C site
+      - name: Publish the same manual to Cloudflare Pages
+        uses: cloudflare/wrangler-action@9acf94ace14e7dc412b076f2c5c20b8ce93c79cd
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: '4.170.0'
+          command: pages deploy site --project-name=rginstanton-docs --branch=main --commit-hash=${{ github.sha }}
+      - name: Verify both public copies against the artifact
+        env:
+          GITHUB_SITE: ${{ steps.site.outputs.page_url }}
+        run: |
+          for base in "${GITHUB_SITE%/}" https://rginstanton.rgoswami.me; do
+            for page in source-revision.txt lineb.html line-neb.html; do
+              for attempt in {1..30}; do
+                if curl --fail --silent --show-error --location --max-time 10 \
+                    "$base/$page" -o served && cmp -s "site/$page" served; then
+                  break
+                fi
+                if [ "$attempt" -eq 30 ]; then
+                  echo "Deployment differs from the build at $base/$page" >&2
+                  exit 1
+                fi
+                sleep 10
+              done
+            done
+          done

@@ -19,3 +19,9 @@ Build the candidate with CI and run the **Publish distributions** workflow manua
 To publish the staged Python files, select the version tag for the staging run. Then run **Publish distributions** on `main` with the same tag and the staging run's numeric ID in `verified_run`. The workflow checks the source repository, workflow, tag, commit and successful result before uploading the tested files to PyPI.
 
 For the first crates.io publication, configure a scoped `CARGO_REGISTRY_TOKEN` with permission to publish the crate in the `crates-io` GitHub environment. Once the crate exists, configure its trusted publisher for this repository, workflow `release.yml` and environment `crates-io`, then remove the bootstrap secret. For PyPI, configure the trusted publisher with the same repository and workflow and environment `pypi`. A new PyPI project can use a pending publisher. The workflow compares the published registry digests with the staged files.
+
+The Documentation workflow publishes the static manual from `main` and release tags.
+GitHub Pages and the `rginstanton-docs` Cloudflare Pages project use the same
+artifact. The workflow checks the deployed source revision and both LI-NEB
+pages on each public host. The `github-pages` environment holds the Cloudflare
+account ID and a token with Pages Write access.
