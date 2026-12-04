@@ -44,7 +44,7 @@ html_theme_options = {
     "nav_links": [
         {"title": "Get started", "url": "guide"},
         {"title": "LI-NEB tutorial", "url": "lineb"},
-        {"title": "Trajectories", "url": "line-neb"},
+        {"title": "LI-NEB", "url": "line-neb"},
         {"title": "API", "url": "reference"},
         {
             "title": "Ecosystem",

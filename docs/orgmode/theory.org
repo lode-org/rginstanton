@@ -88,5 +88,5 @@ On cost, each LI energy required 1,565 to 2,098 fresh electronic gradients, incl
 
 * Where to go next
 - [[file:lineb.org][Fixed-energy LI-NEB]] runs a complete Eckart calculation and lists every parameter.
-- [[file:line-neb.org][MEP seeds and imaginary-time trajectories]] covers seeding from a saddle and the trajectory on the inverted surface.
+- [[file:line-neb.org][Host-stepped LI-NEB]] covers seeding from a saddle, stepping the band from Rust, and the trajectory on the inverted surface.
 - The [[https://eondocs.org/tutorials/lineb.html][eOn LI-NEB tutorial]] runs the solver on an atomistic CON band, and the [[https://eondocs.org/user_guide/lineb.html][eOn LI-NEB reference]] lists the =[Lineb]= keys.
