@@ -22,7 +22,7 @@ jobs:
           path: target/site
 
   publish:
-    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    if: github.ref == 'refs/heads/main' || (github.ref_type == 'tag' && startsWith(github.ref_name, 'v'))
     needs: build
     runs-on: ubuntu-latest
     concurrency: rginstanton-release-pages
