@@ -1,17 +1,126 @@
 #+TITLE: rginstanton
 #+OPTIONS: toc:nil num:nil
 
+#+begin_export rst
+.. raw:: html
+
+   <div class="rgi-hero">
+     <img class="rgi-hero-logo rgi-hero-logo-light" src="_static/logo-light.svg" width="252" height="63" alt="rginstanton" />
+     <img class="rgi-hero-logo rgi-hero-logo-dark" src="_static/logo-dark.svg" width="252" height="63" alt="rginstanton" />
+     <p class="rgi-hero-tagline">Fixed-energy tunneling paths and harmonic quantum transition-state rates from energies and gradients.</p>
+     <div class="rgi-hero-pills">
+       <span>LI-NEB</span>
+       <span>Rust + C + Python</span>
+       <span>rgpot</span>
+       <span>eOn</span>
+     </div>
+   </div>
+
+#+end_export
+
+* Why rginstanton
+
 rginstanton computes fixed-energy tunneling paths and harmonic quantum
-transition-state rates from potential energies and gradients. Supply a
-potential through Rust, C or Python, or use the native rgpot interface.
+transition-state rates from potential energies and gradients. Callers supply
+that potential from Rust, C, or Python. The =rgpot= Cargo feature connects a
+native rgpot engine to the same solver.
+
+| Need | Use |
+|------+-----|
+| Fixed-energy path | =LinebSession= |
+| MEP seed | [[file:line-neb.org][MEP seeds and imaginary-time trajectories]] |
+| Rate observation | [[file:reference.org][API reference]] |
+| Native potential | =rgpot= Cargo feature |
+
+* Install (shortest path)
+
+** Rust
+
+#+begin_src sh
+cargo add rginstanton@=0.1.0
+#+end_src
+
+** Python
+
+#+begin_src sh
+uv venv --python 3.12 .venv
+uv pip install --python .venv --only-binary=:all: rginstanton==0.1.0
+#+end_src
+
+The [[file:guide.org][getting started]] page covers the C consumer and the =rgpot= feature.
+
+* Documentation map
+
+#+begin_export rst
+.. grid:: 1 2 2 2
+   :gutter: 2
+
+   .. grid-item-card:: Getting started
+      :link: guide
+      :link-type: doc
+      :link-alt: Getting started
+
+      Install the Rust crate, the C library, and the Python wheel, then run the Eckart barrier.
+
+   .. grid-item-card:: Fixed-energy LI-NEB
+      :link: lineb
+      :link-type: doc
+      :link-alt: Fixed-energy LI-NEB
+
+      Optimize a fixed-energy path with LinebSession and read the harmonic quantum transition-state rate.
+
+   .. grid-item-card:: MEP seeds and imaginary-time trajectories
+      :link: line-neb
+      :link-type: doc
+      :link-alt: MEP seeds and imaginary-time trajectories
+
+      Seed a band from an index-one saddle and its unstable mode, and integrate the imaginary-time trajectory.
+
+   .. grid-item-card:: API reference
+      :link: reference
+      :link-type: doc
+      :link-alt: API reference
+
+      Callbacks, path construction, rate observations, and the native calls.
+
+   .. grid-item-card:: References
+      :link: bibliography
+      :link-type: doc
+      :link-alt: References
+
+      Works cited from the manual.
+
+   .. grid-item-card:: eOn LI-NEB tutorial
+      :link: https://eondocs.org/user_guide/lineb
+      :link-type: url
+      :link-alt: eOn LI-NEB tutorial
+
+      Morse barrier with a CON seed band.
+
+#+end_export
+
+* Source and licence
+
+- Repository: https://github.com/lode-org/rginstanton
+- [[file:../../LICENSE][LICENSE]]
+- [[file:../../LICENSES/NOTICE.txt][LICENSES/NOTICE.txt]]
+- This release extracts the LI-NEB algorithms from the public rgsaddle 0.8.0 registry archive.
 
 #+begin_export rst
 .. toctree::
    :maxdepth: 2
+   :caption: Tutorials
+   :hidden:
 
    Getting started <guide>
    Fixed-energy LI-NEB <lineb>
    MEP seeds and imaginary-time trajectories <line-neb>
+
+.. toctree::
+   :maxdepth: 2
+   :caption: Reference
+   :hidden:
+
    API reference <reference>
    References <bibliography>
 #+end_export

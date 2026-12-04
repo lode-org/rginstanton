@@ -5,6 +5,10 @@
 #   "shibuya==2026.1.9",
 #   "sphinx==8.2.3",
 #   "sphinxcontrib-bibtex==2.7.0",
+#   "sphinx-design==0.8.0",
+#   "sphinx-copybutton==0.5.2",
+#   "sphinxext-opengraph==0.13.0",
+#   "sphinx-sitemap==2.9.1",
 # ]
 # ///
 """Export the Org manual and build a standalone version of the HTML site."""
