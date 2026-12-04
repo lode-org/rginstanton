@@ -61,13 +61,19 @@ jobs:
         run: |
           for base in "${GITHUB_SITE%/}" https://rginstanton.rgoswami.me; do
             for page in source-revision.txt lineb.html line-neb.html; do
+              route=$page
+              if [[ $base == https://rginstanton.rgoswami.me ]]; then
+                route=${page%.html}
+              fi
               for attempt in {1..30}; do
                 if curl --fail --silent --show-error --location --max-time 10 \
-                    "$base/$page" -o served && cmp -s "site/$page" served; then
+                    --user-agent 'rginstanton-docs/1.0 (+https://github.com/lode-org/rginstanton)' \
+                    --dump-header headers "$base/$route" -o served && cmp -s "site/$page" served; then
                   break
                 fi
+                grep -Ei '^(HTTP/|cf-ray:|cf-mitigated:|location:)' headers || true
                 if [ "$attempt" -eq 30 ]; then
-                  echo "Deployment differs from the build at $base/$page" >&2
+                  echo "Deployment differs from the build at $base/$route" >&2
                   exit 1
                 fi
                 sleep 10
