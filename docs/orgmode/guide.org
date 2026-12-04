@@ -3,7 +3,7 @@
 
 * Obtain the source
 
-To run LI-NEB with an atomistic potential and a CON seed band, follow the [[https://eondocs.org/versions/v3.7.0/user_guide/lineb.html#run-a-morse-barrier-example][eOn Morse barrier tutorial]]. The example below uses the standalone solver on a barrier with an analytic action.
+To run LI-NEB with an atomistic potential and a CON seed band, follow the [[https://eondocs.org/versions/v3.7.1/user_guide/lineb.html#run-a-morse-barrier-example][eOn Morse barrier tutorial]]. The example below uses the standalone solver on a barrier with an analytic action.
 
 The release tag fixes the solver, bindings, and documentation to the same source revision.
 Record the commit used for each calculation alongside its settings and input geometry.
