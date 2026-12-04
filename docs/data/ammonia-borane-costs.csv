@@ -1,0 +1,4 @@
+method,search_gradients,rate_gradients,basis
+"LI-NEB, 10 images, 240 beads",1496,720,"median of 19 continuation energies, requested gradients"
+"i-PI, 64 beads",160,1568,median of 22 warm-started temperatures
+"i-PI, 240 beads",,5880,"rate stage only: (P/2)(1 + 2D) with P = 240, D = 24"

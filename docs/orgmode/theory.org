@@ -64,7 +64,27 @@ The H_2 elimination from ammonia borane is the molecular example of Ásgeirsson 
 
 The LI rate at 240 beads therefore agrees with the bead-converged i-PI result to about one per cent, without a bead ladder or an extrapolation. Finite i-PI rings of 32 to 128 beads fell 1.9% to 6.4% below the LI rate.
 
+#+begin_export rst
+.. raw:: html
+
+   <figure class="rgi-figure">
+     <img src="_static/borane-rate-agreement.svg" alt="LI-NEB rate above i-PI, in per cent, against temperature from 213 K to 316 K. Against 64-bead i-PI the excess is 0.4% to 2.0%; against the 32/64 bead extrapolation it is between -0.1% and 1.1%." width="100%" />
+     <figcaption>The 240-bead LI-NEB rate relative to i-PI at the 20 i-PI temperatures. The gap to a 64-bead ring is the i-PI bead error; the extrapolated i-PI rate removes most of it.</figcaption>
+   </figure>
+
+#+end_export
+
 On cost, each LI energy required 1,565 to 2,098 fresh electronic gradients, including 720 requested for the 240-bead rate. A 64-bead i-PI ring needs 1,568 gradients for its finite-difference Hessian alone. A warm-started i-PI search between neighbouring temperatures needed 128 to 288 further gradients, which makes a single 64-bead i-PI rate cheaper than a single LI rate. The comparison changes at equal bead count. A 240-bead i-PI rate would need 5,880 gradients for the ring Hessian alone, more than the complete LI calculation at that resolution. LI-NEB pays more in the search and less in the rate, and only the rate grows with the number of beads.
+
+#+begin_export rst
+.. raw:: html
+
+   <figure class="rgi-figure">
+     <img src="_static/borane-gradient-cost.svg" alt="Gradient evaluations for one temperature. LI-NEB with 10 images and 240 beads uses 1,496 for the search and 720 for the rate, 2,216 in all. i-PI with 64 beads uses 160 for a warm-started search and 1,568 for the rate, 1,728 in all. i-PI with 240 beads needs 5,880 for the rate alone." width="100%" />
+     <figcaption>Electronic gradients for one temperature: medians over 19 LI energies and 22 warm-started i-PI temperatures. The 240-bead i-PI bar is the ring Hessian alone. The data are in <code>docs/data/</code> and <code>docs/data/make_comparison_figures.py</code> draws both figures.</figcaption>
+   </figure>
+
+#+end_export
 
 * Where to go next
 - [[file:lineb.org][Fixed-energy LI-NEB]] runs a complete Eckart calculation and lists every parameter.
