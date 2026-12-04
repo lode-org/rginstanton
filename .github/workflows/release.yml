@@ -44,7 +44,7 @@ jobs:
           sha=$(git rev-parse HEAD)
           run=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs" \
             -f event=workflow_dispatch -f status=success -f branch="$GITHUB_REF_NAME" -f head_sha="$sha" \
-            --jq '.workflow_runs[] | select(.head_repository.full_name == .repository.full_name) | .id' | head -n 1)
+            --jq 'first(.workflow_runs[] | select(.head_repository.full_name == .repository.full_name) | .id) // empty')
           echo "run=$run" >> "$GITHUB_OUTPUT"
       - name: Restore the distributions tested on the tag
         if: steps.tagged.outputs.run != ''
@@ -96,7 +96,8 @@ jobs:
             *) echo "PyPI returned HTTP $status" >&2; exit 1 ;;
           esac
           gh api "repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME" > assets.json
-          for file in staging/*.crate staging/python/*; do
+          (cd staging && sha256sum *.crate && cd python && sha256sum *.whl *.tar.gz) | LC_ALL=C sort -k2 > staging/SHA256SUMS
+          for file in staging/*.crate staging/python/* staging/SHA256SUMS; do
             name=$(basename "$file")
             if jq -e --arg name "$name" '.assets[] | select(.name == $name)' assets.json > existing.json; then
               digest=$(sha256sum "$file" | cut -d' ' -f1)
