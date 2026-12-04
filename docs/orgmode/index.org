@@ -18,15 +18,29 @@
 
 #+end_export
 
+rginstanton finds the path a system tunnels along at a chosen energy below a
+barrier, and turns that path into a quantum rate. You supply the potential
+energy and its Cartesian gradient from Rust, C or Python, or connect a native
+rgpot engine through the =rgpot= Cargo feature. The library returns
+the tunnelling action, the period, the temperature and the rate, and it
+counts every surface call.
+
+Add the Rust crate, or install the Python wheel built for CPython 3.12:
+
+#+begin_src sh
+cargo add rginstanton@=0.1.0
+pip install rginstanton==0.1.0
+#+end_src
+
+Start with [[file:guide.org][Getting started]] to install and run the Eckart
+example, follow the [[file:lineb.org][LI-NEB tutorial]] for a full
+calculation, or read [[file:theory.org][Theory and comparison]] for what the
+path search finds and how it compares with ring-polymer instanton codes.
+
 * Why rginstanton
 
-rginstanton computes fixed-energy tunneling paths and harmonic quantum
-transition-state rates from potential energies and gradients. Callers supply
-that potential from Rust, C, or Python. The =rgpot= Cargo feature connects a
-native rgpot engine to the same solver.
-
-It solves the instanton problem at a fixed energy with the line-integral
-nudged elastic band, where ring-polymer instanton codes such as i-PI and
+rginstanton solves the instanton problem at a fixed energy with the
+line-integral nudged elastic band, where ring-polymer instanton codes such as i-PI and
 DL-FIND fix the temperature. That choice changes what a calculation costs and
 what it returns.
 
@@ -37,10 +51,12 @@ what it returns.
   borane takes 720 gradients. A finite-difference ring Hessian at that bead
   count would take about 5,900.
 - Each energy returns its own temperature, action and period, so an energy
-  ladder traces the rate curve without guessing the crossover temperature.
+  ladder traces the rate curve without guessing the crossover temperature,
+  where the instanton period matches the period of the unstable mode at
+  the saddle.
 - On ammonia borane the 240-bead rate agreed with the bead-extrapolated i-PI
-  rate to within 1.1% at 20 temperatures. 64-bead i-PI rings fell 0.4% to
-  2.0% below it.
+  rate to within 1.1% at 20 temperatures, and sat 0.4% to 2.0% above
+  64-bead i-PI rings.
 - Every call is counted by phase, and every rate carries the stationarity
   residual of its ring and its unstable-mode count.
 
@@ -54,22 +70,18 @@ reports the measurements.
 | Rate observation | [[file:reference.org][API reference]] |
 | Native potential | =rgpot= Cargo feature |
 
-* Install (shortest path)
+* Install in an environment
 
-** Rust
-
-#+begin_src sh
-cargo add rginstanton@=0.1.0
-#+end_src
-
-** Python
+The Python wheels on PyPI are built for CPython 3.12. With uv, create a
+3.12 environment and install the binary wheel only:
 
 #+begin_src sh
 uv venv --python 3.12 .venv
 uv pip install --python .venv --only-binary=:all: rginstanton==0.1.0
 #+end_src
 
-The [[file:guide.org][getting started]] page covers the C consumer and the =rgpot= feature.
+The [[file:guide.org][Getting started]] page covers the rg-forge packages,
+the C consumer and the =rgpot= feature.
 
 * Documentation map
 
@@ -84,10 +96,10 @@ The [[file:guide.org][getting started]] page covers the C consumer and the =rgpo
 
       Install the Rust crate, the C library, and the Python wheel, then run the Eckart barrier.
 
-   .. grid-item-card:: Fixed-energy LI-NEB
+   .. grid-item-card:: LI-NEB tutorial
       :link: lineb
       :link-type: doc
-      :link-alt: Fixed-energy LI-NEB
+      :link-alt: LI-NEB tutorial
 
       Optimize a fixed-energy path with LinebSession and read the harmonic quantum transition-state rate.
 
@@ -142,7 +154,7 @@ The [[file:guide.org][getting started]] page covers the C consumer and the =rgpo
    :hidden:
 
    Getting started <guide>
-   Fixed-energy LI-NEB <lineb>
+   LI-NEB tutorial <lineb>
    Host-stepped LI-NEB <line-neb>
 
 .. toctree::
