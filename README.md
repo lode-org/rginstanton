@@ -2,6 +2,8 @@
 
 rginstanton computes fixed-energy tunneling paths and harmonic quantum transition-state rates. Its name covers a family of instanton solvers under development. This release contains the line integral nudged elastic band (LI-NEB) algorithms from the public rgsaddle 0.8.0 release.
 
+Install the released library from [crates.io](https://crates.io/crates/rginstanton) or [PyPI](https://pypi.org/project/rginstanton/). The [solver guide](https://rginstanton.rgoswami.me/guide.html) includes a worked Eckart barrier. The [eOn tutorial](https://eondocs.org/versions/v3.7.0/user_guide/lineb.html) runs a Morse barrier with a CON seed band.
+
 The [getting started guide](docs/guide.md) builds a Rust example, a native C consumer and the Python bindings. The [API reference](docs/reference.md) describes callback shapes, units, phase counts and rate observations. The [LI-NEB tutorial](docs/lineb.md) covers fixed-energy optimization and the [trajectory guide](docs/line-neb.md) explains MEP seeds and imaginary-time integration.
 
 To build the HTML manual from its Org sources, run `uv run --script docs/build.py --output target/site` and open `target/site/index.html`. The manual displays the package version of the checkout.

@@ -23,7 +23,7 @@ The example sets the target energy to 0.25 on the one-dimensional barrier $V(x)=
 
 For this barrier the analytic action is $\pi/\sqrt{2}$ (about 2.22144) and the temperature is $1/(2\pi\sqrt{2})$ (about 0.11254). The reported values approach these limits as the numerical tolerances and quadrature are refined.
 
-To use the Rust library from another local project, run `cargo add rginstanton --path /path/to/rginstanton`. Implement `PointSurface::eval` with the potential energy and gradient at the supplied coordinates. See [the complete Rust example](../examples/eckart.rs).
+To use the released Rust library in your own project, run `cargo add rginstanton@=0.1.0` in the directory containing your Cargo manifest. Implement `PointSurface::eval` with the potential energy and gradient at the supplied coordinates. See [the complete Rust example](../examples/eckart.rs).
 
 # Install the C ABI
 
