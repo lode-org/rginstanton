@@ -31,6 +31,19 @@ For this barrier the analytic action is $\pi/\sqrt{2}$ (about 2.22144) and the t
 
 To use the released Rust library in your own project, run `cargo add rginstanton@=0.1.0` in the directory containing your Cargo manifest. Implement `PointSurface::eval` with the potential energy and gradient at the supplied coordinates. See [the complete Rust example](../examples/eckart.rs).
 
+# Install the C library and Python bindings with Pixi
+
+The rg-forge channel provides the native library, C header and Python bindings for Linux and macOS on x86-64 and ARM64. To install the 0.1.0 release in its own environment, run:
+
+```sh
+pixi init --channel https://prefix.dev/rg-forge --channel conda-forge instanton-env
+cd instanton-env
+pixi add 'python=3.12' 'rginstanton=0.1.0' 'librginstanton=0.1.0'
+pixi run python -c "from importlib.metadata import version; import rginstanton; print(version('rginstanton'))"
+```
+
+The version check prints 0.1.0. Keep `pixi.lock` with the calculation inputs to record the resolved packages.
+
 # Install the C ABI
 
 The `capi` feature exports the native library. The cargo-c installer places the shared library, `rginstanton.h` and pkg-config metadata beneath the chosen prefix. Building cargo-c 0.10.23 from source requires Rust 1.94 or later.
