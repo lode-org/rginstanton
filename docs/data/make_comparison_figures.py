@@ -58,7 +58,6 @@ def rates() -> None:
     ax.set_xlim(min(t) - 3, max(t) + 40)
     ax.grid(axis="y", color=GRID, linewidth=0.8)
     ax.spines[["top", "right"]].set_visible(False)
-    ax.legend(loc="upper left", frameon=False, fontsize=9)
     fig.savefig(STATIC / "borane-rate-agreement.svg", metadata={"Date": None})
     plt.close(fig)
 
@@ -80,7 +79,7 @@ def costs() -> None:
                     va="center", color=TEXT, fontsize=9)
     ax.set_yticks(list(y), names)
     ax.set_xlabel("Gradient evaluations for one temperature")
-    ax.set_xlim(0, max(s + r for s, r in zip(search, rate)) * 1.22)
+    ax.set_xlim(0, max(s + r for s, r in zip(search, rate)) * 1.32)
     ax.grid(axis="x", color=GRID, linewidth=0.8)
     ax.set_axisbelow(True)
     ax.spines[["top", "right"]].set_visible(False)
