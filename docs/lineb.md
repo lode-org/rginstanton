@@ -4,7 +4,7 @@ At a fixed energy `E` below a barrier, the optimal tunneling path minimizes the 
 
     W = sum_j (sigma_j + sigma_{j+1}) |q_{j+1} - q_j| / 2,   sigma = sqrt(2 (V - E))
 
-Interior images move along the perpendicular gradient of `W`. Springs keep them evenly spaced. Each end moves along the force until it sits on `V = E`. Along the spline the half period is `-dW/dE`, the integral of `ds / sqrt(2 (V - E))`. The periodic orbit on the inverted potential sets the temperature `hbar / (2 k_B half_period)` at which the path is an instanton. The ring polymer built on that orbit gives the harmonic quantum TST rate.
+Interior images move along the part of `-grad W` perpendicular to the chain. Springs keep them evenly spaced. Each end is pulled back onto `V = E` by a restraint along its own force, and the part of its spring perpendicular to that force slides it along the contour, so the turning points move to where the action is lowest. Along the spline the half period is `-dW/dE`, the integral of `ds / sqrt(2 (V - E))`. The periodic orbit on the inverted potential, the surface `-V` with the barrier turned into a valley, sets the temperature `hbar / (2 k_B half_period)` at which the path is an instanton, the tunnelling orbit. The ring polymer built on that orbit gives the harmonic quantum TST rate.
 
 The module takes any `PointSurface`. Energies, lengths and masses are in the surface's own units. `LinebConfig::hbar` and `LinebConfig::boltzmann` use those same units. Both default to one. With those defaults the temperature is in the surface's reduced units. The [eOn LI-NEB job](https://eondocs.org/user_guide/lineb) sets both constants for energies in eV, lengths in Angstrom and masses in amu, and then reports the temperature in kelvin.
 
@@ -12,9 +12,9 @@ The module takes any `PointSurface`. Energies, lengths and masses are in the sur
 
 Use this solver when the tunneling energy is chosen and the potential can return an energy and a Cartesian gradient. One call optimizes the path. A positive bead count adds the harmonic rate. `Continuation` walks a ladder of energies down from a minimum-energy path.
 
-The [eOn job](https://eondocs.org/user_guide/lineb) (`job = lineb`) calls this library. Use it when the potential and the seed already live in an eOn `CON` file. The Morse barrier on that page is the worked atomistic example.
+The [eOn job](https://eondocs.org/user_guide/lineb.html) (`job = lineb`) calls this library. Use it when the potential and the seed already live in an eOn `CON` file. The Morse barrier in the [eOn LI-NEB tutorial](https://eondocs.org/tutorials/lineb.html) is the worked atomistic example. [Theory and comparison](theory.md) relates LI-NEB to ring-polymer instanton codes.
 
-The host-stepped fixed-energy action, and the quick-min session that exposes one step at a time, are the [line-neb page](line-neb.md). This page is `LinebSession` and `lineb_solve`, which also measure the period and the rate.
+The host-stepped fixed-energy action, and the quick-min session that exposes one step at a time, are the [Host-stepped LI-NEB](line-neb.md) page. This page is `LinebSession` and `lineb_solve`, which also measure the period and the rate.
 
 # Prerequisites
 
@@ -121,34 +121,32 @@ To read an interior image's perpendicular action gradient in force units, take i
 
 `LinebConfig::new(opt_tol, perp_tol)` and `rginstanton_lineb_config_default` write the same defaults. `spring` 0.1 and `endpoint_scale` 0.2 are the products `k dt^2 = 0.1` and `kappa |grad V| dt^2 = 0.2` at a unit time step, as `LinebConfig` records from Zhang, Nimmrich, Johnson, Schenter, Khalil and Govind, J. Chem. Theory Comput. 21, 7517 (2025), [10.1021/acs.jctc.5c00673](https://doi.org/10.1021/acs.jctc.5c00673). Python `lineb_solve` uses the same numbers. A zero `endpoint_kappa` passed through `lineb_solve_from_ini` selects this default restraint.
 
-| Control | Default | Where it is set | What it does |
-|----|----|----|----|
-| `opt_tol` | required, finite, \>= 0 | Rust, Python, C | Stop the nudged force |
-| `perp_tol` | required, finite, \>= 0 | Rust, Python, C | Stop the interior perpendicular action gradient |
-| `spring` | 0.1, finite and \> 0 | Rust, Python, C | Parallel spacing force |
-| `endpoint_scale` | 0.2, finite and \> 0 | Rust, Python, C | Gradient-normalized endpoint restraint |
-| `endpoint_kappa` | unset | Rust `with_endpoint_kappa`, Python, C `rginstanton_lineb_solve_with_kappa` | Constant coefficient in place of `endpoint_scale` |
-| `endpoint_convergence` | false | Rust, Python, C `RGINSTANTON_LINEB_ENDPOINT_CONVERGENCE` | `opt_tol` on the ends, `perp_tol` on the interior |
-| `time_step` | 0.1, finite and \> 0 | Rust, Python, C | Initial FIRE step |
-| `max_move` | 0.2, finite and \>= 0 | Rust, Python, C | Step cap. Zero leaves the step uncapped |
-| `turning_width` | 0.001, strictly between 0 and 1 | Rust, Python, C | Multiplies the height of the highest starting image above `E` to set the momentum width |
-| `hbar` | 1, finite and \> 0 | Rust, Python, C | Enters the temperature. The path is unchanged |
-| `boltzmann` | 1, finite and \> 0 | Rust, Python, C | Boltzmann constant in that temperature |
-| `quadrature_pairs` | 4, at least 1 | Rust, Python, C | Simpson pairs on each chord of the period integral |
-| `method` | FIRE 2.0 | Rust `LinebConfig::method` | Also L-BFGS, Barzilai-Borwein, quick-min, ODE12r |
-| `projected_verlet` | false | Rust `with_projected_verlet`, Python, C `RGINSTANTON_LINEB_PROJECTED_VERLET` | Fixed-step projected velocity Verlet in place of `method` |
-| `linear_replica_clock` | false | Rust `with_linear_replica_clock` | Piecewise-linear time map. The default is monotone cubic Hermite |
-| `interpolated_force_clock` | false | Rust, Python, C `RGINSTANTON_LINEB_INTERPOLATED_FORCE_CLOCK` | Signed image force, Eq. (27), integrated by velocity Verlet |
-| `gradient_end_tangents` | false | Rust | Unit mass-weighted endpoint tangents. On the default spline, not-a-knot ends apply only with at least four knots, and a three-image band has zero end curvature |
-| `linear_seed` | false | Rust continuation and `from_seed_with_interpolation`, Python, C `RGINSTANTON_LINEB_LINEAR_SEED` | Straight line between the two energy crossings |
-| `max_steps` | 1000 | Python argument, `Continuation::new`; Rust `run` takes the count | A level still running at this count is an error |
-| `beads` | 0 | Python, C | `0` returns the path. Otherwise at least 2 |
-| `molecular` | false | Python. C uses 0, 1 or 2 | False expands each atom mass to three coordinates |
-| `adjacent_alignment` | false | Python; C molecular value 2; Rust `Masses::with_adjacent_alignment` | Fit each image to the preceding aligned image |
-| `return_orbit` | false | Python, Rust `hqtst_rate_with_orbit`, C `rginstanton_lineb_solve_counted_orbit` | Keep bead positions and gradients |
-| `interpolated_hessian` | false | Python, C `RGINSTANTON_LINEB_INTERPOLATED_HESSIAN`, Rust feature `lineb-interpolated-hessian` | Interpolate image Hessians onto the ring |
-| `image_hessian_step` | unset | Python, C counted rate | Positive Cartesian displacement. The result reports the applied value |
-| `batch_surface` | false | Python, C `RGINSTANTON_LINEB_BATCH_SURFACE` | The callback receives a matrix of geometries |
+- `opt_tol`: Stop the nudged force. Default: none, required, finite and \>= 0. Set from: Rust, Python, C.
+- `perp_tol`: Stop the interior perpendicular action gradient. Default: none, required, finite and \>= 0. Set from: Rust, Python, C.
+- `spring`: Parallel spacing force. Default: 0.1, finite and \> 0. Set from: Rust, Python, C.
+- `endpoint_scale`: Gradient-normalized endpoint restraint. Default: 0.2, finite and \> 0. Set from: Rust, Python, C.
+- `endpoint_kappa`: Constant coefficient in place of `endpoint_scale`. Default: unset. Set from: Rust `with_endpoint_kappa`, Python, C `rginstanton_lineb_solve_with_kappa`.
+- `endpoint_convergence`: `opt_tol` on the ends, `perp_tol` on the interior. Default: false. Set from: Rust, Python, C `RGINSTANTON_LINEB_ENDPOINT_CONVERGENCE`.
+- `time_step`: Initial FIRE step. Default: 0.1, finite and \> 0. Set from: Rust, Python, C.
+- `max_move`: Step cap. Zero leaves the step uncapped. Default: 0.2, finite and \>= 0. Set from: Rust, Python, C.
+- `turning_width`: Multiplies the height of the highest starting image above `E` to set the momentum width. Default: 0.001, strictly between 0 and 1. Set from: Rust, Python, C.
+- `hbar`: Enters the temperature. The path is unchanged. Default: 1, finite and \> 0. Set from: Rust, Python, C.
+- `boltzmann`: Boltzmann constant in that temperature. Default: 1, finite and \> 0. Set from: Rust, Python, C.
+- `quadrature_pairs`: Simpson pairs on each chord of the period integral. Default: 4, at least 1. Set from: Rust, Python, C.
+- `method`: Default: FIRE 2.0. Also L-BFGS, Barzilai-Borwein, quick-min, ODE12r. Set from: Rust `LinebConfig::method`.
+- `projected_verlet`: Fixed-step projected velocity Verlet in place of `method`. Default: false. Set from: Rust `with_projected_verlet`, Python, C `RGINSTANTON_LINEB_PROJECTED_VERLET`.
+- `linear_replica_clock`: Piecewise-linear time map. The default is monotone cubic Hermite. Default: false. Set from: Rust `with_linear_replica_clock`.
+- `interpolated_force_clock`: Signed image force, Eq. (27), integrated by velocity Verlet. Default: false. Set from: Rust, Python, C `RGINSTANTON_LINEB_INTERPOLATED_FORCE_CLOCK`.
+- `gradient_end_tangents`: Unit mass-weighted endpoint tangents. On the default spline, not-a-knot ends apply only with at least four knots, and a three-image band has zero end curvature. Default: false. Set from: Rust.
+- `linear_seed`: Straight line between the two energy crossings. Default: false. Set from: Rust continuation and `from_seed_with_interpolation`, Python, C `RGINSTANTON_LINEB_LINEAR_SEED`.
+- `max_steps`: A level still running at this count is an error. Default: 1000. Set from: Python argument, `Continuation::new`; Rust `run` takes the count.
+- `beads`: `0` returns the path. Otherwise at least 2. Default: 0. Set from: Python, C.
+- `molecular`: False expands each atom mass to three coordinates. Default: false. Set from: Python. C uses 0, 1 or 2.
+- `adjacent_alignment`: Fit each image to the preceding aligned image. Default: false. Set from: Python; C molecular value 2; Rust `Masses::with_adjacent_alignment`.
+- `return_orbit`: Keep bead positions and gradients. Default: false. Set from: Python, Rust `hqtst_rate_with_orbit`, C `rginstanton_lineb_solve_counted_orbit`.
+- `interpolated_hessian`: Interpolate image Hessians onto the ring. Default: false. Set from: Python, C `RGINSTANTON_LINEB_INTERPOLATED_HESSIAN`, Rust feature `lineb-interpolated-hessian`.
+- `image_hessian_step`: Positive Cartesian displacement. The result reports the applied value. Default: unset. Set from: Python, C counted rate.
+- `batch_surface`: The callback receives a matrix of geometries. Default: false. Set from: Python, C `RGINSTANTON_LINEB_BATCH_SURFACE`.
 
 `gradient_end_tangents` is a Rust-only control and false by default. `with_gradient_end_tangents(true)` evaluates the two endpoint gradients, converts them to unit mass-weighted directions oriented along increasing path parameter, and supplies them as the endpoint tangents of the measured path spline. On the default spline, not-a-knot ends apply only with at least four knots, and a three-image band has zero end curvature. The flag spends two extra surface evaluations on the measure counter. Compare the force residual at the turn and at its neighboring replicas to see how well the band resolves the turning region.
 
@@ -262,7 +260,7 @@ For a system with coordinate masses and no rigid-body projection, subtract the l
 
 For an unconstrained nonlinear molecule, `log_rate_over_reactant` is the log flux with translations, rotations and the path mode projected out of the fluctuation determinant. To obtain a single-channel unimolecular rate in inverse seconds, use the same energy origin for the ring and the reactant electronic energy $E_r$. Write $L$ for `log_rate_over_reactant`. For $P$ beads, inverse temperature $\beta$, and a native time unit of $t_0$ seconds, the conversion is
 
-$$\ln k = L + \beta E_r - \ln Q_{\mathrm{vib},r}^{(P)} + 6\ln P + \frac{1}{2}\ln(\det I_{\mathrm{ring}}/\det I_r) - \ln t_0.$$
+$$\begin{aligned} \ln k = {}& L + \beta E_r - \ln Q_{\mathrm{vib},r}^{(P)} \\ &+ 6\ln P + \frac{1}{2}\ln(\det I_{\mathrm{ring}}/\det I_r) \\ &- \ln t_0. \end{aligned}$$
 
 Here $Q_{\mathrm{vib},r}^{(P)}$ is the finite-bead harmonic partition function of the internal reactant modes. The six rigid directions each contribute a free-ring spring factor of $1/P$ in the reactant. Translation cancels at equal total mass. Compute the ring inertia about the common center of mass with each bead weighted by $1/P$. Apply symmetry and equivalent-path multiplicities for the physical channel. Linear molecules and constrained systems require the rigid-mode count and partition functions appropriate to their geometry.
 
@@ -276,4 +274,4 @@ If the return turn misses the opposite image, report `max_cartesian_displacement
 
 # Next
 
-The [install guide](guide.md) builds the Rust example, the C consumer and the Python wheel, and records the printout of [examples/eckart.py](../examples/eckart.py). The [line-neb page](line-neb.md) is the host-stepped action. The [API reference](reference.md) lists callback shapes, the counted entry points and the configured solve. The [eOn LI-NEB job](https://eondocs.org/user_guide/lineb) is the `CON` input, the Morse barrier and the `[Lineb]` keys that map onto the controls above. The C consumer checked in the repository is [the C example](../tests/c/lineb_abi.c).
+The [install guide](guide.md) builds the Rust example, the C consumer and the Python wheel, and records the printout of [examples/eckart.py](../examples/eckart.py). The [Host-stepped LI-NEB](line-neb.md) page is the host-stepped action. The [API reference](reference.md) lists callback shapes, the counted entry points and the configured solve. The [eOn LI-NEB job](https://eondocs.org/user_guide/lineb) is the `CON` input, the Morse barrier and the `[Lineb]` keys that map onto the controls above. The C consumer checked in the repository is [the C example](../tests/c/lineb_abi.c).
