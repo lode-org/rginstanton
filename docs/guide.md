@@ -2,6 +2,12 @@
 
 To run LI-NEB with an atomistic potential and a CON seed band, follow the [eOn Morse barrier tutorial](https://eondocs.org/versions/v3.7.1/user_guide/lineb.html#run-a-morse-barrier-example). The example below uses the standalone solver on a barrier with an analytic action.
 
+For the eOn example, the CPython 3.12 wheel on x86-64 Linux includes both the client and the instanton library. On a system with glibc 2.28 or newer, install it in a Python 3.12 environment.
+
+```sh
+python -m pip install --only-binary=eon-akmc 'eon-akmc==3.7.1'
+```
+
 The release tag fixes the solver, bindings, and documentation to the same source revision.
 Record the commit used for each calculation alongside its settings and input geometry.
 
