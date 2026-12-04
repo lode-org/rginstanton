@@ -50,7 +50,7 @@ reports the measurements.
 | Need | Use |
 |------+-----|
 | Fixed-energy path | =LinebSession= |
-| MEP seed | [[file:line-neb.org][MEP seeds and imaginary-time trajectories]] |
+| MEP seed and host-stepped band | [[file:line-neb.org][Host-stepped LI-NEB]] |
 | Rate observation | [[file:reference.org][API reference]] |
 | Native potential | =rgpot= Cargo feature |
 
@@ -91,12 +91,12 @@ The [[file:guide.org][getting started]] page covers the C consumer and the =rgpo
 
       Optimize a fixed-energy path with LinebSession and read the harmonic quantum transition-state rate.
 
-   .. grid-item-card:: MEP seeds and imaginary-time trajectories
+   .. grid-item-card:: Host-stepped LI-NEB
       :link: line-neb
       :link-type: doc
-      :link-alt: MEP seeds and imaginary-time trajectories
+      :link-alt: Host-stepped LI-NEB
 
-      Seed a band from an index-one saddle and its unstable mode, and integrate the imaginary-time trajectory.
+      Seed a band from an index-one saddle, step the fixed-energy band from Rust one call at a time, and integrate the motion along the converged path.
 
    .. grid-item-card:: Theory and comparison
       :link: theory
@@ -143,7 +143,7 @@ The [[file:guide.org][getting started]] page covers the C consumer and the =rgpo
 
    Getting started <guide>
    Fixed-energy LI-NEB <lineb>
-   MEP seeds and imaginary-time trajectories <line-neb>
+   Host-stepped LI-NEB <line-neb>
 
 .. toctree::
    :maxdepth: 2
