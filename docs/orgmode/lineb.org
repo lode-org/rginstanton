@@ -13,7 +13,7 @@ The module takes any =PointSurface=. Energies, lengths and masses are in the sur
 * When to run it
 Use this solver when the tunneling energy is chosen and the potential can return an energy and a Cartesian gradient. One call optimizes the path. A positive bead count adds the harmonic rate. =Continuation= walks a ladder of energies down from a minimum-energy path.
 
-The [[https://eondocs.org/user_guide/lineb][eOn job]] (=job = lineb=) calls this library. Use it when the potential and the seed already live in an eOn =CON= file. The Morse barrier on that page is the worked atomistic example.
+The [[https://eondocs.org/user_guide/lineb.html][eOn job]] (=job = lineb=) calls this library. Use it when the potential and the seed already live in an eOn =CON= file. The Morse barrier in the [[https://eondocs.org/tutorials/lineb.html][eOn LI-NEB tutorial]] is the worked atomistic example. [[file:theory.org][Theory and comparison]] relates LI-NEB to ring-polymer instanton codes.
 
 The host-stepped fixed-energy action, and the quick-min session that exposes one step at a time, are the [[file:line-neb.org][line-neb page]]. This page is =LinebSession= and =lineb_solve=, which also measure the period and the rate.
 

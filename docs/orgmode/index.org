@@ -25,6 +25,28 @@ transition-state rates from potential energies and gradients. Callers supply
 that potential from Rust, C, or Python. The =rgpot= Cargo feature connects a
 native rgpot engine to the same solver.
 
+It solves the instanton problem at a fixed energy with the line-integral
+nudged elastic band, where ring-polymer instanton codes such as i-PI and
+DL-FIND fix the temperature. That choice changes what a calculation costs and
+what it returns.
+
+- The search optimizes about ten path images, independent of the bead count.
+  The ring for the rate is built afterwards, at any number of beads.
+- With interpolated image Hessians, the rate costs =2 n D + P= gradients for
+  =n= images, =D= coordinates and =P= beads. A 240-bead rate for ammonia
+  borane takes 720 gradients. A finite-difference ring Hessian at that bead
+  count would take about 5,900.
+- Each energy returns its own temperature, action and period, so an energy
+  ladder traces the rate curve without guessing the crossover temperature.
+- On ammonia borane the 240-bead rate agreed with the bead-extrapolated i-PI
+  rate to within 1.1% at 20 temperatures. 64-bead i-PI rings fell 0.4% to
+  2.0% below it.
+- Every call is counted by phase, and every rate carries the stationarity
+  residual of its ring and its unstable-mode count.
+
+[[file:theory.org][Theory and comparison]] derives these properties and
+reports the measurements.
+
 | Need | Use |
 |------+-----|
 | Fixed-energy path | =LinebSession= |
@@ -76,6 +98,13 @@ The [[file:guide.org][getting started]] page covers the C consumer and the =rgpo
 
       Seed a band from an index-one saddle and its unstable mode, and integrate the imaginary-time trajectory.
 
+   .. grid-item-card:: Theory and comparison
+      :link: theory
+      :link-type: doc
+      :link-alt: Theory and comparison
+
+      The fixed-energy instanton, the ring Hessian, and measured agreement and cost against i-PI and DL-FIND.
+
    .. grid-item-card:: API reference
       :link: reference
       :link-type: doc
@@ -91,7 +120,7 @@ The [[file:guide.org][getting started]] page covers the C consumer and the =rgpo
       Works cited from the manual.
 
    .. grid-item-card:: eOn LI-NEB tutorial
-      :link: https://eondocs.org/user_guide/lineb
+      :link: https://eondocs.org/tutorials/lineb.html
       :link-type: url
       :link-alt: eOn LI-NEB tutorial
 
@@ -121,6 +150,7 @@ The [[file:guide.org][getting started]] page covers the C consumer and the =rgpo
    :caption: Reference
    :hidden:
 
+   Theory and comparison <theory>
    API reference <reference>
    References <bibliography>
 #+end_export

@@ -1,0 +1,72 @@
+#+TITLE: Theory and comparison with ring-polymer instantons
+#+OPTIONS: toc:nil num:nil
+
+This page explains what rginstanton solves, how the fixed-energy formulation relates to the fixed-temperature ring-polymer instanton used by i-PI and DL-FIND, and what that difference buys in practice. The last section reports a measured comparison on a molecular reaction.
+
+* Semiclassical tunneling at a fixed energy
+Write =q = M^{1/2} x= for mass-weighted Cartesian coordinates and =s= for arc length in =q=. Below the barrier, the semiclassical (JWKB) tunneling probability at energy =E= is =exp(-2 W(E) / hbar)=, with the abbreviated action
+
+\[ W(E) = \int_{q'}^{q''} \sqrt{2\,[V(q) - E]}\,\mathrm{d}s \]
+
+taken between two turning points =q'= and =q''= on the surface =V = E=, one on each side of the barrier. The optimal tunneling path makes =W= stationary over all paths joining the two turning surfaces. It plays the role at fixed energy that the minimum energy path plays at zero temperature.
+
+The same path is the trajectory of a classical particle on the inverted surface =-V=. Leaving =q'= at rest, it reaches =q''= after the half period
+
+\[ \tau(E)/2 = -\frac{\mathrm{d}W}{\mathrm{d}E} = \int_{q'}^{q''} \frac{\mathrm{d}s}{\sqrt{2\,[V(q)-E]}} \]
+
+and returns. The closed orbit of period =tau= is the instanton for the temperature =T = hbar / (k_B tau)=. Its Euclidean action is the Legendre transform =S(tau) = 2 W(E) + E tau=, with =dS/dtau = E=. A stationary path at fixed =E= is therefore the stationary orbit of period =tau(E)=, and an energy ladder =E_1 > E_2 > ...= maps one to one onto a temperature ladder below the crossover temperature @@rst::cite:`richardson2016microcanonical`@@.
+
+* The line-integral nudged elastic band
+LI-NEB @@rst::cite:`asgeirssonEfficientEvaluationAtom2018`@@ discretizes the path into =n= images =q_1 ... q_n= and evaluates =W= by the trapezoid rule shown on the [[file:lineb.org][LI-NEB page]]. Interior images move along the component of =-grad W= perpendicular to the improved tangent @@rst::cite:`henkelmanImprovedTangentEstimate2000`@@, and springs along the tangent keep them evenly spaced. The two endpoints are restrained to =V = E= by the force projection of Eqs. 19 to 22 of the paper, described on the [[file:line-neb.org][line-neb page]]. The search space therefore has =n D= coordinates for =D= mobile Cartesian degrees of freedom. A band of ten images already resolves the action of a molecular reaction, because =W= is a smooth line integral.
+
+Once the band converges, rginstanton splines it in mass-weighted coordinates, integrates the motion on =-V= along the spline to obtain =tau(E)= and the temperature, and places =P= replicas at equal imaginary times =j tau / P=. These replicas form the ring polymer on which the harmonic quantum transition-state rate is evaluated:
+
+\[ k\,Z_r \propto \sqrt{\frac{B_P}{2\pi\hbar}}\;\frac{\exp(-S_P/\hbar)}{\sqrt{\left|\det{}' \mathbf{H}_P\right|}} \]
+
+Here =S_P= is the ring-polymer action, =B_P= the mass-weighted squared length of the ring along its zero mode, =H_P= the Hessian of the =P=-bead ring-polymer potential at the replicas, and the prime on the determinant removes the zero mode along the path and, for a free molecule, the rigid translations and rotations. =log_rate_over_reactant= returns the logarithm of the projected flux. The [[file:lineb.org][LI-NEB page]] gives the normalization against the reactant partition function.
+
+* Two ways to build the ring Hessian
+The determinant needs second derivatives at every replica. rginstanton offers two routes, and both report their gradient counts.
+
+- The direct rate applies =H_P= block by block from Hessian-vector products at the =P/2 + 1= symmetry-distinct replicas. With central differences this costs =(P/2 + 1)(1 + 2 D)= gradients.
+- The interpolated rate measures one Cartesian Hessian at each of the =n= converged images, interpolates the blocks onto the replicas along the path, and evaluates one energy and gradient per replica. This is the image-Hessian approximation of section II.D of Ásgeirsson et al. It costs =2 n D + P= gradients.
+
+The second count grows with the number of images, not with =D= times the number of beads. Raising =P= to approach the continuum limit adds one gradient per bead. For ammonia borane (=D = 24=) with ten images and 240 beads, the interpolated rate costs 720 gradients, where a central-difference ring Hessian at the same bead count would cost 5,929.
+
+* Fixed temperature versus fixed energy
+Ring-polymer instanton (RPI) codes @@rst::cite:`richardson2018perspective,rommel2011`@@ such as i-PI @@rst::cite:`litman2024`@@ and DL-FIND choose a temperature, discretize the orbit into =P= beads with =beta_P = beta / P=, and locate a first-order saddle of the ring-polymer potential in =(P/2) D= coordinates for a half ring. The two formulations describe the same orbit. They differ in what is fixed, what is optimized, and how the cost scales.
+
+| | Ring-polymer instanton (i-PI, DL-FIND) | LI-NEB (rginstanton) |
+|-+-+-|
+| Fixed quantity | temperature =T= | energy =E= |
+| Search coordinates | =(P/2) D= bead coordinates | =n D= image coordinates, =n= independent of =P= |
+| Stationary point sought | first-order saddle of the ring-polymer potential | minimum of =W= over paths between turning surfaces |
+| Bead count | set before the search; a finer ring means a new search | chosen after the search; the converged path is resampled |
+| Rate Hessian | finite differences at every distinct bead | direct, or interpolated from =n= image Hessians at =2 n D + P= gradients |
+| Bead convergence | extrapolation over separate searches in =1/P^2= | evaluate several =P= on one converged path |
+| By-products | =S(beta)= at the chosen =T= | =W(E)=, =tau(E)=, =T(E)= and the turning points |
+| Near the crossover | the ring collapses towards the saddle as =T= rises | an energy just below the barrier gives a short path and a well-defined =T= |
+
+The fixed-energy form has three practical consequences.
+
+1. The bead count is a post-processing parameter. A converged band supports any =P=, so a continuum-limit check reuses one search, and a 240-bead rate is affordable on an electronic-structure surface.
+2. The temperature is an output. Each energy gives the temperature at which that path is the instanton, so a ladder of energies traces the rate curve without guessing where the crossover lies, and the microcanonical quantities =W(E)= and =tau(E)= come at no extra cost.
+3. Every call is accounted for. The solver reports surface calls by phase (seed, optimization, path preparation, quadrature, dynamics, rate), the stationarity residual of the reconstructed ring, and the number of unstable modes, so a rate is reported together with its cost and its quality.
+
+* Measured comparison on ammonia borane
+The H_2 elimination from ammonia borane is the molecular example of Ásgeirsson et al. The authors' benchmark ran rginstanton through eOn, i-PI 3.3.1, and DL-FIND on the same electronic-structure surface, with the electronic gradients counted at the calculator. The LI runs used ten images and 240 beads with interpolated image Hessians.
+
+- At 316.6 K, the first energy of the ladder, the LI rate exceeded independently optimized i-PI rings of 32 and 64 beads by 6.44% and 1.99%. Extrapolating the i-PI log rate in =1/P^2= closed the gap to 0.54%. The i-PI rate approached the LI value as its ring was refined.
+- At 288.8 K, the LI rate exceeded 64- and 128-bead i-PI rings by 2.96% and 1.88%. Doubling the i-PI bead count raised its rate by 1.06%, again towards the LI value.
+- At 316.6 K, DL-FIND with 16 and 32 half-path images gave rates 0.15% and 0.61% above 32-bead i-PI. The LI rate was 1.37% above the finer DL-FIND result.
+- Across 20 i-PI temperatures within the LI ladder (208.9 K to 316.6 K), the LI rate, interpolated in inverse temperature, was 0.43% to 1.96% above 64-bead i-PI and within −0.14% to +1.06% of the i-PI bead extrapolation.
+- Every 240-bead LI ring was checked for stationarity by evaluating the gradient at all 240 replicas. The largest bead force ranged from 0.035 to 0.20 eV/Å across the ladder.
+
+The LI rate at 240 beads therefore agrees with the bead-converged i-PI result to about one per cent, without a bead ladder or an extrapolation. Finite i-PI rings of 32 to 128 beads fell 1.9% to 6.4% below the LI rate.
+
+On cost, each LI energy required 1,565 to 2,098 fresh electronic gradients, including 720 requested for the 240-bead rate. A 64-bead i-PI ring needs 1,568 gradients for its finite-difference Hessian alone. A warm-started i-PI search between neighbouring temperatures needed 128 to 288 further gradients, which makes a single 64-bead i-PI rate cheaper than a single LI rate. The comparison changes at equal bead count. A 240-bead i-PI rate would need 5,880 gradients for the ring Hessian alone, more than the complete LI calculation at that resolution. LI-NEB pays more in the search and less in the rate, and only the rate grows with the number of beads.
+
+* Where to go next
+- [[file:lineb.org][Fixed-energy LI-NEB]] runs a complete Eckart calculation and lists every parameter.
+- [[file:line-neb.org][MEP seeds and imaginary-time trajectories]] covers seeding from a saddle and the trajectory on the inverted surface.
+- The [[https://eondocs.org/tutorials/lineb.html][eOn LI-NEB tutorial]] runs the solver on an atomistic CON band, and the [[https://eondocs.org/user_guide/lineb.html][eOn LI-NEB reference]] lists the =[Lineb]= keys.
