@@ -60,6 +60,23 @@ what it returns.
 - Every call is counted by phase, and every rate carries the stationarity
   residual of its ring and its unstable-mode count.
 
+The ammonia borane benchmark (=D = 24=) puts numbers on the comparison. All
+three codes ran on the same electronic-structure surface, with gradients
+counted at the calculator.
+
+| | rginstanton (LI-NEB, 10 images) | i-PI | DL-FIND |
+|-+-+-+-|
+| Fixed input | energy | temperature | temperature |
+| Rate at 240 beads | 2,216 gradients in all | 5,880 for the ring Hessian alone | not run |
+| Rate at 64 beads | not needed | 1,728 gradients (median) | 2,016 (316.6 K), 3,648 (208.9 K) |
+| A further bead count | =P= gradients on the same path | a new search and ring Hessian | a new search and ring Hessian |
+| Rate against bead-extrapolated i-PI, 213 K to 316 K | -0.14% to +1.06% at 240 beads | 64 beads: 0.4% to 1.9% below LI | 64 beads: 1.4% below LI at 316.6 K, 1.3% above at 208.9 K |
+
+A single 64-bead i-PI rate at one temperature costs fewer gradients than one
+LI energy. LI-NEB costs less once the rate needs a converged ring: at 240 beads
+the whole LI calculation takes fewer gradients than the i-PI ring Hessian
+alone, and it matches the bead-extrapolated i-PI rate without a bead ladder.
+
 [[file:theory.org][Theory and comparison]] derives these properties and
 reports the measurements.
 
