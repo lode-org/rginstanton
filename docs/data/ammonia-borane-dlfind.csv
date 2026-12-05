@@ -1,0 +1,4 @@
+temperature_K,beads,half_path_images,li_over_dlfind,dlfind_over_ipi,search_gradients,rate_gradients
+316.616,32,16,1.062850,1.001493,208,784
+316.616,64,32,1.013656,1.006116,448,1568
+208.918,64,32,0.987045,1.004411,2080,1568

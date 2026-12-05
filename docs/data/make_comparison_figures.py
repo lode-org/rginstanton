@@ -6,10 +6,12 @@
 
     uv run --script docs/data/make_comparison_figures.py
 
-Reads the two CSV files beside this script and writes SVG files to
+Reads the CSV files beside this script and writes SVG files to
 docs/_static/. The rate file holds the LI-NEB rate over the i-PI rate at
-the i-PI temperatures; the cost file holds the gradient evaluations of the
-path search and of the rate for one temperature.
+the i-PI temperatures; the DL-FIND file holds the LI-NEB rate over the
+DL-FIND rate and the gradient counts of each DL-FIND run; the cost file
+holds the gradient evaluations of the path search and of the rate for one
+temperature.
 """
 from __future__ import annotations
 
@@ -23,7 +25,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 STATIC = HERE.parent / "_static"
-SERIES = ("#257de0", "#f47230")
+SERIES = ("#257de0", "#f47230", "#7d56c2")
 TEXT = "#191919"
 MUTED = "#666666"
 GRID = "#e7e7e7"
@@ -39,8 +41,14 @@ plt.rcParams.update({
 })
 
 
+def dlfind_rows(beads: int) -> list[dict[str, str]]:
+    rows = csv.DictReader((HERE / "ammonia-borane-dlfind.csv").open())
+    return [r for r in rows if int(r["beads"]) == beads]
+
+
 def rates() -> None:
     rows = list(csv.DictReader((HERE / "ammonia-borane-rates.csv").open()))
+    dl = dlfind_rows(64)
     t = [float(r["temperature_K"]) for r in rows]
     series = (
         ("i-PI, 64 beads", [100 * (float(r["li_over_ipi64"]) - 1) for r in rows]),
@@ -53,9 +61,16 @@ def rates() -> None:
                 markeredgecolor="white", markeredgewidth=1, label=label)
         ax.annotate(label, (t[-1], y[-1]), xytext=(6, 0), textcoords="offset points",
                     va="center", color=TEXT, fontsize=9)
+    dt = [float(r["temperature_K"]) for r in dl]
+    dy = [100 * (float(r["li_over_dlfind"]) - 1) for r in dl]
+    ax.plot(dt, dy, linestyle="none", color=SERIES[2], marker="D", markersize=7,
+            markeredgecolor="white", markeredgewidth=1, label="DL-FIND, 64 beads")
+    for x, v in zip(dt, dy):
+        ax.annotate(f"DL-FIND {v:+.1f}%", (x, v), xytext=(8, -10 if v < 0 else 8),
+                    textcoords="offset points", color=TEXT, fontsize=9)
     ax.set_xlabel("Temperature (K)")
-    ax.set_ylabel("LI-NEB rate above i-PI (%)")
-    ax.set_xlim(min(t) - 3, max(t) + 40)
+    ax.set_ylabel("LI-NEB rate above reference (%)")
+    ax.set_xlim(min(t + dt) - 3, max(t + dt) + 40)
     ax.grid(axis="y", color=GRID, linewidth=0.8)
     ax.spines[["top", "right"]].set_visible(False)
     fig.savefig(STATIC / "borane-rate-agreement.svg", metadata={"Date": None})
@@ -64,10 +79,13 @@ def rates() -> None:
 
 def costs() -> None:
     rows = list(csv.DictReader((HERE / "ammonia-borane-costs.csv").open()))
+    for r in dlfind_rows(64):
+        rows.append({"method": f"DL-FIND, 64 beads, {float(r['temperature_K']):.1f} K",
+                     "search_gradients": r["search_gradients"], "rate_gradients": r["rate_gradients"]})
     names = [r["method"] for r in rows][::-1]
     search = [int(r["search_gradients"]) if r["search_gradients"] else 0 for r in rows][::-1]
     rate = [int(r["rate_gradients"]) for r in rows][::-1]
-    fig, ax = plt.subplots(figsize=(6.4, 2.8), layout="constrained")
+    fig, ax = plt.subplots(figsize=(6.4, 3.4), layout="constrained")
     y = range(len(names))
     ax.barh(y, search, height=0.55, color=SERIES[0], edgecolor="white", linewidth=2,
             label="path search")
