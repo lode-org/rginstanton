@@ -90,6 +90,17 @@ The fixed-energy form has three practical consequences.
 2.  The temperature is an output. Each energy gives the temperature at which that path is the instanton, so a ladder of energies traces the rate curve without guessing where the crossover lies, and the microcanonical quantities `W(E)` and `tau(E)` come at no extra cost.
 3.  Every call is accounted for. The solver reports surface calls by phase (seed, optimization, path preparation, quadrature, dynamics, rate), the stationarity residual of the reconstructed ring, and the number of unstable modes, so a rate is reported together with its cost and its quality.
 
+# Where the discretization error enters
+
+A ring-polymer instanton discretizes one object, the ring of `P` beads, and both the orbit and its fluctuations come from it. The saddle of the `P`-bead ring-polymer potential is a different point for every `P`, and the rate converges towards the continuum value as the ring is refined. The leading error in `ln k` goes as `1/P^2`, which is why i-PI rates are extrapolated from two or more bead counts, each with its own search and its own ring Hessian.
+
+LI-NEB separates two discretizations that a ring couples.
+
+- The path. The search minimizes the line integral `W(E)` over `n` images joined by an interpolating curve. Its error depends on `n` and on the interpolation, not on `P`. Ten images were enough for ammonia borane.
+- The ring. After the search, the `P` replicas are placed on the converged path at equal steps of imaginary time, using the period `tau(E)` of that path, and the fluctuation determinant is evaluated there. Only this step depends on `P`, and refining it costs `P` further gradients with interpolated image Hessians.
+
+So the continuum limit in `P` is reached on a fixed orbit, without moving the stationary point. On ammonia borane the 240-bead LI rate fell within -0.14% to +1.06% of the i-PI rate extrapolated in `1/P^2` from 32 and 64 beads, at 20 temperatures, while 64-bead i-PI rings sat 0.4% to 1.9% below it. That gap is the bead error of the ring, and it closes as the i-PI ring is refined.
+
 # When each route costs less
 
 The measured costs below set the trade-off. LI-NEB spends more gradients on the path search and fewer on the rate.
