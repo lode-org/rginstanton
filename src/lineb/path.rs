@@ -185,18 +185,28 @@ fn sample<S: PointSurface>(
 /// `λ = λ_turn ± u²` so `dλ = 2 u du`. On the end chord at the start the
 /// barrier lies toward larger `λ`; on the one at the end, toward smaller.
 fn end_rate(sample: &Sample, u: f64, from_start: bool) -> Result<f64, SaddleError> {
+    if u.is_nan() {
+        return Err(SaddleError::NonFinite("period integrand"));
+    }
     let rise = if from_start {
         sample.slope
     } else {
         -sample.slope
     };
-    let rate = if u <= 0.0 || u.is_nan() {
-        if rise <= 0.0 || rise.is_nan() {
-            return Err(SaddleError::Invalid(
-                "the potential does not rise as the path enters the barrier".into(),
-            ));
+    let rate = if u <= 0.0 {
+        // When an unrefined endpoint sits strictly above `E` beyond roundoff,
+        // `σ(λ_turn) > 0`, so the exact continuous limit of `2 u · speed / σ`
+        // as `u -> 0+` is `0` rather than the `V = E` turning-point limit.
+        if sample.gap > energy_roundoff(sample.energy) && sample.sigma > 0.0 {
+            0.0
+        } else {
+            if rise <= 0.0 || rise.is_nan() {
+                return Err(SaddleError::Invalid(
+                    "the potential does not rise as the path enters the barrier".into(),
+                ));
+            }
+            2.0 * sample.speed / (2.0 * rise).sqrt()
         }
-        2.0 * sample.speed / (2.0 * rise).sqrt()
     } else if sample.sigma > 0.0 {
         2.0 * u * sample.speed / sample.sigma
     } else {

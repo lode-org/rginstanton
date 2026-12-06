@@ -420,6 +420,7 @@ impl MassMetric {
     /// # Errors
     ///
     /// [`SaddleError::Shape`] when `src` length is not the dimension.
+    #[cfg(test)]
     pub(crate) fn multiply_sqrt(
         &self,
         src: ArrayView1<'_, f64>,
@@ -432,6 +433,7 @@ impl MassMetric {
     /// # Errors
     ///
     /// [`SaddleError::Shape`] when `src` length is not the dimension.
+    #[cfg(test)]
     pub(crate) fn divide_sqrt(&self, src: ArrayView1<'_, f64>) -> Result<Array1<f64>, SaddleError> {
         self.scaled(src, MapOp::Divide)
     }

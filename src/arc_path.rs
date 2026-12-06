@@ -341,12 +341,24 @@ impl FixedEnergyTrajectory {
 ///
 /// # Errors
 ///
-/// [`SaddleError::Shape`] when `trajectory` has fewer than two points.
+/// [`SaddleError::Shape`] when `trajectory` has fewer than two points,
+/// [`SaddleError::NonFinite`] when `time` is not finite, or
+/// [`SaddleError::Invalid`] when `time` lies outside the trajectory span.
 pub fn arc_at_time(trajectory: &[TrajectoryPoint], time: f64) -> Result<f64, SaddleError> {
     if trajectory.len() < 2 {
         return Err(SaddleError::Shape(
             "arc interpolation needs two trajectory points".into(),
         ));
+    }
+    if !time.is_finite() {
+        return Err(SaddleError::NonFinite("time"));
+    }
+    let t_start = trajectory[0].time;
+    let t_end = trajectory[trajectory.len() - 1].time;
+    if time < t_start || time > t_end {
+        return Err(SaddleError::Invalid(format!(
+            "time {time} lies outside trajectory span [{t_start}, {t_end}]"
+        )));
     }
     let index = match trajectory.binary_search_by(|point| point.time.total_cmp(&time)) {
         Ok(index) => return Ok(trajectory[index].arc),
@@ -390,6 +402,24 @@ mod tests {
         assert!((period - 2.0 * half.last().unwrap().time).abs() < 1e-15);
         let mid = arc_at_time(&half, 0.0).unwrap();
         assert_eq!(mid, 0.0);
+        let t_end = half.last().unwrap().time;
+        assert!((arc_at_time(&half, t_end).unwrap() - half.last().unwrap().arc).abs() < 1e-15);
+        assert!(matches!(
+            arc_at_time(&half, f64::NAN),
+            Err(SaddleError::NonFinite(_))
+        ));
+        assert!(matches!(
+            arc_at_time(&half, f64::INFINITY),
+            Err(SaddleError::NonFinite(_))
+        ));
+        assert!(matches!(
+            arc_at_time(&half, -0.1),
+            Err(SaddleError::Invalid(_))
+        ));
+        assert!(matches!(
+            arc_at_time(&half, t_end + 0.1),
+            Err(SaddleError::Invalid(_))
+        ));
     }
 
     #[test]

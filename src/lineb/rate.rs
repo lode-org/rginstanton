@@ -639,15 +639,23 @@ fn velocity_mode(beads: &Array2<f64>) -> Result<Array1<f64>, SaddleError> {
     Ok(mode)
 }
 
+const GAUGE_RANK_TOL: f64 = 1e-10;
+
 fn orthonormalize(modes: Vec<Array1<f64>>) -> Vec<Array1<f64>> {
     let mut kept: Vec<Array1<f64>> = Vec::new();
     for mut mode in modes {
-        for earlier in &kept {
-            let coeff = earlier.dot(&mode);
-            mode.scaled_add(-coeff, earlier);
+        let initial = l2(mode.view());
+        if !(initial > 0.0 && initial.is_finite()) {
+            continue;
+        }
+        for _ in 0..2 {
+            for earlier in &kept {
+                let coeff = earlier.dot(&mode);
+                mode.scaled_add(-coeff, earlier);
+            }
         }
         let norm = l2(mode.view());
-        if norm > 0.0 {
+        if norm > GAUGE_RANK_TOL * initial && norm.is_finite() {
             mode /= norm;
             kept.push(mode);
         }

@@ -9,10 +9,6 @@ use std::collections::BTreeMap;
 const LIGHT: f64 = 1.008;
 const HEAVY: f64 = 15.999;
 
-fn atom_masses() -> Array1<f64> {
-    array![LIGHT, HEAVY]
-}
-
 fn coordinate_masses() -> Array1<f64> {
     Array1::from(vec![LIGHT, LIGHT, LIGHT, HEAVY, HEAVY, HEAVY])
 }

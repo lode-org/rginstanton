@@ -213,14 +213,13 @@ fn assemble_with(
 
     let mut drive_aligned = Array2::zeros((n, dof));
     let mut perp_max = 0.0_f64;
-    let mut opt_max = 0.0_f64;
     for j in 1..n - 1 {
         let mut g = Array1::zeros(dof);
         let both = dist[j - 1] + dist[j];
         g.scaled_add(0.5 * both * slope[j], &force.row(j));
         g.scaled_add(-0.5 * (sigma[j] + sigma[j - 1]), &unit[j - 1]);
         g.scaled_add(0.5 * (sigma[j] + sigma[j + 1]), &unit[j]);
-        let tangent = compute_tangent(
+        let mut tangent = compute_tangent(
             TangentKind::Improved,
             step[j].view(),
             step[j - 1].view(),
@@ -228,6 +227,17 @@ fn assemble_with(
             energies[j - 1],
             energies[j + 1],
         )?;
+        if let (Some(atoms), Some(_)) = (masses.atoms, &placements) {
+            align::project_rigid(&mut g, aligned.row(j), masses.metric(), atoms);
+            align::project_rigid(&mut tangent, aligned.row(j), masses.metric(), atoms);
+            let t_norm = l2(tangent.view());
+            if t_norm <= 0.0 || !t_norm.is_finite() {
+                return Err(SaddleError::Invalid(
+                    "adjacent molecular images differ only by a rigid motion".into(),
+                ));
+            }
+            tangent /= t_norm;
+        }
         perp_max = perp_max.max(l2(force_perp(g.view(), tangent.view()).view()));
         let springs = SpringKind::Uniform { k: spring }.compute(
             j,
@@ -238,10 +248,8 @@ fn assemble_with(
             step[j - 1].view(),
         )?;
         let nudged = ProjectionKind::Neb.project(g.view(), tangent.view(), &springs);
-        opt_max = opt_max.max(l2(nudged.view()));
         drive_aligned.row_mut(j).assign(&nudged);
     }
-    let mut endpoint_max = 0.0_f64;
     for (end, neighbour) in [(0, 1), (n - 1, n - 2)] {
         // Equations (20) and (22) use the full adjacent chord. Only
         // interior images have springs pulling from both sides.
@@ -258,7 +266,6 @@ fn assemble_with(
         spring_force.scaled_add(-parallel, &f_hat);
         let kappa = restraint.coefficient(f_norm);
         spring_force.scaled_add(kappa * (energies[end] - energy), &f_hat);
-        endpoint_max = endpoint_max.max(l2(spring_force.view()));
         drive_aligned.row_mut(end).assign(&spring_force);
     }
 
@@ -270,6 +277,9 @@ fn assemble_with(
             drive.row_mut(i).assign(&row);
         }
     }
+
+    let opt_max = (1..n - 1).fold(0.0_f64, |acc, j| acc.max(l2(drive.row(j))));
+    let endpoint_max = l2(drive.row(0)).max(l2(drive.row(n - 1)));
 
     Ok(Some(Assembly {
         aligned,

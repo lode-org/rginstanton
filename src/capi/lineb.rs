@@ -751,6 +751,7 @@ pub unsafe extern "C" fn rginstanton_lineb_solve_configured(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn solve_inner(
     cfg: *const RginstantonLinebConfig,
     n_images: i64,

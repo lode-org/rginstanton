@@ -584,10 +584,276 @@ fn fire_retains_a_feasible_shortened_trial() {
         .iter()
         .position(|&x| (x - full).abs() < surface.width)
         .unwrap();
-    assert!(calls[rejected + 1..].iter().any(|&x| x == accepted));
+    assert!(calls[rejected + 1..].contains(&accepted));
     assert!(
         calls[rejected + 1..].iter().all(|&x| x != start),
         "FIRE revisited the seed after shortening a trial: {calls:?}"
     );
     assert!((accepted - start).abs() > 0.0 && (accepted - start).abs() < displacement);
+}
+
+/// Three-atom collinear hydrogen transfer (bond-vector potential, SO(3)-invariant).
+struct CollinearTransfer {
+    k_stretch: f64,
+    k_bend: f64,
+}
+
+impl PointSurface for CollinearTransfer {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let p = |a: usize| [x[3 * a], x[3 * a + 1], x[3 * a + 2]];
+        let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let a0 = p(0);
+        let a1 = p(1);
+        let a2 = p(2);
+        let u = sub(a1, a0);
+        let v = sub(a2, a1);
+        let w = sub(a2, a0);
+        let r_u = dot(u, u).sqrt();
+        let r_v = dot(v, v).sqrt();
+        let r_w = dot(w, w).sqrt();
+
+        let s = 0.5 * (r_u - r_v);
+        let d_sum = r_u + r_v - 4.0;
+        let d_bend = r_u + r_v - r_w;
+
+        let sech = 1.0 / s.cosh();
+        let e = sech * sech + 0.5 * self.k_stretch * d_sum * d_sum + 0.5 * self.k_bend * d_bend * d_bend;
+
+        let de_ds = -2.0 * sech * sech * s.tanh();
+        let de_dru = 0.5 * de_ds + self.k_stretch * d_sum + self.k_bend * d_bend;
+        let de_drv = -0.5 * de_ds + self.k_stretch * d_sum + self.k_bend * d_bend;
+        let de_drw = -self.k_bend * d_bend;
+
+        let mut g = Array1::zeros(9);
+        for c in 0..3 {
+            let gu = de_dru * u[c] / r_u;
+            let gv = de_drv * v[c] / r_v;
+            let gw = de_drw * w[c] / r_w;
+            g[c] = -gu - gw;
+            g[3 + c] = gu - gv;
+            g[6 + c] = gv + gw;
+        }
+        Ok((e, g))
+    }
+}
+
+fn rotate_band(band: &Array2<f64>, rot: [[f64; 3]; 3]) -> Array2<f64> {
+    let mut out = Array2::zeros(band.raw_dim());
+    let atoms = band.ncols() / 3;
+    for i in 0..band.nrows() {
+        for a in 0..atoms {
+            let p = [band[(i, 3 * a)], band[(i, 3 * a + 1)], band[(i, 3 * a + 2)]];
+            for r in 0..3 {
+                out[(i, 3 * a + r)] = rot[r][0] * p[0] + rot[r][1] * p[1] + rot[r][2] * p[2];
+            }
+        }
+    }
+    out
+}
+
+/// Off-axis collinear molecules have 5 rigid modes plus 1 velocity mode (not 7),
+/// and both rate evaluators stay SO(3)-invariant across orientations.
+#[test]
+fn linear_molecule_gauge_modes_and_rates_are_so3_invariant() {
+    let surf = CollinearTransfer {
+        k_stretch: 3.0,
+        k_bend: 2.0,
+    };
+    let masses = Masses::molecule(&[1.0, 2.0, 1.0]).unwrap();
+    let e_level = 0.35_f64;
+    let s_turn = (1.0 / e_level).sqrt().acosh();
+    let n_img = 9;
+    let mut seed = Array2::zeros((n_img, 9));
+    for i in 0..n_img {
+        let frac = i as f64 / (n_img - 1) as f64;
+        let s = -s_turn + 2.0 * s_turn * frac;
+        seed[(i, 0)] = -2.0;
+        seed[(i, 3)] = s;
+        seed[(i, 6)] = 2.0;
+    }
+
+    // Arbitrary SO(3) rotation taking the x-axis off every coordinate axis.
+    let e1 = [1.0 / 14.0_f64.sqrt(), 2.0 / 14.0_f64.sqrt(), 3.0 / 14.0_f64.sqrt()];
+    let e2 = [-2.0 / 5.0_f64.sqrt(), 1.0 / 5.0_f64.sqrt(), 0.0];
+    let e3 = [
+        e1[1] * e2[2] - e1[2] * e2[1],
+        e1[2] * e2[0] - e1[0] * e2[2],
+        e1[0] * e2[1] - e1[1] * e2[0],
+    ];
+    let rot = [
+        [e1[0], e2[0], e3[0]],
+        [e1[1], e2[1], e3[1]],
+        [e1[2], e2[2], e3[2]],
+    ];
+
+    let mut rates = Vec::new();
+    let mut interp_rates = Vec::new();
+    for init in [seed.clone(), rotate_band(&seed, rot)] {
+        let mut cfg = LinebConfig::new(1e-6, 1e-6);
+        cfg.spring = 0.2;
+        cfg.time_step = 0.05;
+        let mut session = LinebSession::new(cfg, masses.clone(), init, e_level).unwrap();
+        let mut status = LinebStatus::Running;
+        for _ in 0..500 {
+            let report = session.step(&surf).unwrap();
+            status = report.status;
+            if status == LinebStatus::Converged {
+                break;
+            }
+        }
+        assert_eq!(status, LinebStatus::Converged);
+        let path = session.path(&surf).unwrap();
+        let beads = 8;
+        let r_dir = hqtst_rate(&surf, &path, beads).unwrap();
+        let r_int = hqtst_rate_interpolated_hessian(&surf, &path, beads).unwrap();
+        // 3 atoms × 3 × 8 beads = 72 DOF; 5 rigid + 1 velocity = 6 gauge modes => 66 physical modes.
+        assert_eq!(r_dir.modes, 9 * beads - 6);
+        assert_eq!(r_int.modes, 9 * beads - 6);
+        assert_eq!(r_dir.negative_modes, 1);
+        assert_eq!(r_int.negative_modes, 1);
+        rates.push(r_dir.log_rate_over_reactant);
+        interp_rates.push(r_int.log_rate_over_reactant);
+    }
+    assert!(
+        (rates[0] - rates[1]).abs() < 1e-5,
+        "direct rate drifted under SO(3): {:?} vs {:?}",
+        rates[0],
+        rates[1]
+    );
+    assert!(
+        (interp_rates[0] - interp_rates[1]).abs() < 1e-5,
+        "interpolated rate drifted under SO(3): {:?} vs {:?}",
+        interp_rates[0],
+        interp_rates[1]
+    );
+}
+
+/// Three-atom bent asymmetric molecule (principal axes rotate along the path).
+struct BentAsymmetricTransfer;
+
+impl PointSurface for BentAsymmetricTransfer {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let p = |a: usize| [x[3 * a], x[3 * a + 1], x[3 * a + 2]];
+        let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let a0 = p(0);
+        let a1 = p(1);
+        let a2 = p(2);
+        let u = sub(a1, a0);
+        let v = sub(a2, a1);
+        let w = sub(a2, a0);
+        let r_u = dot(u, u).sqrt();
+        let r_v = dot(v, v).sqrt();
+        let r_w = dot(w, w).sqrt();
+
+        let s = 0.5 * (r_u - r_v);
+        let d_sum = r_u + r_v - 4.0;
+        let d_w = r_w - 3.2;
+        let sech = 1.0 / s.cosh();
+        let e = sech * sech + 1.5 * d_sum * d_sum + 1.0 * d_w * d_w;
+
+        let de_ds = -2.0 * sech * sech * s.tanh();
+        let de_dru = 0.5 * de_ds + 3.0 * d_sum;
+        let de_drv = -0.5 * de_ds + 3.0 * d_sum;
+        let de_drw = 2.0 * d_w;
+
+        let mut g = Array1::zeros(9);
+        for c in 0..3 {
+            let gu = de_dru * u[c] / r_u;
+            let gv = de_drv * v[c] / r_v;
+            let gw = de_drw * w[c] / r_w;
+            g[c] = -gu - gw;
+            g[3 + c] = gu - gv;
+            g[6 + c] = gv + gw;
+        }
+        Ok((e, g))
+    }
+}
+
+/// Default molecular alignment (`adjacent_alignment = false`) must converge
+/// cleanly on nonlinear asymmetric molecules without stalling on rigid torques.
+#[test]
+fn default_molecular_alignment_converges_on_nonlinear_asymmetric_molecule() {
+    let e_level = 0.4_f64;
+    let s_turn = (1.0 / e_level).sqrt().acosh();
+    let n_img = 9;
+    let mut seed = Array2::zeros((n_img, 9));
+    for i in 0..n_img {
+        let frac = i as f64 / (n_img - 1) as f64;
+        let s = -s_turn + 2.0 * s_turn * frac;
+        let r_u = 2.0 + s;
+        let r_v = 2.0 - s;
+        let r_w = 3.2;
+        let x_m = (r_u * r_u + r_w * r_w - r_v * r_v) / (2.0 * r_w);
+        let y_m = (r_u * r_u - x_m * x_m).max(0.01_f64).sqrt();
+        seed[(i, 0)] = -0.5 * r_w;
+        seed[(i, 3)] = -0.5 * r_w + x_m;
+        seed[(i, 4)] = y_m;
+        seed[(i, 6)] = 0.5 * r_w;
+    }
+
+    let base_masses = Masses::molecule(&[1.0, 16.0, 2.0]).unwrap();
+    let mut actions = Vec::new();
+    for adjacent in [false, true] {
+        let masses = base_masses.clone().with_adjacent_alignment(adjacent);
+        let mut cfg = LinebConfig::new(1e-4, 1e-4);
+        cfg.spring = 0.2;
+        cfg.time_step = 0.05;
+        let mut session = LinebSession::new(cfg, masses, seed.clone(), e_level).unwrap();
+        let mut last_report = None;
+        for _ in 0..1000 {
+            let report = session.step(&BentAsymmetricTransfer).unwrap();
+            let done = report.status == LinebStatus::Converged;
+            last_report = Some(report);
+            if done {
+                break;
+            }
+        }
+        let report = last_report.unwrap();
+        assert_eq!(
+            report.status,
+            LinebStatus::Converged,
+            "adjacent_alignment={adjacent} stalled at perp={:e}, opt={:e}",
+            report.perp_max,
+            report.opt_max
+        );
+        let path = session.path(&BentAsymmetricTransfer).unwrap();
+        actions.push(path.action);
+    }
+    // Global alignment to image 0 leaves residual rigid rotation between
+    // adjacent images along a curved path, so its chord length (and action)
+    // is slightly larger than the pairwise Kabsch quotient geodesic.
+    assert!(
+        actions[0] >= actions[1] && (actions[0] - actions[1]) / actions[1] < 0.01,
+        "unexpected action gap between default and adjacent alignment: {:?} vs {:?}",
+        actions[0],
+        actions[1]
+    );
+}
+
+/// Measuring a path whose unrefined endpoints still sit strictly above `E`
+/// must not trigger a bisection storm at `u = 0`.
+#[test]
+fn unrefined_endpoints_above_energy_do_not_stall_end_clock() {
+    struct CountingEckart(AtomicUsize);
+    impl PointSurface for CountingEckart {
+        fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Eckart.eval(x)
+        }
+    }
+    let e_level = 0.25;
+    // Endpoints at x = ±0.8 have V(±0.8) ≈ 0.560 > E = 0.25 (strictly above E).
+    let band = ndarray::array![[-0.8], [-0.4], [0.0], [0.4], [0.8]];
+    let masses = Masses::coordinates(ndarray::array![1.0].view()).unwrap();
+    let session = LinebSession::new(LinebConfig::new(1e-8, 1e-8), masses, band, e_level).unwrap();
+    let surf = CountingEckart(AtomicUsize::new(0));
+    let path = session.path(&surf).unwrap();
+    let calls = surf.0.load(Ordering::Relaxed);
+    assert!(path.action.is_finite() && path.half_period.is_finite());
+    assert!(
+        calls < 260,
+        "end_clock bisected discontinuity at u=0: {calls} evaluations"
+    );
 }
