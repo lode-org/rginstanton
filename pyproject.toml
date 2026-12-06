@@ -4,7 +4,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "rginstanton"
-version = "0.1.2"
+version = "0.1.3"
 requires-python = ">=3.10"
 description = "Fixed-energy instanton paths and harmonic quantum transition-state rates"
 readme = "README.md"

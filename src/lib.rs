@@ -18,9 +18,7 @@ pub use arc_path::{
     ArcPath, FixedEnergyTrajectory, PathFrame, PathGeometry, TrajectoryPoint, arc_at_time,
 };
 pub use goswami::{
-    ConformalAbelDunhamFactor, ConformalAbelDunhamInput, GoswamiFactor, GoswamiInput,
-    OrbitFamily, TurningQuadrature, conformal_abel_dunham_factor,
-    conformal_abel_dunham_factor_two_moment, deep_tunnelling_endpoint_tail,
+    GoswamiFactor, GoswamiInput, OrbitFamily, TurningQuadrature, deep_tunnelling_endpoint_tail,
     desingularized_turning_quadrature, goswami_factor, goswami_factor_two_moment,
 };
 pub use line_neb::*;

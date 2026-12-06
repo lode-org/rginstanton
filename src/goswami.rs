@@ -1,7 +1,7 @@
 //! Non-parametric Goswami anharmonic transmission factor `G(E)` and
 //! desingularized turning-point Abel–WKB moment quadrature.
 //!
-//! Given a fixed-energy path (such as a [`LinebPath`](crate::LinebPath) or
+//! Given a fixed-energy path (such as a [`LinebPath`] or
 //! turning-point bracket) with measured one-way abbreviated action
 //! `W(E) = ∫ √(2(V − E)) ds`, half period `τ_half(E) = −∂W/∂E`, and optional
 //! second-order Abel–WKB moment `I_3(E) = ∫ [2(V − E)]^{3/2} ds`, the Goswami
@@ -106,15 +106,17 @@ pub fn desingularized_turning_quadrature(
     })
 }
 
-/// Analytical regularized action and half-period tail `(ΔW_tail, Δτ_half_tail)`
-/// for an endpoint that terminates at `V_end > E` (e.g. near a deep-tunnelling
-/// well bottom or finite-tolerance endpoint).
-pub fn deep_tunnelling_endpoint_tail(
+/// Exact analytical regularized action, half-period, and third-moment tail
+/// `(ΔW_tail, Δτ_half_tail, ΔI_3_tail)` for a local quadratic well model
+/// `V(r) = (E + δV) − g_end r + ½ κ r²` (`κ = max(well_curvature, 0)`),
+/// preserving the exact Legendre hierarchy `∂(ΔW)/∂(δV) = Δτ_half` and
+/// `∂(ΔI_3)/∂(δV) = 3 ΔW`.
+fn deep_tunnelling_endpoint_tail_moments(
     end_energy_gap: f64,
     parallel_force: f64,
     well_curvature: f64,
     floor_gradient: f64,
-) -> Result<(f64, f64), SaddleError> {
+) -> Result<(f64, f64, f64), SaddleError> {
     if !(end_energy_gap.is_finite()
         && parallel_force.is_finite()
         && well_curvature.is_finite()
@@ -126,18 +128,69 @@ pub fn deep_tunnelling_endpoint_tail(
         ));
     }
     if end_energy_gap <= 0.0 {
-        return Ok((0.0, 0.0));
+        return Ok((0.0, 0.0, 0.0));
     }
-    let curv_term = (4.0 / 9.0) * well_curvature.max(0.0) * end_energy_gap;
-    let g_eff = (parallel_force * parallel_force + curv_term + floor_gradient * floor_gradient)
-        .sqrt();
-    if !(g_eff.is_finite() && g_eff > 0.0) {
+    let kappa = well_curvature.max(0.0);
+    let two_kappa_dv = 2.0 * kappa * end_energy_gap;
+    let g_end_sq = parallel_force * parallel_force;
+    let g_floor_sq = floor_gradient * floor_gradient;
+    let g0_sq = (g_end_sq - two_kappa_dv).max(0.0) + g_floor_sq;
+    let g1_sq = g0_sq + two_kappa_dv;
+    if !(g0_sq.is_finite() && g0_sq > 0.0 && g1_sq.is_finite() && g1_sq > 0.0) {
         return Err(SaddleError::Invalid(
-            "effective endpoint slope vanishes without a positive floor or curvature".into(),
+            "effective turning-point slope vanishes without a positive floor_gradient".into(),
         ));
     }
-    let dw_tail = (2.0_f64.sqrt() / 3.0) * end_energy_gap.powf(1.5) / g_eff;
-    let dtau_tail = (2.0 * end_energy_gap).sqrt() / g_eff;
+    let g1 = g1_sq.sqrt();
+    let x = two_kappa_dv / g1_sq;
+    let (f_tau, f_w, f_i3) = if x < 0.05 {
+        let mut s_tau = 0.0;
+        let mut s_w = 0.0;
+        let mut s_i3 = 0.0;
+        let mut xk = 1.0;
+        for k in 0..12 {
+            let m1 = (2 * k + 1) as f64;
+            let m3 = (2 * k + 3) as f64;
+            let m5 = (2 * k + 5) as f64;
+            s_tau += xk / m1;
+            s_w += 2.0 * xk / (m1 * m3);
+            s_i3 += 6.0 * xk / (m1 * m3 * m5);
+            xk *= x;
+        }
+        (s_tau, s_w, s_i3)
+    } else {
+        let sx = x.sqrt();
+        let omx = g0_sq / g1_sq;
+        let f_tau = (sx / omx.sqrt()).asinh() / sx;
+        let f_w = (1.0 - omx * f_tau) / x;
+        let f_i3 = (2.0 - 3.0 * omx * f_w) / (4.0 * x);
+        (f_tau, f_w, f_i3)
+    };
+    let sqrt_2 = std::f64::consts::SQRT_2;
+    let dtau_tail = (2.0 * end_energy_gap).sqrt() / g1 * f_tau;
+    let dw_tail = sqrt_2 * end_energy_gap.powf(1.5) / g1 * f_w;
+    let di3_tail = 2.0 * sqrt_2 * end_energy_gap.powf(2.5) / g1 * f_i3;
+    if !(dw_tail.is_finite() && dtau_tail.is_finite() && di3_tail.is_finite()) {
+        return Err(SaddleError::NonFinite("endpoint tail"));
+    }
+    Ok((dw_tail, dtau_tail, di3_tail))
+}
+
+/// Analytical regularized action and half-period tail `(ΔW_tail, Δτ_half_tail)`
+/// for an endpoint that terminates at `V_end > E` (e.g. near a deep-tunnelling
+/// well bottom or finite-tolerance endpoint).
+pub fn deep_tunnelling_endpoint_tail(
+    end_energy_gap: f64,
+    parallel_force: f64,
+    well_curvature: f64,
+    floor_gradient: f64,
+) -> Result<(f64, f64), SaddleError> {
+    let (dw_tail, dtau_tail, _) = deep_tunnelling_endpoint_tail_moments(
+        end_energy_gap,
+        parallel_force,
+        well_curvature,
+        floor_gradient,
+    )?;
     Ok((dw_tail, dtau_tail))
 }
 
@@ -250,7 +303,7 @@ pub struct GoswamiFactor {
     pub bounce_action_corrected: f64,
     /// Endpoint-tail-corrected half period `τ_half^corr = τ_half_raw + Δτ_tail`.
     pub half_period_corrected: f64,
-    /// Dimensionless shape invariant `η_shape = S_0^corr / (2 ΔE_‡ τ_half^corr)`
+    /// Dimensionless shape invariant `η_shape = S_0^corr / (4 ΔE_‡ τ_half^corr)`
     /// (`1/2` for a parabolic top, `< 1/2` for softening barriers such as Eckart/Gaussian).
     pub eta_shape: f64,
     /// Optional second-order dimensionless Abel–WKB shape invariant
@@ -290,7 +343,7 @@ pub fn goswami_factor(input: &GoswamiInput) -> Result<GoswamiFactor, SaddleError
         ));
     }
     let delta_v_barrier = input.barrier_energy - input.reactant_energy;
-    if !(delta_v_barrier > 0.0) {
+    if !delta_v_barrier.is_finite() || delta_v_barrier <= 0.0 {
         return Err(SaddleError::Invalid(
             "goswami_factor requires barrier_energy > reactant_energy".into(),
         ));
@@ -314,9 +367,10 @@ pub fn goswami_factor(input: &GoswamiInput) -> Result<GoswamiFactor, SaddleError
 
     let mut dw_tail_total = 0.0;
     let mut dtau_tail_total = 0.0;
+    let mut di3_tail_total = 0.0;
     for end in 0..2 {
         if input.endpoint_gaps[end] > 0.0 {
-            let (dw, dt) = deep_tunnelling_endpoint_tail(
+            let (dw, dt, di3) = deep_tunnelling_endpoint_tail_moments(
                 input.endpoint_gaps[end],
                 input.endpoint_parallel_forces[end],
                 input.endpoint_curvatures[end],
@@ -324,6 +378,7 @@ pub fn goswami_factor(input: &GoswamiInput) -> Result<GoswamiFactor, SaddleError
             )?;
             dw_tail_total += dw;
             dtau_tail_total += dt;
+            di3_tail_total += di3;
         }
     }
 
@@ -360,7 +415,8 @@ pub fn goswami_factor(input: &GoswamiInput) -> Result<GoswamiFactor, SaddleError
                 "goswami_factor requires finite positive moment_i3 and action".into(),
             ));
         }
-        let eta2 = i3 / (3.0 * delta_e_top * one_way_action_corr);
+        let i3_corr = i3 + di3_tail_total;
+        let eta2 = i3_corr / (3.0 * delta_e_top * one_way_action_corr);
         if !(eta2.is_finite() && eta2 > 0.05 && eta2 < 0.98) {
             return Err(SaddleError::Invalid(format!(
                 "goswami action_consistency failed: second shape invariant eta2_shape = {eta2:.4} is outside (0.05, 0.98)"
@@ -391,13 +447,25 @@ pub fn goswami_factor(input: &GoswamiInput) -> Result<GoswamiFactor, SaddleError
     };
 
     let delta_sigma_dunham = if alpha_e > 1e-12 && anharmonic_weight > 0.0 {
-        let d_eff = (4.0 * b0 * b0 - std::f64::consts::PI * std::f64::consts::PI)
-            .max(0.0)
-            .sqrt();
-        let one_minus_exp = 1.0 - (-2.0 * alpha_e).exp();
+        let one_minus_exp = -(-2.0 * alpha_e).exp_m1();
         if one_minus_exp > 0.0 {
-            let cosh_tail = 2.0 * (-d_eff).exp().ln_1p();
-            anharmonic_weight * (d_eff - 2.0 * b0 + cosh_tail - 2.0 * one_minus_exp.ln())
+            let disc = 4.0 * b0 * b0 - std::f64::consts::PI * std::f64::consts::PI;
+            let eckart_shift = if disc >= 0.0 {
+                let d_eff = disc.sqrt();
+                let cosh_tail = 2.0 * (-d_eff).exp().ln_1p();
+                d_eff + cosh_tail - 2.0 * b0 - 2.0 * one_minus_exp.ln()
+            } else {
+                // Thin-barrier analytic continuation: cosh(½ √(4 b_0² − π²))
+                // becomes cos(½ √(π² − 4 b_0²)) when 4 b_0² < π².
+                let c = (0.5 * (-disc).sqrt()).cos();
+                if c <= 0.0 {
+                    return Err(SaddleError::Invalid(
+                        "thin-barrier Eckart continuation encountered non-positive cosine".into(),
+                    ));
+                }
+                2.0 * c.ln() + 2.0 * std::f64::consts::LN_2 - 2.0 * b0 - 2.0 * one_minus_exp.ln()
+            };
+            anharmonic_weight * eckart_shift
         } else {
             0.0
         }
@@ -408,16 +476,15 @@ pub fn goswami_factor(input: &GoswamiInput) -> Result<GoswamiFactor, SaddleError
     let s0_raw_over_hbar = bounce_action_raw / input.hbar;
     let s0_corr_over_hbar = bounce_action_corrected / input.hbar;
     let sigma_eff = s0_corr_over_hbar + delta_sigma_dunham;
+    let tail_over_hbar = (2.0 * dw_tail_total) / input.hbar;
 
-    let log_one_plus_exp = if sigma_eff > 40.0 {
-        sigma_eff + (-sigma_eff).exp()
-    } else if sigma_eff < -40.0 {
-        sigma_eff.exp()
+    let (log_one_plus_exp, log_g) = if sigma_eff >= 0.0 {
+        let tail = (-sigma_eff).exp().ln_1p();
+        (sigma_eff + tail, -(tail_over_hbar + delta_sigma_dunham) - tail)
     } else {
-        sigma_eff.exp().ln_1p()
+        let lp = sigma_eff.exp().ln_1p();
+        (lp, s0_raw_over_hbar - lp)
     };
-
-    let log_g = s0_raw_over_hbar - log_one_plus_exp;
     let g = log_g.exp();
     let transmission = (-log_one_plus_exp).exp();
     let primitive_wkb = (-s0_raw_over_hbar).exp();
@@ -470,30 +537,6 @@ pub fn goswami_factor_two_moment(
         hbar,
     );
     goswami_factor(&input)
-}
-
-/// Descriptive alias for [`GoswamiInput`].
-pub type ConformalAbelDunhamInput = GoswamiInput;
-
-/// Descriptive alias for [`GoswamiFactor`].
-pub type ConformalAbelDunhamFactor = GoswamiFactor;
-
-/// Descriptive alias for [`goswami_factor`].
-pub fn conformal_abel_dunham_factor(
-    input: &ConformalAbelDunhamInput,
-) -> Result<ConformalAbelDunhamFactor, SaddleError> {
-    goswami_factor(input)
-}
-
-/// Descriptive alias for [`goswami_factor_two_moment`].
-pub fn conformal_abel_dunham_factor_two_moment(
-    energy: f64,
-    barrier_energy: f64,
-    reactant_energy: f64,
-    quad: &TurningQuadrature,
-    hbar: f64,
-) -> Result<ConformalAbelDunhamFactor, SaddleError> {
-    goswami_factor_two_moment(energy, barrier_energy, reactant_energy, quad, hbar)
 }
 
 impl<D> LinebPath<D> {
@@ -557,5 +600,89 @@ mod tests {
         );
         assert!((gf_eck.anharmonic_weight - 1.0).abs() < 1e-6);
         assert!(gf_eck.action_consistency);
+    }
+
+    #[test]
+    fn deep_tunnelling_endpoint_tail_matches_linear_and_harmonic_exact_integrals() {
+        // Exact linear ramp V(r) = (E + dV) - g * r:
+        // Δτ = √(2 dV) / g, ΔW = (2 √2 / 3) dV^{3/2} / g, ΔI_3 = (4 √2 / 5) dV^{5/2} / g.
+        let dv = 0.25_f64;
+        let g = 1.8_f64;
+        let (dw_lin, dtau_lin, di3_lin) =
+            deep_tunnelling_endpoint_tail_moments(dv, g, 0.0, 0.0).unwrap();
+        let expected_tau = (2.0 * dv).sqrt() / g;
+        let expected_w = (2.0 * std::f64::consts::SQRT_2 / 3.0) * dv.powf(1.5) / g;
+        let expected_i3 = (4.0 * std::f64::consts::SQRT_2 / 5.0) * dv.powf(2.5) / g;
+        assert!((dtau_lin - expected_tau).abs() < 1e-14);
+        assert!((dw_lin - expected_w).abs() < 1e-14);
+        assert!((di3_lin - expected_i3).abs() < 1e-14);
+
+        // Exact harmonic well V(r) = ½ κ r² truncated at V_end = E + dV across regimes of x = 2 κ dV / g².
+        for &x_target in &[1e-5_f64, 0.04, 0.06, 0.5, 0.95] {
+            let kappa = x_target * g * g / (2.0 * dv);
+            let (dw, dtau, di3) =
+                deep_tunnelling_endpoint_tail_moments(dv, g, kappa, 0.0).unwrap();
+            // Upward well curvature slows the approach to the turning point, increasing all tails.
+            assert!(dtau > expected_tau);
+            assert!(dw > expected_w);
+            assert!(di3 > expected_i3);
+            // Exact Legendre hierarchy: ∂(ΔW)/∂(δV) = Δτ and ∂(ΔI_3)/∂(δV) = 3 ΔW.
+            let h = 1e-7;
+            let (dw_p, _, di3_p) =
+                deep_tunnelling_endpoint_tail_moments(dv + h, g, kappa, 0.0).unwrap();
+            let (dw_m, _, di3_m) =
+                deep_tunnelling_endpoint_tail_moments(dv - h, g, kappa, 0.0).unwrap();
+            assert!(((dw_p - dw_m) / (2.0 * h) - dtau).abs() / dtau < 1e-8);
+            assert!(((di3_p - di3_m) / (2.0 * h) - 3.0 * dw).abs() / (3.0 * dw) < 1e-8);
+        }
+
+        // Well-bottom limit E -> V_min+ (g² = 2 κ dV) regularized by floor_gradient -> ΔW -> dV / √κ.
+        let kappa = 2.0_f64;
+        let g_well = (2.0 * kappa * dv).sqrt();
+        let (dw_bot, dtau_bot) =
+            deep_tunnelling_endpoint_tail(dv, g_well, kappa, 1e-6).unwrap();
+        assert!((dw_bot - dv / kappa.sqrt()).abs() / (dv / kappa.sqrt()) < 1e-5);
+        assert!(dtau_bot.is_finite() && dtau_bot > expected_tau);
+    }
+
+    #[test]
+    fn goswami_factor_matches_exact_thin_eckart_and_deep_tunnelling_limits() {
+        // Thin symmetric Eckart barrier (4 b_0² < π²) where cosh(½ √(4 b_0² − π²))
+        // analytically continues to cos(½ √(π² − 4 b_0²)).
+        let v_top = 1.0_f64;
+        let v_react = 0.0_f64;
+        let a = 1.5_f64;
+        let hbar = 5.0_f64;
+        let b0_exact = std::f64::consts::PI * a * (2.0 * v_top).sqrt() / hbar;
+        assert!(4.0 * b0_exact * b0_exact < std::f64::consts::PI * std::f64::consts::PI);
+
+        for &e in &[0.05_f64, 0.25, 0.70] {
+            let s_e = a * (v_top / e).sqrt().acosh();
+            let quad = desingularized_turning_quadrature(-s_e, s_e, e, 128, |s| {
+                v_top / (s / a).cosh().powi(2)
+            })
+            .unwrap();
+            let gf = goswami_factor_two_moment(e, v_top, v_react, &quad, hbar).unwrap();
+            let alpha = std::f64::consts::PI * a * (2.0 * e).sqrt() / hbar;
+            let c = (0.5 * (std::f64::consts::PI * std::f64::consts::PI - 4.0 * b0_exact * b0_exact).sqrt()).cos();
+            let p_exact = alpha.sinh().powi(2) / (alpha.sinh().powi(2) + c * c);
+            assert!(
+                (gf.transmission - p_exact).abs() / p_exact < 1e-9,
+                "thin Eckart E={e}: got {}, expected {}",
+                gf.transmission,
+                p_exact
+            );
+        }
+
+        // Deep tunnelling (σ_eff >> 40): verify log_g stays accurate without catastrophic cancellation.
+        let e = 0.1_f64;
+        let s_e = a * (v_top / e).sqrt().acosh();
+        let quad = desingularized_turning_quadrature(-s_e, s_e, e, 128, |s| {
+            v_top / (s / a).cosh().powi(2)
+        })
+        .unwrap();
+        let gf_deep = goswami_factor_two_moment(e, v_top, v_react, &quad, 0.005).unwrap();
+        assert!(gf_deep.sigma_eff > 500.0);
+        assert!((gf_deep.log_g + gf_deep.delta_sigma_dunham).abs() < 1e-12);
     }
 }

@@ -12,7 +12,7 @@ The release tag fixes the solver, bindings, and documentation to the same source
 Record the commit used for each calculation alongside its settings and input geometry.
 
 ```bash
-git clone --branch v0.1.2 --depth 1 https://github.com/lode-org/rginstanton.git
+git clone --branch v0.1.3 --depth 1 https://github.com/lode-org/rginstanton.git
 cd rginstanton
 git rev-parse HEAD
 ```
@@ -29,7 +29,7 @@ The example sets the target energy to 0.25 on the one-dimensional barrier $V(x)=
 
 For this barrier the analytic action is $\pi/\sqrt{2}$ (about 2.22144) and the temperature is $1/(2\pi\sqrt{2})$ (about 0.11254). The reported values approach these limits as the numerical tolerances and quadrature are refined.
 
-To use the released Rust library in your own project, run `cargo add rginstanton@=0.1.2` in the directory containing your Cargo manifest. Implement `PointSurface::eval` with the potential energy and gradient at the supplied coordinates. See [the complete Rust example](../examples/eckart.rs).
+To use the released Rust library in your own project, run `cargo add rginstanton@=0.1.3` in the directory containing your Cargo manifest. Implement `PointSurface::eval` with the potential energy and gradient at the supplied coordinates. See [the complete Rust example](../examples/eckart.rs).
 
 # Install the C library and Python bindings with Pixi
 
@@ -62,11 +62,11 @@ The consumer evaluates an analytic barrier, runs the counted solve and checks th
 
 # Install the Python bindings
 
-The 0.1.2 distribution builds CPython 3.12 wheels for Linux x86-64 (glibc 2.28 or later), macOS 26 or later on Apple silicon, and 64-bit x86 Windows. Use the wheel in a clean environment and run the example from the tagged checkout above:
+The 0.1.3 distribution builds CPython 3.12 wheels for Linux x86-64 (glibc 2.28 or later), macOS 26 or later on Apple silicon, and 64-bit x86 Windows. Use the wheel in a clean environment and run the example from the tagged checkout above:
 
 ``` bash
 uv venv --python 3.12 .venv
-uv pip install --python .venv --only-binary=:all: rginstanton==0.1.2
+uv pip install --python .venv --only-binary=:all: rginstanton==0.1.3
 uv run --no-project --python .venv examples/eckart.py
 ```
 
