@@ -44,6 +44,15 @@ line-integral nudged elastic band, where ring-polymer instanton codes such as i-
 DL-FIND fix the temperature. That choice changes what a calculation costs and
 what it returns.
 
+In short: on the ammonia borane benchmark below, rginstanton reached the
+bead-converged i-PI rate to about one per cent from a single search, with no
+bead ladder and no extrapolation. A 240-bead rate cost fewer gradients in all
+than the i-PI ring Hessian alone at that bead count. It also returns the action,
+period and temperature at each energy. The solver and rate are one library
+with Rust, C and Python interfaces, and the Rust crate adds an anharmonic
+transmission factor built from those same quantities without further surface
+calls (see [[file:theory.org][Theory]]).
+
 - The search optimizes about ten path images, independent of the bead count.
   The ring for the rate is built afterwards, at any number of beads.
 - With interpolated image Hessians, the rate costs =2 n D + P= gradients for
