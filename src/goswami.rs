@@ -143,12 +143,12 @@ fn deep_tunnelling_endpoint_tail_moments(
     }
     let g1 = g1_sq.sqrt();
     let x = two_kappa_dv / g1_sq;
-    let (f_tau, f_w, f_i3) = if x < 0.05 {
+    let (f_tau, f_w, f_i3) = if x < 0.25 {
         let mut s_tau = 0.0;
         let mut s_w = 0.0;
         let mut s_i3 = 0.0;
         let mut xk = 1.0;
-        for k in 0..12 {
+        for k in 0..32 {
             let m1 = (2 * k + 1) as f64;
             let m3 = (2 * k + 3) as f64;
             let m5 = (2 * k + 5) as f64;
@@ -156,6 +156,9 @@ fn deep_tunnelling_endpoint_tail_moments(
             s_w += 2.0 * xk / (m1 * m3);
             s_i3 += 6.0 * xk / (m1 * m3 * m5);
             xk *= x;
+            if xk < 1e-18 {
+                break;
+            }
         }
         (s_tau, s_w, s_i3)
     } else {
