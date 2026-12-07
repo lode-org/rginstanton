@@ -86,8 +86,8 @@ fn main() {
             if e >= 0.995 {
                 // Barrier-top Gaussian analytical limit: V_4 / (8 V_2^2) -> W_{2,‡} = -π/(16 √2) * ħ?
                 // Evaluate numerically just below the top for consistency
-                let e0 = 0.99;
-                let de = 2.0e-3;
+                let e0 = 0.99_f64;
+                let de = 2.0e-3_f64;
                 let s_p = (-(e0 + de).ln()).sqrt();
                 let s_m = (-(e0 - de).ln()).sqrt();
                 let hp = h_integral_turning(-s_p, s_p, e0 + de, v, v2, 64);
