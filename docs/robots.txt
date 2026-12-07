@@ -1,0 +1,9 @@
+User-agent: *
+Allow: /
+Content-Signal: search=yes, ai-input=yes, ai-train=yes
+
+Sitemap: https://rginstanton.rgoswami.me/sitemap.xml
+
+# Machine-readable documentation indices:
+#   https://rginstanton.rgoswami.me/llms.txt
+#   https://rginstanton.rgoswami.me/llms-full.txt

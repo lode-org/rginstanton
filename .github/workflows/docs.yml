@@ -60,7 +60,7 @@ jobs:
           GITHUB_SITE: ${{ steps.site.outputs.page_url }}
         run: |
           for base in "${GITHUB_SITE%/}" https://rginstanton.rgoswami.me; do
-            for page in source-revision.txt guide.html lineb.html line-neb.html; do
+            for page in source-revision.txt guide.html lineb.html line-neb.html llms.txt llms-full.txt robots.txt sitemap.xml; do
               route=$page
               if [[ $base == https://rginstanton.rgoswami.me ]]; then
                 route=${page%.html}

@@ -28,6 +28,14 @@ DOCS = Path(__file__).resolve().parent
 ROOT = DOCS.parent
 
 
+def _build_llms_full() -> str:
+    """Concatenate docs/llms.txt and every Org source page into llms-full.txt."""
+    parts = [(DOCS / "llms.txt").read_text(encoding="utf-8").strip()]
+    for org in sorted((DOCS / "orgmode").glob("*.org")):
+        parts.append(f"## Source: docs/orgmode/{org.name}\n\n" + org.read_text(encoding="utf-8").strip())
+    return "\n\n---\n\n".join(parts) + "\n"
+
+
 def main():
     version = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
     parser = argparse.ArgumentParser(description=__doc__)
@@ -46,12 +54,14 @@ def main():
             subprocess.run([pypandoc.get_pandoc_path(), "--from=org", "--to=rst",
                             "--standalone", "--wrap=none", "--lua-filter", DOCS / "links.lua",
                             "--output", source / org.with_suffix(".rst").name, org], env=env, check=True)
+        out_dir = args.output.resolve()
         subprocess.run([sys.executable, "-m", "sphinx", "-W", "--keep-going",
                         "-b", "html", "-c", DOCS, "-d", Path(tmp) / "doctrees",
                         "-D", f"version={args.version}", "-D", f"release={args.version}",
                         "-D", f"html_title=rginstanton {args.version}",
                         "-D", f"html_baseurl={args.base_url.rstrip('/')}/",
-                        source, args.output.resolve()], check=True)
+                        source, out_dir], check=True)
+        (out_dir / "llms-full.txt").write_text(_build_llms_full(), encoding="utf-8")
         check_links(args.output)
 
 

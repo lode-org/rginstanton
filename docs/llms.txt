@@ -1,0 +1,29 @@
+# rginstanton
+
+> Fixed-energy and fixed-temperature ring-polymer instantons, LI-NEB, Goswami quadrature, and quantum transition-state rates in Rust, with Python and C/FFI integrations across the lode/eOn/rgpot ecosystem.
+
+- Repository: https://github.com/lode-org/rginstanton
+- Documentation: https://rginstanton.rgoswami.me/
+- Full single-file corpus: https://rginstanton.rgoswami.me/llms-full.txt
+- Sitemap: https://rginstanton.rgoswami.me/sitemap.xml
+- License: MIT
+
+## Capabilities
+
+- Ring-polymer instanton (RPI) optimization and semiclassical tunneling rates
+- Linear-interpolation / Local-Instanton Nudged Elastic Band (LI-NEB) workflows
+- Active-learning GPRidge surrogate acceleration for instanton and NEB searches
+- Fixed-energy microcanonical instantons and Goswami quadrature integration
+- Interoperable with `rgpot`, `rgmin`, `rgsaddle`, `eOn`, `gpridge`, `minimage`, `linkcell`, `readcon-core`, and `cpmdc`
+
+## Documentation pages
+
+- [Overview & home](https://rginstanton.rgoswami.me/index.html)
+- [Get started guide](https://rginstanton.rgoswami.me/guide.html)
+- [LI-NEB tutorial](https://rginstanton.rgoswami.me/lineb.html)
+- [Linear NEB details](https://rginstanton.rgoswami.me/line-neb.html)
+- [GPRidge active learning](https://rginstanton.rgoswami.me/gpridge-active.html)
+- [Goswami quadrature](https://rginstanton.rgoswami.me/goswami.html)
+- [Theory](https://rginstanton.rgoswami.me/theory.html)
+- [API reference](https://rginstanton.rgoswami.me/reference.html)
+- [Bibliography](https://rginstanton.rgoswami.me/bibliography.html)
