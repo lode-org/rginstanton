@@ -1,6 +1,6 @@
 [package]
 name = "rginstanton"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
@@ -31,7 +31,7 @@ pkg-config = { version = "0.3", optional = true }
 serde_json = { version = "1", optional = true }
 rgpot-core = { version = "3.8", default-features = false, features = ["engine"], optional = true }
 rgsaddle = { version = "0.8", default-features = false }
-rgmin = { version = "=1.1.0", git = "https://github.com/OmniPotentRPC/rgmin", tag = "v1.1.0" }
+rgmin = { version = "=1.1.1", git = "https://github.com/OmniPotentRPC/rgmin", tag = "v1.1.1" }
 ndarray = "0.17"
 rayon = { version = "1", optional = true }
 faer = { version = "0.24.4", optional = true, default-features = false, features = ["std", "linalg"] }

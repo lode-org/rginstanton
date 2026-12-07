@@ -13,6 +13,21 @@
 use crate::error::SaddleError;
 use crate::lineb::LinebPath;
 
+/// Exact two-moment Abel–Dunham sextic perturbation ratio canceling `(17 a_4² + 20 a_6)`:
+/// `W_2(ε) / W_{2,Eckart} = (3/2) a_4 + (5/16)(17 a_4² + 20 a_6) ε + O(ε²)` while
+/// `d_1 − 3 d_2 = (1/128)(17 a_4² + 20 a_6) ε² + O(ε³)`, giving `(5/16)/(1/128) = 40`.
+const TWO_MOMENT_SEXTIC_RATIO: f64 = (5.0 / 16.0) / (1.0 / 128.0);
+/// Physical single-peaked barrier convexity window for dimensionless shape invariants `η, η_2 ∈ (0, 1)`.
+const SHAPE_CONVEXITY_MIN: f64 = 0.05;
+const SHAPE_CONVEXITY_MAX: f64 = 0.98;
+/// Upper stability cap on the reconstructed two-moment anharmonicity weight.
+const ANHARMONIC_WEIGHT_MAX: f64 = 4.0;
+/// Orbit-family classification boundaries (`ΔE_‡/ΔV_‡`, `ΔE_R/ΔV_‡`, and `σ_eff`).
+const NEAR_TOP_ENERGY_FRAC: f64 = 0.10;
+const NEAR_TOP_SIGMA_MAX: f64 = 1.5;
+const DEEP_TUNNELLING_ENERGY_FRAC: f64 = 0.15;
+const DEEP_TUNNELLING_SIGMA_MIN: f64 = 12.0;
+
 /// Semiclassical orbit family classified from the dimensionless shape and
 /// action invariants.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -391,13 +406,14 @@ pub fn goswami_factor(input: &GoswamiInput) -> Result<GoswamiFactor, SaddleError
     let half_period_corrected = input.half_period + dtau_tail_total;
     let delta_e_top = input.barrier_energy - input.energy;
     let delta_e_reactant = input.energy - input.reactant_energy;
-    let eps = (delta_e_top / delta_v_barrier).clamp(1e-15, 1.0);
+    let eps = (delta_e_top / delta_v_barrier).clamp(f64::EPSILON, 1.0);
 
     let eta_shape =
         bounce_action_corrected / (4.0 * delta_e_top * half_period_corrected);
-    if !(eta_shape.is_finite() && eta_shape > 0.05 && eta_shape < 0.98) {
+    if !(eta_shape.is_finite() && eta_shape > SHAPE_CONVEXITY_MIN && eta_shape < SHAPE_CONVEXITY_MAX)
+    {
         return Err(SaddleError::Invalid(format!(
-            "goswami action_consistency failed: shape invariant eta_shape = {eta_shape:.4} is outside the physical convexity window (0.05, 0.98)"
+            "goswami action_consistency failed: shape invariant eta_shape = {eta_shape:.4} is outside the physical convexity window ({SHAPE_CONVEXITY_MIN}, {SHAPE_CONVEXITY_MAX})"
         )));
     }
     let effective_exponent = 2.0 * eta_shape / (1.0 - eta_shape);
@@ -406,7 +422,8 @@ pub fn goswami_factor(input: &GoswamiInput) -> Result<GoswamiFactor, SaddleError
     let alpha_e = 2.0 * delta_e_reactant * half_period_corrected / input.hbar;
     let b0 = 0.5 * bounce_action_corrected / input.hbar + alpha_e;
     let d1 = 1.0 - 2.0 * eta_shape;
-    let zeta = if 1.0 + r > 1e-12 {
+    let zero_tol = f64::EPSILON.powf(0.75);
+    let zeta = if 1.0 + r > zero_tol {
         (1.0 - r) / (1.0 + r)
     } else {
         1.0
@@ -420,28 +437,28 @@ pub fn goswami_factor(input: &GoswamiInput) -> Result<GoswamiFactor, SaddleError
         }
         let i3_corr = i3 + di3_tail_total;
         let eta2 = i3_corr / (3.0 * delta_e_top * one_way_action_corr);
-        if !(eta2.is_finite() && eta2 > 0.05 && eta2 < 0.98) {
+        if !(eta2.is_finite() && eta2 > SHAPE_CONVEXITY_MIN && eta2 < SHAPE_CONVEXITY_MAX) {
             return Err(SaddleError::Invalid(format!(
-                "goswami action_consistency failed: second shape invariant eta2_shape = {eta2:.4} is outside (0.05, 0.98)"
+                "goswami action_consistency failed: second shape invariant eta2_shape = {eta2:.4} is outside ({SHAPE_CONVEXITY_MIN}, {SHAPE_CONVEXITY_MAX})"
             )));
         }
         let d2 = 1.0 - 2.0 * eta2;
         let eckart_null = d1 - 3.0 * d2;
-        if zeta > 1e-12 {
+        if zeta > zero_tol {
             let q1 = 3.0 * (4.0 * d2 - d1);
             let x_inv = ((1.0 + 8.0 * q1).max(0.0).sqrt() - 1.0) / 4.0;
             let z0_inv = ((1.0 + 8.0 * zeta).max(0.0).sqrt() - 1.0) / 4.0;
-            let w_2mom = if z0_inv > 1e-15 {
-                (x_inv / z0_inv) + 40.0 * (eckart_null / eps)
+            let w_2mom = if z0_inv > f64::EPSILON {
+                (x_inv / z0_inv) + TWO_MOMENT_SEXTIC_RATIO * (eckart_null / eps)
             } else {
                 0.0
             };
-            (Some(eta2), eckart_null, w_2mom.clamp(0.0, 4.0))
+            (Some(eta2), eckart_null, w_2mom.clamp(0.0, ANHARMONIC_WEIGHT_MAX))
         } else {
             (Some(eta2), eckart_null, 0.0)
         }
     } else {
-        let w_1mom = if 1.0 - r > 1e-9 {
+        let w_1mom = if 1.0 - r > f64::EPSILON.sqrt() {
             (d1 / zeta).clamp(0.0, 1.0)
         } else {
             0.0
@@ -449,7 +466,7 @@ pub fn goswami_factor(input: &GoswamiInput) -> Result<GoswamiFactor, SaddleError
         (None, 0.0, w_1mom)
     };
 
-    let delta_sigma_dunham = if alpha_e > 1e-12 && anharmonic_weight > 0.0 {
+    let delta_sigma_dunham = if alpha_e > zero_tol && anharmonic_weight > 0.0 {
         let one_minus_exp = -(-2.0 * alpha_e).exp_m1();
         if one_minus_exp > 0.0 {
             let disc = 4.0 * b0 * b0 - std::f64::consts::PI * std::f64::consts::PI;
@@ -492,11 +509,13 @@ pub fn goswami_factor(input: &GoswamiInput) -> Result<GoswamiFactor, SaddleError
     let transmission = (-log_one_plus_exp).exp();
     let primitive_wkb = (-s0_raw_over_hbar).exp();
 
-    let orbit_family = if delta_e_top <= 0.1 * delta_v_barrier || sigma_eff <= 1.5 {
+    let orbit_family = if delta_e_top <= NEAR_TOP_ENERGY_FRAC * delta_v_barrier
+        || sigma_eff <= NEAR_TOP_SIGMA_MAX
+    {
         OrbitFamily::NearTopThreshold
-    } else if delta_e_reactant <= 0.15 * delta_v_barrier
+    } else if delta_e_reactant <= DEEP_TUNNELLING_ENERGY_FRAC * delta_v_barrier
         || dw_tail_total > 0.0
-        || sigma_eff >= 12.0
+        || sigma_eff >= DEEP_TUNNELLING_SIGMA_MIN
     {
         OrbitFamily::DeepTunnelling
     } else {

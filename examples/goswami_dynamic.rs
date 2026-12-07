@@ -82,27 +82,23 @@ fn main() {
         let beta_c = (2.0_f64).sqrt() * PI / hbar; // = alpha (since ω_b = √2, β_c = 2π / (ω_b ħ))
         let v = |s: f64| (-s * s).exp();
         let v2 = |s: f64| (4.0 * s * s - 2.0) * (-s * s).exp();
+        // Exact Gaussian barrier-top second period (Upadhyayula & Pollak):
+        // V(s) = exp(-s²) => V_2 = -2, V_4 = 12, ω_b = √2 => W_{2,‡} = -3 π ω_b ħ / 32.
+        let omega_b = 2.0_f64.sqrt();
+        let w2_top = -3.0 * PI * omega_b * hbar / 32.0;
+        let top_gap = f64::EPSILON.powf(0.25);
         let w2_of = |e: f64| -> f64 {
-            if e >= 0.995 {
-                // Barrier-top Gaussian analytical limit: V_4 / (8 V_2^2) -> W_{2,‡} = -π/(16 √2) * ħ?
-                // Evaluate numerically just below the top for consistency
-                let e0 = 0.99_f64;
-                let de = 2.0e-3_f64;
-                let s_p = (-(e0 + de).ln()).sqrt();
-                let s_m = (-(e0 - de).ln()).sqrt();
-                let hp = h_integral_turning(-s_p, s_p, e0 + de, v, v2, 64);
-                let hm = h_integral_turning(-s_m, s_m, e0 - de, v, v2, 64);
-                return (hbar / 24.0) * (hp - hm) / (2.0 * de);
+            if e >= 1.0 - top_gap {
+                return w2_top;
             }
-            let ee = e.clamp(2.0e-3, 0.992);
-            let de = (1.0e-3 * ee).min(0.4 * (1.0 - ee));
+            let ee = e.max(top_gap);
+            let de = (f64::EPSILON.cbrt() * ee).min(0.4 * (1.0 - ee));
             let s_p = (-(ee + de).ln()).sqrt();
             let s_m = (-(ee - de).ln()).sqrt();
             let hp = h_integral_turning(-s_p, s_p, ee + de, v, v2, 64);
             let hm = h_integral_turning(-s_m, s_m, ee - de, v, v2, 64);
             (hbar / 24.0) * (hp - hm) / (2.0 * de)
         };
-        let w2_top = w2_of(0.995);
         let w0_of = |e: f64| -> f64 {
             if e >= 1.0 {
                 -beta_c * (e - 1.0)
