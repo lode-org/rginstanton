@@ -22,10 +22,10 @@ pub use goswami::{
     deep_tunnelling_endpoint_tail, desingularized_turning_quadrature, effective_w2_dynamic,
     goswami_factor, goswami_factor_two_moment, goswami_thermal_factor,
 };
-pub use rgmin::laplace_quad::{DynamicTier, LaplaceQuadEstimate, LaplaceQuadOptions};
 pub use line_neb::*;
 pub use lineb::*;
 pub use mass_metric::{MassMetric, MetricCovector, MetricPoint, MetricTangent};
+pub use rgmin::laplace_quad::{DynamicTier, LaplaceQuadEstimate, LaplaceQuadOptions};
 #[cfg(test)]
 pub(crate) use rgsaddle::{IrcConfig, IrcDirection, IrcKind, IrcSession};
 

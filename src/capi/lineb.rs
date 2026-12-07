@@ -1682,8 +1682,10 @@ pub unsafe extern "C" fn rginstanton_lineb_rate_from_hessians(
     };
     let mut blocks = Vec::with_capacity(n_sup);
     for s in 0..n_sup {
-        match Array2::from_shape_vec((dof, dof), h_slice[s * h_stride..(s + 1) * h_stride].to_vec())
-        {
+        match Array2::from_shape_vec(
+            (dof, dof),
+            h_slice[s * h_stride..(s + 1) * h_stride].to_vec(),
+        ) {
             Ok(b) => blocks.push(b),
             Err(_) => return RGINSTANTON_SHAPE,
         }

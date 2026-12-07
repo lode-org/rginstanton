@@ -382,7 +382,11 @@ impl Model {
                 None => (*energy, grad.clone()),
             };
             let g_std = g_target.as_standard_layout();
-            archive.push_unique(r_slice, e_target, g_std.as_slice().expect("contiguous grad"));
+            archive.push_unique(
+                r_slice,
+                e_target,
+                g_std.as_slice().expect("contiguous grad"),
+            );
         }
         let k = i32::try_from(archive.len())
             .map_err(|_| SaddleError::Shape("GPRidge row count exceeds i32".into()))?;
@@ -418,10 +422,7 @@ impl Model {
 
     /// Number of unique training observations retained in this model's archive.
     pub fn archive_len(&self) -> usize {
-        self.archive
-            .lock()
-            .map(|a| a.len())
-            .unwrap_or(0)
+        self.archive.lock().map(|a| a.len()).unwrap_or(0)
     }
 
     /// Add new physical observations and update the GP posterior.
@@ -469,7 +470,11 @@ impl Model {
                 None => (*energy, grad.clone()),
             };
             let g_std = g_target.as_standard_layout();
-            archive.push_unique(r_slice, e_target, g_std.as_slice().expect("contiguous grad"));
+            archive.push_unique(
+                r_slice,
+                e_target,
+                g_std.as_slice().expect("contiguous grad"),
+            );
         }
         let added = archive.len() - before;
         if added == 0 {
@@ -483,9 +488,7 @@ impl Model {
 
         // Fast judged Cholesky append when archive fits in local_window and
         // the live posterior holds the prefix `0..before`.
-        let within_window = self
-            .local_window
-            .is_none_or(|limit| archive.len() <= limit);
+        let within_window = self.local_window.is_none_or(|limit| archive.len() <= limit);
         if within_window
             && archive.held_rows == before
             && let Some(sigmas) = self.judged_append_sigmas
@@ -712,8 +715,9 @@ impl Model {
         }
         let mut out = Vec::with_capacity(n);
         for i in 0..n {
-            let mut block = Array2::from_shape_vec((dof, dof), raw[i * stride..(i + 1) * stride].to_vec())
-                .map_err(|_| SaddleError::Shape("GPRidge Hessian block shape".into()))?;
+            let mut block =
+                Array2::from_shape_vec((dof, dof), raw[i * stride..(i + 1) * stride].to_vec())
+                    .map_err(|_| SaddleError::Shape("GPRidge Hessian block shape".into()))?;
             if let Some(ref qp) = self.prior {
                 block += &qp.hessian;
             }
@@ -958,7 +962,9 @@ impl SearchSettings {
                     v.as_f64()
                         .filter(|x| x.is_finite() && *x > 0.0)
                         .ok_or_else(|| {
-                            SaddleError::Invalid(format!("expected a positive finite number for {key}"))
+                            SaddleError::Invalid(format!(
+                                "expected a positive finite number for {key}"
+                            ))
                         })
                 })
                 .transpose()

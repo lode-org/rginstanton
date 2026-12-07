@@ -408,9 +408,10 @@ pub fn goswami_factor(input: &GoswamiInput) -> Result<GoswamiFactor, SaddleError
     let delta_e_reactant = input.energy - input.reactant_energy;
     let eps = (delta_e_top / delta_v_barrier).clamp(f64::EPSILON, 1.0);
 
-    let eta_shape =
-        bounce_action_corrected / (4.0 * delta_e_top * half_period_corrected);
-    if !(eta_shape.is_finite() && eta_shape > SHAPE_CONVEXITY_MIN && eta_shape < SHAPE_CONVEXITY_MAX)
+    let eta_shape = bounce_action_corrected / (4.0 * delta_e_top * half_period_corrected);
+    if !(eta_shape.is_finite()
+        && eta_shape > SHAPE_CONVEXITY_MIN
+        && eta_shape < SHAPE_CONVEXITY_MAX)
     {
         return Err(SaddleError::Invalid(format!(
             "goswami action_consistency failed: shape invariant eta_shape = {eta_shape:.4} is outside the physical convexity window ({SHAPE_CONVEXITY_MIN}, {SHAPE_CONVEXITY_MAX})"
@@ -453,7 +454,11 @@ pub fn goswami_factor(input: &GoswamiInput) -> Result<GoswamiFactor, SaddleError
             } else {
                 0.0
             };
-            (Some(eta2), eckart_null, w_2mom.clamp(0.0, ANHARMONIC_WEIGHT_MAX))
+            (
+                Some(eta2),
+                eckart_null,
+                w_2mom.clamp(0.0, ANHARMONIC_WEIGHT_MAX),
+            )
         } else {
             (Some(eta2), eckart_null, 0.0)
         }
@@ -500,7 +505,10 @@ pub fn goswami_factor(input: &GoswamiInput) -> Result<GoswamiFactor, SaddleError
 
     let (log_one_plus_exp, log_g) = if sigma_eff >= 0.0 {
         let tail = (-sigma_eff).exp().ln_1p();
-        (sigma_eff + tail, -(tail_over_hbar + delta_sigma_dunham) - tail)
+        (
+            sigma_eff + tail,
+            -(tail_over_hbar + delta_sigma_dunham) - tail,
+        )
     } else {
         let lp = sigma_eff.exp().ln_1p();
         (lp, s0_raw_over_hbar - lp)
@@ -551,13 +559,8 @@ pub fn goswami_factor_two_moment(
     quad: &TurningQuadrature,
     hbar: f64,
 ) -> Result<GoswamiFactor, SaddleError> {
-    let input = GoswamiInput::from_turning_quadrature(
-        energy,
-        barrier_energy,
-        reactant_energy,
-        quad,
-        hbar,
-    );
+    let input =
+        GoswamiInput::from_turning_quadrature(energy, barrier_energy, reactant_energy, quad, hbar);
     goswami_factor(&input)
 }
 
@@ -725,10 +728,9 @@ mod tests {
         // Symmetric Eckart barrier V(s) = V_‡ sech²(s / a) with V_‡ = 1, a = 1.5:
         let a = 1.5_f64;
         let s_e = a * ((v_top / e).sqrt()).acosh();
-        let quad_eck = desingularized_turning_quadrature(-s_e, s_e, e, 96, |s| {
-            v_top / (s / a).cosh().powi(2)
-        })
-        .expect("eckart quadrature");
+        let quad_eck =
+            desingularized_turning_quadrature(-s_e, s_e, e, 96, |s| v_top / (s / a).cosh().powi(2))
+                .expect("eckart quadrature");
         let gf_eck = goswami_factor_two_moment(e, v_top, v_react, &quad_eck, 0.25)
             .expect("eckart goswami factor");
         assert!(
@@ -758,8 +760,7 @@ mod tests {
         // Exact harmonic well V(r) = ½ κ r² truncated at V_end = E + dV across regimes of x = 2 κ dV / g².
         for &x_target in &[1e-5_f64, 0.04, 0.06, 0.5, 0.95] {
             let kappa = x_target * g * g / (2.0 * dv);
-            let (dw, dtau, di3) =
-                deep_tunnelling_endpoint_tail_moments(dv, g, kappa, 0.0).unwrap();
+            let (dw, dtau, di3) = deep_tunnelling_endpoint_tail_moments(dv, g, kappa, 0.0).unwrap();
             // Upward well curvature slows the approach to the turning point, increasing all tails.
             assert!(dtau > expected_tau);
             assert!(dw > expected_w);
@@ -777,8 +778,7 @@ mod tests {
         // Well-bottom limit E -> V_min+ (g² = 2 κ dV) regularized by floor_gradient -> ΔW -> dV / √κ.
         let kappa = 2.0_f64;
         let g_well = (2.0 * kappa * dv).sqrt();
-        let (dw_bot, dtau_bot) =
-            deep_tunnelling_endpoint_tail(dv, g_well, kappa, 1e-6).unwrap();
+        let (dw_bot, dtau_bot) = deep_tunnelling_endpoint_tail(dv, g_well, kappa, 1e-6).unwrap();
         assert!((dw_bot - dv / kappa.sqrt()).abs() / (dv / kappa.sqrt()) < 1e-5);
         assert!(dtau_bot.is_finite() && dtau_bot > expected_tau);
     }
@@ -802,7 +802,9 @@ mod tests {
             .unwrap();
             let gf = goswami_factor_two_moment(e, v_top, v_react, &quad, hbar).unwrap();
             let alpha = std::f64::consts::PI * a * (2.0 * e).sqrt() / hbar;
-            let c = (0.5 * (std::f64::consts::PI * std::f64::consts::PI - 4.0 * b0_exact * b0_exact).sqrt()).cos();
+            let c = (0.5
+                * (std::f64::consts::PI * std::f64::consts::PI - 4.0 * b0_exact * b0_exact).sqrt())
+            .cos();
             let p_exact = alpha.sinh().powi(2) / (alpha.sinh().powi(2) + c * c);
             assert!(
                 (gf.transmission - p_exact).abs() / p_exact < 1e-9,

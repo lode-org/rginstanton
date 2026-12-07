@@ -1217,61 +1217,63 @@ impl LinebSession {
 
         let mut cache: std::collections::HashMap<Vec<u64>, (f64, Array1<f64>)> =
             std::collections::HashMap::new();
-        let row_key = |row: ArrayView1<f64>| -> Vec<u64> { row.iter().map(|v| v.to_bits()).collect() };
+        let row_key =
+            |row: ArrayView1<f64>| -> Vec<u64> { row.iter().map(|v| v.to_bits()).collect() };
 
         // Single-pass legacy mode calls `surface.eval(row)` per row to preserve
         // exact per-row completion counts on mid-band callback errors (checked
         // by tests/c/search_errors.c). Multi-pass active learning submits
         // uncached rows in one batch so parallel/Slurm callbacks run concurrently.
         let use_batch = max_outer > 1;
-        let acquire_batch = |cache: &mut std::collections::HashMap<Vec<u64>, (f64, Array1<f64>)>,
-                             points: &Array2<f64>,
-                             completed: &mut i64|
-         -> Result<Vec<(f64, Array1<f64>)>, SaddleError> {
-            let mut missing_idx = Vec::new();
-            let mut missing_keys = Vec::new();
-            let mut seen_missing = std::collections::HashSet::new();
-            for i in 0..points.nrows() {
-                let key = row_key(points.row(i));
-                if !cache.contains_key(&key) && seen_missing.insert(key.clone()) {
-                    missing_idx.push(i);
-                    missing_keys.push(key);
-                }
-            }
-            if !missing_idx.is_empty() {
-                if use_batch {
-                    let mut batch = Array2::zeros((missing_idx.len(), dof));
-                    for (dst, &src) in missing_idx.iter().enumerate() {
-                        batch.row_mut(dst).assign(&points.row(src));
-                    }
-                    let obs = surface.eval_batch(batch.view())?;
-                    if obs.len() != missing_idx.len() {
-                        return Err(SaddleError::Shape(
-                            "physical surface returned wrong batch count".into(),
-                        ));
-                    }
-                    self.evaluations
-                        .fetch_add(missing_idx.len(), Ordering::Relaxed);
-                    *completed += missing_idx.len() as i64;
-                    for (key, val) in missing_keys.into_iter().zip(obs) {
-                        cache.insert(key, val);
-                    }
-                } else {
-                    for (src, key) in missing_idx.into_iter().zip(missing_keys) {
-                        self.evaluations.fetch_add(1, Ordering::Relaxed);
-                        let val = surface.eval(points.row(src))?;
-                        *completed += 1;
-                        cache.insert(key, val);
+        let acquire_batch =
+            |cache: &mut std::collections::HashMap<Vec<u64>, (f64, Array1<f64>)>,
+             points: &Array2<f64>,
+             completed: &mut i64|
+             -> Result<Vec<(f64, Array1<f64>)>, SaddleError> {
+                let mut missing_idx = Vec::new();
+                let mut missing_keys = Vec::new();
+                let mut seen_missing = std::collections::HashSet::new();
+                for i in 0..points.nrows() {
+                    let key = row_key(points.row(i));
+                    if !cache.contains_key(&key) && seen_missing.insert(key.clone()) {
+                        missing_idx.push(i);
+                        missing_keys.push(key);
                     }
                 }
-            }
-            let mut out = Vec::with_capacity(points.nrows());
-            for i in 0..points.nrows() {
-                let key = row_key(points.row(i));
-                out.push(cache[&key].clone());
-            }
-            Ok(out)
-        };
+                if !missing_idx.is_empty() {
+                    if use_batch {
+                        let mut batch = Array2::zeros((missing_idx.len(), dof));
+                        for (dst, &src) in missing_idx.iter().enumerate() {
+                            batch.row_mut(dst).assign(&points.row(src));
+                        }
+                        let obs = surface.eval_batch(batch.view())?;
+                        if obs.len() != missing_idx.len() {
+                            return Err(SaddleError::Shape(
+                                "physical surface returned wrong batch count".into(),
+                            ));
+                        }
+                        self.evaluations
+                            .fetch_add(missing_idx.len(), Ordering::Relaxed);
+                        *completed += missing_idx.len() as i64;
+                        for (key, val) in missing_keys.into_iter().zip(obs) {
+                            cache.insert(key, val);
+                        }
+                    } else {
+                        for (src, key) in missing_idx.into_iter().zip(missing_keys) {
+                            self.evaluations.fetch_add(1, Ordering::Relaxed);
+                            let val = surface.eval(points.row(src))?;
+                            *completed += 1;
+                            cache.insert(key, val);
+                        }
+                    }
+                }
+                let mut out = Vec::with_capacity(points.nrows());
+                for i in 0..points.nrows() {
+                    let key = row_key(points.row(i));
+                    out.push(cache[&key].clone());
+                }
+                Ok(out)
+            };
 
         let measured = acquire_batch(&mut cache, &start, &mut counts.training_evaluations)?;
         let top = measured
@@ -1279,7 +1281,9 @@ impl LinebSession {
             .map(|v| v.0)
             .fold(f64::NEG_INFINITY, f64::max);
         let width = self.config.turning_width * (top - self.energy);
-        let assess = |weighted: &Array2<f64>, samples| -> Result<Option<(f64, action::Assembly)>, SaddleError> {
+        let assess = |weighted: &Array2<f64>,
+                      samples|
+         -> Result<Option<(f64, action::Assembly)>, SaddleError> {
             let band = action::assemble_measured(
                 &self.masses,
                 weighted.view(),
@@ -1299,9 +1303,10 @@ impl LinebSession {
                 (ratio, b)
             }))
         };
-        let (mut best_ratio, best_assembly) = assess(&self.weighted, measured.clone())?.ok_or_else(|| {
-            SaddleError::Invalid("physical GP training band is infeasible".into())
-        })?;
+        let (mut best_ratio, best_assembly) = assess(&self.weighted, measured.clone())?
+            .ok_or_else(|| {
+                SaddleError::Invalid("physical GP training band is infeasible".into())
+            })?;
         self.width = Some(width);
         self.held = Some(best_assembly);
         if best_ratio <= 1.0 {
@@ -1399,11 +1404,7 @@ impl LinebSession {
                 let mut scores: Vec<(f64, usize)> = (0..n_images)
                     .filter(|&i| !cache.contains_key(&row_key(cand_cart.row(i))))
                     .map(|i| {
-                        let vg_max = var_g
-                            .row(i)
-                            .iter()
-                            .copied()
-                            .fold(0.0_f64, f64::max);
+                        let vg_max = var_g.row(i).iter().copied().fold(0.0_f64, f64::max);
                         (var_e[i].max(vg_max), i)
                     })
                     .collect();
@@ -1440,7 +1441,8 @@ impl LinebSession {
             }
 
             // Mandatory full-band physical audit before accepting or declaring convergence.
-            let observations = acquire_batch(&mut cache, &cand_cart, &mut counts.audit_evaluations)?;
+            let observations =
+                acquire_batch(&mut cache, &cand_cart, &mut counts.audit_evaluations)?;
             let assessed = assess(&cand_weighted, observations.clone())?;
             if let Some((ratio, assembly)) = assessed
                 && ratio < best_ratio

@@ -618,7 +618,9 @@ impl PointSurface for CollinearTransfer {
         let d_bend = r_u + r_v - r_w;
 
         let sech = 1.0 / s.cosh();
-        let e = sech * sech + 0.5 * self.k_stretch * d_sum * d_sum + 0.5 * self.k_bend * d_bend * d_bend;
+        let e = sech * sech
+            + 0.5 * self.k_stretch * d_sum * d_sum
+            + 0.5 * self.k_bend * d_bend * d_bend;
 
         let de_ds = -2.0 * sech * sech * s.tanh();
         let de_dru = 0.5 * de_ds + self.k_stretch * d_sum + self.k_bend * d_bend;
@@ -674,7 +676,11 @@ fn linear_molecule_gauge_modes_and_rates_are_so3_invariant() {
     }
 
     // Arbitrary SO(3) rotation taking the x-axis off every coordinate axis.
-    let e1 = [1.0 / 14.0_f64.sqrt(), 2.0 / 14.0_f64.sqrt(), 3.0 / 14.0_f64.sqrt()];
+    let e1 = [
+        1.0 / 14.0_f64.sqrt(),
+        2.0 / 14.0_f64.sqrt(),
+        3.0 / 14.0_f64.sqrt(),
+    ];
     let e2 = [-2.0 / 5.0_f64.sqrt(), 1.0 / 5.0_f64.sqrt(), 0.0];
     let e3 = [
         e1[1] * e2[2] - e1[2] * e2[1],
@@ -883,7 +889,10 @@ fn all_force_driven_rgmin_methods_and_options_converge_on_eckart() {
                 .with_method(rgmin::Method::lbfgs_with_memory(8))
                 .with_lbfgs_h0(0.2),
         ),
-        ("bb", LinebConfig::new(1e-5, 1e-5).with_method(rgmin::Method::Bb)),
+        (
+            "bb",
+            LinebConfig::new(1e-5, 1e-5).with_method(rgmin::Method::Bb),
+        ),
         (
             "quickmin",
             LinebConfig::new(1e-5, 1e-5)
@@ -897,8 +906,7 @@ fn all_force_driven_rgmin_methods_and_options_converge_on_eckart() {
     ];
     let mut reference_action = None;
     for (name, cfg) in cases {
-        let mut session =
-            LinebSession::new(cfg, masses.clone(), seed.clone(), e_level).unwrap();
+        let mut session = LinebSession::new(cfg, masses.clone(), seed.clone(), e_level).unwrap();
         let report = session.run(&Eckart, 600).unwrap();
         assert_eq!(
             report.status,
@@ -970,15 +978,9 @@ fn support_subset_hessians_match_full_interpolated_rate_with_fewer_stencils() {
     let (full_rate, _) =
         hqtst_rate_interpolated_hessian_observed(&Eckart, &path, 32, Some(1e-4), false).unwrap();
     let supports = [0usize, 2, 4, 6, 8];
-    let (sub_rate, _) = hqtst_rate_interpolated_hessian_supports(
-        &Eckart,
-        &path,
-        32,
-        &supports,
-        Some(1e-4),
-        false,
-    )
-    .unwrap();
+    let (sub_rate, _) =
+        hqtst_rate_interpolated_hessian_supports(&Eckart, &path, 32, &supports, Some(1e-4), false)
+            .unwrap();
     assert_eq!(sub_rate.negative_modes, 1);
     assert_eq!(sub_rate.curvature_evaluations, 5 * 2);
     assert_eq!(full_rate.curvature_evaluations, 9 * 2);
@@ -1023,9 +1025,7 @@ fn support_subset_hessians_match_full_interpolated_rate_with_fewer_stencils() {
         hqtst_rate_from_support_hessians(&Eckart, &path, 32, &supports, &analytic).unwrap();
     assert_eq!(supplied.negative_modes, 1);
     assert_eq!(supplied.curvature_evaluations, 0);
-    assert!(
-        (supplied.log_rate_over_reactant - sub_rate.log_rate_over_reactant).abs() < 1e-6
-    );
+    assert!((supplied.log_rate_over_reactant - sub_rate.log_rate_over_reactant).abs() < 1e-6);
 
     // Invalid support lists are rejected.
     assert!(
@@ -1035,7 +1035,8 @@ fn support_subset_hessians_match_full_interpolated_rate_with_fewer_stencils() {
         hqtst_rate_from_support_hessians(&Eckart, &path, 32, &[0, 4, 7], &analytic[..3]).is_err()
     );
     assert!(
-        hqtst_rate_from_support_hessians(&Eckart, &path, 32, &[0, 4, 4, 8], &analytic[..4]).is_err()
+        hqtst_rate_from_support_hessians(&Eckart, &path, 32, &[0, 4, 4, 8], &analytic[..4])
+            .is_err()
     );
 }
 
@@ -1047,7 +1048,10 @@ fn multipass_gpridge_oie_active_learning_and_curvature_work_against_libgpridge()
 
     struct RadialEckart(AtomicUsize);
     impl PointSurface for RadialEckart {
-        fn eval(&self, x: ndarray::ArrayView1<f64>) -> Result<(f64, ndarray::Array1<f64>), SaddleError> {
+        fn eval(
+            &self,
+            x: ndarray::ArrayView1<f64>,
+        ) -> Result<(f64, ndarray::Array1<f64>), SaddleError> {
             self.0.fetch_add(1, Ordering::Relaxed);
             let r = (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt();
             let s = r - 3.0;
@@ -1069,7 +1073,8 @@ fn multipass_gpridge_oie_active_learning_and_curvature_work_against_libgpridge()
     let cfg = LinebConfig::new(1e-3, 1e-3).with_fire_variant(rgmin::FireVariant::Guenole2020);
 
     let direct_surf = RadialEckart(AtomicUsize::new(0));
-    let mut direct_session = LinebSession::new(cfg.clone(), masses.clone(), seed.clone(), 0.25).unwrap();
+    let mut direct_session =
+        LinebSession::new(cfg.clone(), masses.clone(), seed.clone(), 0.25).unwrap();
     let direct_rep = direct_session.run(&direct_surf, 2000).unwrap();
     assert_eq!(direct_rep.status, LinebStatus::Converged);
     let direct_calls = direct_surf.0.load(Ordering::Relaxed);
@@ -1087,7 +1092,15 @@ fn multipass_gpridge_oie_active_learning_and_curvature_work_against_libgpridge()
         ..Default::default()
     };
     gp_session
-        .propose_gpridge(&gp_surf, &[1], &[1], &[0.0, 0.0, 0.0], &settings, 400, &mut diag)
+        .propose_gpridge(
+            &gp_surf,
+            &[1],
+            &[1],
+            &[0.0, 0.0, 0.0],
+            &settings,
+            400,
+            &mut diag,
+        )
         .unwrap();
     let gp_rep = gp_session.run(&gp_surf, 2000).unwrap();
     assert_eq!(gp_rep.status, LinebStatus::Converged);
@@ -1104,7 +1117,15 @@ fn multipass_gpridge_oie_active_learning_and_curvature_work_against_libgpridge()
         .into_iter()
         .map(|row| direct_surf.eval(row).unwrap())
         .collect();
-    let model = Model::fit(&[1], &[1], &[0.0, 0.0, 0.0], seed.view(), &samples, &settings).unwrap();
+    let model = Model::fit(
+        &[1],
+        &[1],
+        &[0.0, 0.0, 0.0],
+        seed.view(),
+        &samples,
+        &settings,
+    )
+    .unwrap();
     let hessians = model.mean_hessian_batch(seed.view()).unwrap();
     assert_eq!(hessians.len(), n_images);
     for h in &hessians {
