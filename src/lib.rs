@@ -18,9 +18,11 @@ pub use arc_path::{
     ArcPath, FixedEnergyTrajectory, PathFrame, PathGeometry, TrajectoryPoint, arc_at_time,
 };
 pub use goswami::{
-    GoswamiFactor, GoswamiInput, OrbitFamily, TurningQuadrature, deep_tunnelling_endpoint_tail,
-    desingularized_turning_quadrature, goswami_factor, goswami_factor_two_moment,
+    GoswamiFactor, GoswamiInput, OrbitFamily, ThermalGoswamiResult, TurningQuadrature,
+    deep_tunnelling_endpoint_tail, desingularized_turning_quadrature, effective_w2_dynamic,
+    goswami_factor, goswami_factor_two_moment, goswami_thermal_factor,
 };
+pub use rgmin::laplace_quad::{DynamicTier, LaplaceQuadEstimate, LaplaceQuadOptions};
 pub use line_neb::*;
 pub use lineb::*;
 pub use mass_metric::{MassMetric, MetricCovector, MetricPoint, MetricTangent};

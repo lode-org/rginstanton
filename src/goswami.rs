@@ -542,6 +542,122 @@ pub fn goswami_factor_two_moment(
     goswami_factor(&input)
 }
 
+/// Zero-parameter conformal/drift Padé-[1/1] second quantum period
+/// `W_2^dyn(E) = W_2(E) / [1 + max(0, W_{2,‡} - W_2(E))]`.
+///
+/// Properties:
+/// - Agrees with `W_2(E)` identically through `O(ħ²)`, modifying only `O(ħ³)`
+///   when `W_2(E)` drifts below its barrier-top value `W_{2,‡}`.
+/// - Identical to `W_2(E)` on both parabolic (`W_2 ≡ 0`) and Eckart
+///   (`W_2(E) ≡ W_{2,‡}`) barriers at every energy.
+/// - Strictly monotone in `W_2(E)` and eliminates the `+½ W_2²` cumulant
+///   overshoot of deep tunnelling on rapidly decaying Gaussian barriers.
+#[inline]
+pub fn effective_w2_dynamic(w2: f64, w2_top: f64) -> f64 {
+    let drift = (w2_top - w2).max(0.0);
+    w2 / (1.0 + drift)
+}
+
+/// Thermal Boltzmann-weighted Goswami flux evaluated by delegating the energy
+/// integral to [`rgmin::laplace_quad::integrate_laplace_1d`].
+#[derive(Clone, Debug)]
+pub struct ThermalGoswamiResult {
+    /// Inverse temperature `β = 1 / (k_B T)`.
+    pub beta: f64,
+    /// Uniform Kemble flux `ln(β ∫ e^{-β(E - V_‡)} [1 + exp(W_0)]^{-1} dE)`.
+    pub log_flux_kemble: f64,
+    /// Static Dunham–Kemble flux using raw `W_2(E)`.
+    pub log_flux_static: f64,
+    /// Dynamic conformal/drift Padé-[1/1] flux using [`effective_w2_dynamic`].
+    pub log_flux_dynamic: f64,
+    /// Full three-tier Laplace / Split-Laplace / PSIS / Slice+Bridge diagnostics
+    /// from [`rgmin::laplace_quad::LaplaceQuadEstimate`].
+    pub dynamic: rgmin::laplace_quad::LaplaceQuadEstimate,
+}
+
+#[inline]
+fn log_kemble_transmission(sigma: f64) -> f64 {
+    if sigma > 0.0 {
+        -sigma - (-sigma).exp().ln_1p()
+    } else {
+        -sigma.exp().ln_1p()
+    }
+}
+
+/// Integrate the thermal Goswami tunnelling flux
+/// `ln(β ∫_{e_min}^{e_max} exp(-β (E - barrier_energy)) / (1 + exp(W_0(E) + W_2^dyn(E))) dE)`
+/// using [`rgmin::laplace_quad::integrate_laplace_1d`], automatically placing
+/// an interior Split-Laplace seam at `barrier_energy` when inside `(e_min, e_max)`.
+#[allow(clippy::too_many_arguments)]
+pub fn goswami_thermal_factor<FW0, FW2>(
+    beta: f64,
+    e_min: f64,
+    e_max: f64,
+    barrier_energy: f64,
+    w2_top: f64,
+    w0_of_e: FW0,
+    w2_of_e: FW2,
+    opts: &rgmin::laplace_quad::LaplaceQuadOptions,
+) -> Result<ThermalGoswamiResult, SaddleError>
+where
+    FW0: Fn(f64) -> f64,
+    FW2: Fn(f64) -> f64,
+{
+    if !(beta.is_finite() && beta > 0.0 && e_min.is_finite() && e_max.is_finite() && e_max > e_min)
+    {
+        return Err(SaddleError::Invalid(
+            "goswami_thermal_factor requires positive finite beta and e_max > e_min".into(),
+        ));
+    }
+    let mut local_opts = opts.clone();
+    if barrier_energy > e_min && barrier_energy < e_max {
+        local_opts.breakpoints_1d.push(barrier_energy);
+    }
+    let seed = barrier_energy.clamp(
+        e_min + 0.05 * (e_max - e_min),
+        e_max - 0.05 * (e_max - e_min),
+    );
+    let log_beta = beta.ln();
+
+    let est_kemble = rgmin::laplace_quad::integrate_laplace_1d(
+        |e| -beta * (e - barrier_energy) + log_kemble_transmission(w0_of_e(e)),
+        e_min,
+        e_max,
+        seed,
+        &local_opts,
+    )
+    .map_err(|err| SaddleError::Invalid(format!("rgmin::laplace_quad (kemble): {err}")))?;
+
+    let est_static = rgmin::laplace_quad::integrate_laplace_1d(
+        |e| -beta * (e - barrier_energy) + log_kemble_transmission(w0_of_e(e) + w2_of_e(e)),
+        e_min,
+        e_max,
+        seed,
+        &local_opts,
+    )
+    .map_err(|err| SaddleError::Invalid(format!("rgmin::laplace_quad (static): {err}")))?;
+
+    let est_dyn = rgmin::laplace_quad::integrate_laplace_1d(
+        |e| {
+            let w2d = effective_w2_dynamic(w2_of_e(e), w2_top);
+            -beta * (e - barrier_energy) + log_kemble_transmission(w0_of_e(e) + w2d)
+        },
+        e_min,
+        e_max,
+        seed,
+        &local_opts,
+    )
+    .map_err(|err| SaddleError::Invalid(format!("rgmin::laplace_quad (dynamic): {err}")))?;
+
+    Ok(ThermalGoswamiResult {
+        beta,
+        log_flux_kemble: log_beta + est_kemble.log_z_dynamic,
+        log_flux_static: log_beta + est_static.log_z_dynamic,
+        log_flux_dynamic: log_beta + est_dyn.log_z_dynamic,
+        dynamic: est_dyn,
+    })
+}
+
 impl<D> LinebPath<D> {
     /// Evaluate the non-parametric Goswami anharmonic transmission factor
     /// `G(E) = exp(ln G(E))` directly from this path's measured spline
@@ -687,5 +803,48 @@ mod tests {
         let gf_deep = goswami_factor_two_moment(e, v_top, v_react, &quad, 0.005).unwrap();
         assert!(gf_deep.sigma_eff > 500.0);
         assert!((gf_deep.log_g + gf_deep.delta_sigma_dunham).abs() < 1e-12);
+    }
+
+    #[test]
+    fn effective_w2_dynamic_preserves_parabolic_and_eckart_and_damps_drift() {
+        assert_eq!(effective_w2_dynamic(0.0, 0.0), 0.0);
+        let w2_eck = -std::f64::consts::PI / (24.0 * 12.0);
+        assert!((effective_w2_dynamic(w2_eck, w2_eck) - w2_eck).abs() < 1e-15);
+        // Negative drift below w2_top is damped smoothly without changing sign
+        let w2_deep = -0.8;
+        let w2_top = -0.05;
+        let damped = effective_w2_dynamic(w2_deep, w2_top);
+        assert!(damped < 0.0 && damped > w2_deep);
+    }
+
+    #[test]
+    fn goswami_thermal_factor_delegates_to_rgmin_laplace_quad_on_eckart() {
+        // Symmetric Eckart V(s) = sech²(s) with opacity alpha = 12 (hbar = 1/alpha * sqrt(2) * pi -> beta_c = pi * sqrt(2))
+        // In reduced units V_0 = 1, a = 1, m = 1, hbar = sqrt(2)*pi / 12:
+        let alpha = 12.0_f64;
+        let beta_c = 2.0 * alpha;
+        let w2_top = -std::f64::consts::PI * std::f64::consts::PI / (8.0 * alpha);
+        // Exact symmetric Eckart W_0(E) = 2 * alpha * (1 - sqrt(E)) for E in (0, 1], continued linearly above 1
+        let w0 = |e: f64| -> f64 {
+            if e <= 1.0 {
+                2.0 * alpha * (1.0 - e.max(0.0).sqrt())
+            } else {
+                -alpha * (e - 1.0)
+            }
+        };
+        let res = goswami_thermal_factor(
+            1.5 * beta_c,
+            1e-6,
+            4.0,
+            1.0,
+            w2_top,
+            w0,
+            |_| w2_top,
+            &rgmin::laplace_quad::LaplaceQuadOptions::default(),
+        )
+        .expect("thermal goswami on Eckart");
+        assert!((res.log_flux_dynamic - res.log_flux_static).abs() < 1e-12);
+        assert!(res.log_flux_dynamic > res.log_flux_kemble);
+        assert!(res.dynamic.psis_k_hat < 0.7);
     }
 }

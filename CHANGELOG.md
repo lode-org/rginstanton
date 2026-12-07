@@ -1,0 +1,41 @@
+# Changelog
+
+All notable changes to `rginstanton` are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.2.0] - 2026-12-06
+
+### Added
+
+- `rginstanton::goswami::effective_w2_dynamic`: zero-parameter conformal/drift
+  Padé-[1/1] second-period resummation
+  `W_2^dyn(E) = W_2(E) / [1 + max(0, W_{2,‡} - W_2(E))]`, exact through
+  `O(ħ²)`, identical to `W_2(E)` on parabolic and Eckart barriers, and free of
+  the deep-tunnelling cumulant overshoot on rapidly decaying Gaussian barriers.
+- `rginstanton::goswami::goswami_thermal_factor` and `ThermalGoswamiResult`:
+  thermal Boltzmann-weighted Goswami flux integration delegating directly to
+  `rgmin::laplace_quad::integrate_laplace_1d` (Split-Laplace core + arctan
+  tails, Student-`t` PSIS with Zhang–Stephens `k̂`, and Neal doubling slice MCMC
+  with Meng–Wong optimal bridge sampling), placing an automatic interior seam
+  at the barrier energy.
+- Runnable example `examples/goswami_dynamic.rs` benchmarking symmetric Eckart
+  and Gaussian barriers across crossover and deep-tunnelling regimes.
+- Theory documentation (`docs/theory.md`, `docs/orgmode/theory.org`) and
+  diagnostic figure (`docs/_static/goswami-thermal-tiers.svg`) illustrating the
+  conformal/drift resummation and PSIS `k̂` diagnostics.
+
+### Changed
+
+- Upgraded the `rgmin` dependency to `1.1.0` to consume `rgmin::laplace_quad`
+  directly without duplicating generic quadrature or MCMC code.
+
+## [0.1.5] - 2026-12-02
+
+### Added
+
+- Exposed `rgmin` force-driven optimizers across the C ABI and Python bindings.
+- Added non-parametric `rginstanton::goswami` anharmonic transmission factor
+  with desingularized turning-point Abel–WKB quadrature (`W`, `τ_half`, `I_3`,
+  `I_5`) and regularized deep-tunnelling endpoint tails.

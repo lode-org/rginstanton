@@ -15,7 +15,7 @@ The release tag fixes the solver, bindings, and documentation to the same source
 Record the commit used for each calculation alongside its settings and input geometry.
 
 #+begin_src sh
-git clone --branch v0.1.5 --depth 1 https://github.com/lode-org/rginstanton.git
+git clone --branch v0.2.0 --depth 1 https://github.com/lode-org/rginstanton.git
 cd rginstanton
 git rev-parse HEAD
 #+end_src

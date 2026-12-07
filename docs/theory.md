@@ -141,6 +141,14 @@ On a parabolic barrier `Delta sigma` vanishes and `P` reduces to the Kemble prob
 
 The factor refuses an input instead of returning a number it cannot support. It returns `SaddleError::Invalid` for an energy at or outside the interval from `V_R` to `V_b`, for a negative action or a non-positive half period, and for a shape invariant outside 0.05 to 0.98. An endpoint that stops above `E` instead of at a turning point gets an analytic tail added to `W`, `tau_half` and `I_3` (`deep_tunnelling_endpoint_tail`). Each result also names its orbit family: near the barrier top, shallow curved tunnelling, or deep tunnelling.
 
+## Thermal Goswami flux and conformal/drift resummation
+
+When integrating the microcanonical transmission against the Boltzmann factor across crossover and deep-tunnelling temperatures, `goswami_thermal_factor` delegates the energy integral to `rgmin::laplace_quad::integrate_laplace_1d` (placing an automatic Split-Laplace seam at the barrier top and pairing deterministic Gauss–Legendre refinement with Student-`t` PSIS tail diagnostics and Neal doubling slice MCMC + Meng–Wong bridge sampling). To remove the deep-tunnelling cumulant overshoot of static second-order WKB on rapidly decaying Gaussian barriers while remaining exact through `O(hbar^2)` and identical to `W_2` on parabolic and Eckart barriers, `effective_w2_dynamic` applies the zero-parameter conformal/drift Padé-[1/1] resummation `W_2^dyn(E) = W_2(E) / [1 + max(0, W_{2,b} - W_2(E))]`.
+
+![Thermal Goswami flux correction and PSIS k-hat diagnostics comparing static W_2 and conformal/drift W_2^dyn across Eckart and Gaussian barriers.](_static/goswami-thermal-tiers.svg)
+
+*Thermal Goswami log-flux shift relative to uniform Kemble transmission and Vehtari (2024) PSIS tail diagnostic `k_hat` across symmetric Eckart (`alpha = 12`) and Gaussian (`alpha = 12, 6`) barriers. Run `cargo run --release --example goswami_dynamic` and `docs/data/make_goswami_figure.py` to reproduce.*
+
 # Units and conventions
 
 - Coordinates are mass weighted, `q = M^{1/2} x`, and `s` is arc length in `q`. `W` then has units of action, and only `W / hbar` enters the probability.
