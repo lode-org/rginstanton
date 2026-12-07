@@ -44,12 +44,18 @@ html_theme_options = {
     "nav_links": [
         {"title": "Get started", "url": "guide"},
         {"title": "LI-NEB tutorial", "url": "lineb"},
-        {"title": "LI-NEB", "url": "line-neb"},
+        {"title": "GPRidge active", "url": "gpridge-active"},
+        {"title": "Goswami", "url": "goswami"},
         {"title": "Theory", "url": "theory"},
         {"title": "API", "url": "reference"},
         {
             "title": "Ecosystem",
             "children": [
+                {
+                    "title": "gpridge",
+                    "url": "https://github.com/TheochemUI/gpridge",
+                    "summary": "Gaussian-process regression C ABI for atomistic potential surfaces",
+                },
                 {
                     "title": "eOn",
                     "url": "https://eondocs.org",

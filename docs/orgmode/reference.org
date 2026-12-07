@@ -31,6 +31,9 @@ potential in those units.
 | =LinebSession::from_seed= | Clip a supplied path against the target energy to locate both turning sides. |
 | =LinebSession::run= | Advance the optimization to convergence or its step limit. Check the returned status. |
 | =LinebSession::path= | Measure action, period, temperature and phase costs on the optimized band. |
+| =LinebSession::propose_gpridge= | Run multi-pass =TheochemUI/gpridge= active learning over an exact-bit observation archive with physical verification. |
+| =LinebSession::propose_gpridge_with_prior= | Same active-learning loop with an optional =QuadraticPrior= so the GP models only the anharmonic residual. |
+| =hqtst_rate_from_support_hessians= | Compute the harmonic rate from precomputed Cartesian Hessians supplied on a chosen subset of band images. |
 | =continue_from_mep_with_observer= | Follow a descending ladder, observing completed energy levels. |
 | =continue_from_path_with_observer= | Continue an existing path from its recorded energy. |
 | =fixed_energy_action_force= | Return the Cartesian action force with zero endpoint rows for the alternative line-NEB discretization. |
@@ -62,9 +65,12 @@ Use =rginstanton_lineb_solve= for the basic solve. The progressively
 richer entry points =rginstanton_lineb_solve_counted=,
 =rginstanton_lineb_solve_counted_diagnostics=,
 =rginstanton_lineb_solve_counted_orbit=,
-=rginstanton_lineb_solve_counted_turning= and
-=rginstanton_lineb_solve_counted_rate= expose phase counts, curvature
-index, sampled orbit, force-clock turning error and rate breakdown.
+=rginstanton_lineb_solve_counted_turning=,
+=rginstanton_lineb_solve_counted_rate= and
+=rginstanton_lineb_rate_from_hessians= expose phase counts, curvature
+index, sampled orbit, force-clock turning error, rate breakdown, and
+decoupled support-subset Hessian rates (exposed in Python as
+=rginstanton.lineb_rate_from_hessians=).
 Caller-owned output arrays must stay valid throughout the call.
 The header documents capacities and optional null pointers for each call.
 Use =rginstanton_status_name= and =rginstanton_last_error= to report a

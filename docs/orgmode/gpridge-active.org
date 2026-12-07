@@ -1,0 +1,204 @@
+#+TITLE: Active-learning LI-NEB with GPRidge and support-subset Hessians
+#+OPTIONS: toc:nil num:nil
+
+When potential evaluations come from electronic-structure calculations, two
+costs dominate a fixed-energy instanton rate: relaxing the path images to native
+stationarity and building the Cartesian Hessians used in the fluctuation
+determinant. =rginstanton= addresses both through two composable interfaces:
+
+1. Multi-pass active learning over =TheochemUI/gpridge= (C ABI =1.12=–=1.26=) in
+   =LinebSession::propose_gpridge= / =propose_gpridge_with_prior=, which drives
+   the LI-NEB optimizer on a Gaussian-process surrogate and verifies every
+   proposed band directly against the physical potential.
+2. Decoupled support-subset curvature evaluation in
+   =hqtst_rate_from_support_hessians= / =rginstanton_lineb_rate_from_hessians= /
+   =rginstanton.lineb_rate_from_hessians=, which interpolates precomputed
+   Cartesian Hessians supplied on a chosen subset of band images onto an
+   arbitrary bead ring.
+
+* Multi-pass GPRidge active learning
+
+Each outer iteration of =LinebSession::propose_gpridge_with_prior= executes a
+strict acquire-fit-propose-verify loop:
+
+- *Exact-bit archive and bounded local window.* Every evaluated geometry is
+  stored keyed on exact IEEE-754 coordinate bits so repeated geometries are
+  never recomputed. When the archive exceeds =localWindow=, the solver fits the
+  surrogate to the rows nearest the active band.
+- *Judged Cholesky fixed appends.* After the initial hyperparameter fit, new
+  observations whose physical prediction error stays within
+  =judgedAppendSigmas= posterior standard deviations are appended directly to
+  the Cholesky factor via =rginstanton_gp_append_fixed= without refitting
+  hyperparameters. Out-of-distribution observations trigger a clean refit.
+- *Variance-guided OIE acquisition.* Between inner surrogate optimizations,
+  =acquisitionBatch= candidate images with the highest posterior force variance
+  are evaluated on the physical surface inside a per-image =trustRadius=.
+- *Active frozen neighbor culling.* For embedded regions surrounded by fixed
+  substrate atoms, =activeFrozenRadius= passes only frozen atoms within the
+  configured cutoff to the pair-distance descriptor builder.
+- *Optional quadratic prior.* Rust callers can pass a =QuadraticPrior= (for
+  example, a harmonic expansion around a saddle or well) so the GP learns only
+  the anharmonic residual.
+- *Physical gate and held short-circuit.* A proposed band is accepted only
+  after exact physical evaluation shows improved endpoint and perpendicular
+  residuals. If the verified band already satisfies both =opt_tol= and
+  =perp_tol=, =LinebSession::run= short-circuits with zero extra physical steps.
+
+** Tuning noise variance for smooth surfaces
+
+The default GPRidge observation noise (=covarianceNoiseVariance = 1e-4=) is
+conservative for noisy surfaces, but it over-smooths smooth analytic or tightly
+converged electronic-structure gradients. Lowering
+=surrogateGp.covarianceNoiseVariance= to =1e-10= and
+=surrogateGp.jitterVariance= to =1e-12= lets the surrogate interpolate smooth
+forces closely enough to satisfy tight LI-NEB tolerances in a single outer fit.
+
+#+begin_src python
+import json
+import numpy as np
+from rginstanton import lineb_solve
+
+fields = json.dumps({
+    "lineb.searchModel": "gpridge",
+    "surrogateGp.covarianceNoiseVariance": 1e-10,
+    "surrogateGp.jitterVariance": 1e-12,
+    "gpridge.bandExtensions.maxInnerIterations": 1500,
+    "gpridge.bandExtensions.maxOuterIterations": 8,
+    "gpridge.bandExtensions.acquisitionBatch": 4,
+    "gpridge.bandExtensions.localWindow": 48,
+    "gpridge.bandExtensions.judgedAppendSigmas": 2.0,
+    "gpridge.bandExtensions.trustRadius": 0.40,
+    "gpridge.bandExtensions.activeFrozenRadius": 5.5,
+})
+
+result = lineb_solve(
+    surface,
+    seed_positions,
+    atom_masses,
+    energy=0.40,
+    opt_tol=1e-4,
+    perp_tol=1e-4,
+    endpoint_kappa=0.2,
+    linear_seed=True,
+    endpoint_convergence=True,
+    batch_surface=True,
+    resolved_fields_json=fields,
+    atomic_numbers=[1],
+    frozen_atomic_numbers=[6, 6, 6, 6],
+    frozen_positions=[-2.2, 0.0, 0.0, 2.2, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, -2.0, 0.0],
+)
+print(result.action, result.surface_calls["optimization"], result.search_counts)
+#+end_src
+
+On the 3D coupled Eckart benchmark in [[file:../../examples/gpridge_active_lineb.py][examples/gpridge_active_lineb.py]] across
+five target energies ($E / V^\ddagger \in [0.20, 0.60]$), physical FIRE2 needs
+781–1,221 optimizer gradient calls, default-noise GPRidge ($\sigma^2 = 10^{-4}$)
+needs 143–385 calls (2.1×–6.8× fewer), and tight-noise GPRidge
+($\sigma^2 = 10^{-10}$, jitter $10^{-12}$) converges in 33–37 physical
+optimizer calls (23.7×–33.0× fewer) with zero fallback physical steps while
+matching the converged action to six significant figures.
+
+#+begin_export rst
+.. raw:: html
+
+   <figure class="rgi-figure">
+     <img src="_static/gpridge-active-lineb.svg" alt="Physical optimizer gradient call counts and speedup comparing FIRE2, default-noise GPRidge, and tight-noise GPRidge on a 3D coupled Eckart barrier." width="100%" />
+     <figcaption>Physical optimizer gradient calls (a) and call-reduction factor relative to FIRE2 (b) on the 3D coupled Eckart benchmark (<code>examples/gpridge_active_lineb.py</code>, 11 images, tolerance <code>1e-4</code>). Data: <code>docs/data/gpridge_active_benchmark.tsv</code>, drawn by <code>docs/data/make_gpridge_active_figures.py</code>.</figcaption>
+   </figure>
+
+#+end_export
+
+| =E / V^\ddagger= | FIRE2 calls | GPRidge ($\sigma^2=10^{-4}$) | GPRidge ($\sigma^2=10^{-10}$) | Tight speedup | Action $W$ |
+|------------------+-------------+------------------------------+-------------------------------+---------------+------------|
+| 0.20 | 825 | 385 | 33 | 25.0× | 2.460972 |
+| 0.30 | 836 | 143 | 33 | 25.3× | 2.013254 |
+| 0.40 | 781 | 341 | 33 | 23.7× | 1.635737 |
+| 0.50 | 1045 | 169 | 37 | 28.2× | 1.303177 |
+| 0.60 | 1221 | 180 | 37 | 33.0× | 1.002618 |
+
+* Decoupled support-subset Hessian rates
+
+When a band has =N= images and =D= mobile Cartesian degrees of freedom, full
+finite-difference image curvature requires =2 N D= displaced gradient
+evaluations. Often the Hessians are evaluated in parallel outside the path
+solver (for example, across an HPC Slurm array), or only on a sparse subset of
+support images spanning the endpoints, turning-point neighbors, and barrier
+crest.
+
+=rginstanton.lineb_rate_from_hessians= (Rust
+=hqtst_rate_from_support_hessians=, C ABI =rginstanton_lineb_rate_from_hessians=)
+accepts precomputed Cartesian Hessians of shape =(len(support_indices), 3*N_atoms, 3*N_atoms)=
+together with their strictly increasing zero-based =support_indices= (which must
+include both endpoints =0= and =n_images - 1=), mass-weights and interpolates
+them onto the =beads= imaginary-time ring, and returns the exact same rate and
+mode-index diagnostics as an inline rate calculation.
+
+#+begin_src python
+from rginstanton import lineb_rate_from_hessians
+
+supports = [0, 1, 3, 5, 7, 9, 10]
+rate = lineb_rate_from_hessians(
+    surface,
+    converged_positions,
+    atom_masses,
+    energy=0.25,
+    beads=64,
+    hessians=precomputed_hessians[supports],
+    support_indices=supports,
+    batch_surface=True,
+)
+print(rate.log_rate_over_reactant, rate.negative_modes, rate.modes)
+#+end_src
+
+On the anharmonic bath-coupled Eckart benchmark in
+[[file:../../examples/support_subset_hessians.py][examples/support_subset_hessians.py]] (11 images, 64 beads, $E / V^\ddagger \in [0.15, 0.55]$),
+support placement near the turning points controls accuracy far more strongly
+than raw support count:
+
+- Retaining the immediate turning-point neighbors (=1= and =9=) in a 7-support
+  schedule =[0, 1, 3, 5, 7, 9, 10]= cuts curvature gradients by 36% (=14D= vs
+  =22D=) while keeping relative rate error between 0.016% ($E = 0.55$) and
+  1.09% ($E = 0.15$) with =negative_modes = 1= at every energy.
+- At moderate tunneling ($E \ge 0.40$), the 9-support schedule
+  =[0, 1, 2, 4, 5, 6, 8, 9, 10]= agrees with full 11-image curvature to
+  0.002%–0.15%.
+- Dropping the turning-point neighbors (=[0, 3, 5, 7, 10]=) degrades accuracy
+  by up to 80% at deep tunneling and loses the unstable mode
+  (=negative_modes = 0=) at $E = 0.15$.
+
+#+begin_export rst
+.. raw:: html
+
+   <figure class="rgi-figure">
+     <img src="_static/support-subset-hessians.svg" alt="Relative rate error versus support placement and curvature gradient cost across 5- to 11-support Hessian schedules on a coupled Eckart benchmark." width="100%" />
+     <figcaption>Relative rate error against full 11-image curvature on a 64-bead ring (a) and curvature gradient cost per Cartesian degree of freedom versus worst-case error (b) for the coupled Eckart bath benchmark (<code>examples/support_subset_hessians.py</code>). Data: <code>docs/data/support_subset_hessians.tsv</code>, drawn by <code>docs/data/make_gpridge_active_figures.py</code>.</figcaption>
+   </figure>
+
+#+end_export
+
+* Key configuration reference
+
+| Key (=resolved_fields_json=) | Type | Role |
+|------------------------------+------+------|
+| =lineb.searchModel= | string | Set to ="gpridge"= to enable the active-learning surrogate. |
+| =surrogateGp.covarianceNoiseVariance= | float | Observation noise variance $\sigma^2$; use =1e-10= for tight smooth forces. |
+| =surrogateGp.jitterVariance= | float | Cholesky diagonal jitter; use =1e-12= alongside tight noise. |
+| =surrogateGp.maxIterations= | int | Hyperparameter optimization iteration cap. |
+| =gpridge.bandExtensions.maxInnerIterations= | int | Surrogate LI-NEB steps per outer proposal (=1000=–=2000= typical). |
+| =gpridge.bandExtensions.maxOuterIterations= | int | Maximum acquire-fit-propose rounds before physical fallback. |
+| =gpridge.bandExtensions.acquisitionBatch= | int | High-variance images queried physically per outer round. |
+| =gpridge.bandExtensions.localWindow= | int | Maximum nearest archive observations passed to a local GP fit. |
+| =gpridge.bandExtensions.judgedAppendSigmas= | float | Error threshold (in posterior $\sigma$) for rank-1 Cholesky appends without refit. |
+| =gpridge.bandExtensions.trustRadius= | float | Maximum per-image surrogate displacement per outer step. |
+| =gpridge.bandExtensions.activeFrozenRadius= | float | Cutoff radius (input length units) selecting nearby fixed reference atoms. |
+
+* Running the examples
+
+#+begin_src sh
+python examples/gpridge_active_lineb.py --tsv docs/data/gpridge_active_benchmark.tsv
+python examples/support_subset_hessians.py --tsv docs/data/support_subset_hessians.tsv
+python docs/data/make_gpridge_active_figures.py \
+  docs/data/gpridge_active_benchmark.tsv \
+  docs/data/support_subset_hessians.tsv \
+  docs/_static
+#+end_src

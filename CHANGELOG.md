@@ -5,6 +5,28 @@ All notable changes to `rginstanton` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-12-07
+
+### Added
+
+- Full Org-mode manual tutorial and Markdown overview for multi-pass
+  `TheochemUI/gpridge` active-learning LI-NEB and decoupled support-subset
+  Hessian rates (`docs/orgmode/gpridge-active.org`, `docs/gpridge-active.md`),
+  linked from `docs/orgmode/index.org`, `docs/orgmode/guide.org`,
+  `docs/orgmode/reference.org`, `docs/conf.py`, and `README.md`.
+- Runnable synthetic benchmark examples (`examples/gpridge_active_lineb.py`
+  and `examples/support_subset_hessians.py`), measured TSV datasets
+  (`docs/data/gpridge_active_benchmark.tsv`, `docs/data/support_subset_hessians.tsv`),
+  and plotting script (`docs/data/make_gpridge_active_figures.py`) rendering
+  `docs/_static/gpridge-active-lineb.{svg,png}` and
+  `docs/_static/support-subset-hessians.{svg,png}`.
+
+### Changed
+
+- Updated documentation version pins and navigation links across `docs/orgmode/`
+  and `docs/conf.py` to include both `gpridge-active` and `goswami` pages and
+  link `TheochemUI/gpridge` in the Ecosystem menu.
+
 ## [0.3.0] - 2026-12-06
 
 ### Added
