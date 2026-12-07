@@ -396,6 +396,23 @@ rginstanton_status_t rginstanton_lineb_solve_configured_optimizer(const rginstan
                                        const int32_t *frozen_atomic_numbers, const double *frozen_positions,
                                        rginstanton_lineb_search_diagnostics_t *search);
 
+/** Evaluate the harmonic quantum TST rate on an already-converged path using
+ * externally supplied Cartesian Hessians at a strictly increasing subset of
+ * image indices `support_indices` (containing 0 and n_images - 1). `hessians`
+ * holds `n_supports * dof * dof` row-major doubles (`dof = 3 * n_atoms`). */
+rginstanton_status_t rginstanton_lineb_rate_from_hessians(const rginstanton_lineb_config_t *cfg,
+                                       int64_t n_images, int64_t n_atoms,
+                                       const double *positions,
+                                       const double *atom_masses,
+                                       int32_t molecular, double energy,
+                                       int64_t beads, int64_t n_supports,
+                                       const int64_t *support_indices,
+                                       const double *hessians,
+                                       rginstanton_surface_fn surface, void *user,
+                                       uint32_t options,
+                                       rginstanton_lineb_result_t *out,
+                                       int64_t *negative_modes, int64_t *modes);
+
 #ifdef __cplusplus
 }
 #endif

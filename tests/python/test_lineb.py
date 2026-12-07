@@ -7,7 +7,7 @@ import math
 import numpy as np
 import pytest
 
-from rginstanton import LinebResult, lineb_solve
+from rginstanton import LinebResult, lineb_rate_from_hessians, lineb_solve
 
 
 def eckart(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -358,3 +358,118 @@ def test_rgmin_method_validation_errors():
         )
     with pytest.raises(RuntimeError, match="lbfgs_h0"):
         lineb_solve(eckart, positions, np.ones(1), energy, tol, tol, method="fire2", lbfgs_h0=0.2)
+
+
+def test_lineb_rate_from_hessians_matches_full_interpolated_rate():
+    positions, energy, tol = eckart_seed()
+    masses = np.array([1.0], dtype=np.float64)
+
+    def confined(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        row = np.ascontiguousarray(x, dtype=np.float64).reshape(-1, 3)
+        e = np.empty(len(row), dtype=np.float64)
+        g = np.zeros_like(row)
+        for i in range(len(row)):
+            s = 1.0 / math.cosh(row[i, 0])
+            e[i] = s * s + row[i, 1] ** 2 + 2.0 * row[i, 2] ** 2
+            g[i, 0] = -2.0 * s * s * math.tanh(row[i, 0])
+            g[i, 1] = 2.0 * row[i, 1]
+            g[i, 2] = 4.0 * row[i, 2]
+        return e, g
+
+    full = lineb_solve(
+        confined,
+        positions,
+        masses,
+        energy,
+        tol,
+        tol,
+        max_steps=600,
+        beads=16,
+        interpolated_hessian=True,
+        batch_surface=True,
+    )
+    opt_pos = np.asarray(full.positions, dtype=np.float64)
+    all_supports = list(range(len(opt_pos)))
+    all_hessians = np.zeros((len(all_supports), 3, 3), dtype=np.float64)
+    for k, idx in enumerate(all_supports):
+        x0 = opt_pos[idx, 0]
+        s = 1.0 / math.cosh(x0)
+        t = math.tanh(x0)
+        all_hessians[k, 0, 0] = 4.0 * s * s * t * t - 2.0 * s**4
+        all_hessians[k, 1, 1] = 2.0
+        all_hessians[k, 2, 2] = 4.0
+
+    exact = lineb_rate_from_hessians(
+        confined,
+        opt_pos,
+        masses,
+        energy,
+        16,
+        all_hessians,
+        support_indices=all_supports,
+        batch_surface=True,
+    )
+    assert exact.negative_modes == full.negative_modes == 1
+    assert exact.modes == full.modes
+    assert exact.log_rate_over_reactant == pytest.approx(full.log_rate_over_reactant, abs=2e-2)
+    assert exact.rate_calls == 16 < full.rate_calls
+
+    supports = [0, 2, 4, 6, 8]
+    sub = lineb_rate_from_hessians(
+        confined,
+        opt_pos,
+        masses,
+        energy,
+        16,
+        all_hessians[supports],
+        support_indices=supports,
+        batch_surface=True,
+    )
+    assert sub.negative_modes == full.negative_modes == 1
+    assert sub.modes == full.modes
+    assert sub.log_rate_over_reactant == pytest.approx(full.log_rate_over_reactant, abs=1e-1)
+    assert sub.rate_calls == 16 < full.rate_calls
+
+
+def test_gpridge_multipass_oie_active_learning_python():
+    import json
+
+    positions, energy, tol = eckart_seed()
+    masses = np.array([1.0], dtype=np.float64)
+    fields = json.dumps(
+        {
+            "lineb.searchModel": "gpridge",
+            "gpridge.bandExtensions.maxOuterIterations": 6,
+            "gpridge.bandExtensions.acquisitionBatch": 2,
+            "gpridge.bandExtensions.localWindow": 32,
+            "gpridge.bandExtensions.judgedAppendSigmas": 2.0,
+            "gpridge.bandExtensions.trustRadius": 0.35,
+            "gpridge.bandExtensions.activeFrozenRadius": 5.0,
+        }
+    )
+    try:
+        res = lineb_solve(
+            eckart,
+            positions,
+            masses,
+            energy,
+            tol,
+            tol,
+            max_steps=400,
+            beads=0,
+            method="fire2",
+            fire_variant="guenole2020",
+            resolved_fields_json=fields,
+            atomic_numbers=[1],
+            frozen_atomic_numbers=[8, 7],
+            frozen_positions=[-2.5, 0.0, 0.0, 2.5, 0.0, 0.0],
+        )
+    except RuntimeError as exc:
+        if "without GPRidge" in str(exc) or "GPRIDGE_UNAVAILABLE" in str(exc):
+            pytest.skip("wheel built without RGINSTANTON_GPRIDGE=ON")
+        raise
+    assert math.isfinite(res.action)
+    assert res.search_counts["model_fits"] >= 1
+    assert res.surface_calls["total"] > 0
+
+

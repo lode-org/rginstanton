@@ -328,16 +328,101 @@ pub fn hqtst_rate_from_image_hessians<S: PointSurface>(
     beads: usize,
     cartesian_hessians: &[Array2<f64>],
 ) -> Result<HqtstRate, SaddleError> {
-    if cartesian_hessians.len() != path.weighted.nrows() {
+    let support_indices: Vec<usize> = (0..path.weighted.nrows()).collect();
+    hqtst_rate_from_support_hessians(surface, path, beads, &support_indices, cartesian_hessians)
+}
+
+/// Interpolate independently measured Cartesian energy Hessians evaluated at a
+/// strictly increasing subset `support_indices` of the ordered LI-NEB images
+/// (containing both endpoints `0` and `n_images - 1`) onto all ring beads.
+#[cfg(any(test, feature = "lineb-interpolated-hessian"))]
+pub fn hqtst_rate_from_support_hessians<S: PointSurface>(
+    surface: &S,
+    path: &LinebPath<impl Sized>,
+    beads: usize,
+    support_indices: &[usize],
+    cartesian_hessians: &[Array2<f64>],
+) -> Result<HqtstRate, SaddleError> {
+    validate_support_indices(support_indices, path.weighted.nrows())?;
+    if cartesian_hessians.len() != support_indices.len() {
         return Err(SaddleError::Shape(
-            "one Cartesian Hessian per path image is required".into(),
+            "one Cartesian Hessian per curvature support index is required".into(),
         ));
     }
     let weighted = cartesian_hessians
         .iter()
         .map(|h| weight_cartesian_hessian(h, &path.masses))
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(interpolated_rate(surface, path, beads, &weighted, None, 0, false)?.0)
+    Ok(interpolated_rate_on_supports(
+        surface,
+        path,
+        beads,
+        support_indices,
+        &weighted,
+        None,
+        0,
+        false,
+    )?
+    .0)
+}
+
+/// Evaluate finite-difference Hessians ONLY at `support_indices` (containing
+/// `0` and `n_images - 1`), cubically interpolate them in chord parameter onto
+/// all ring beads, and compute the harmonic quantum TST rate.
+#[cfg(any(test, feature = "lineb-interpolated-hessian"))]
+pub fn hqtst_rate_interpolated_hessian_supports<S: PointSurface>(
+    surface: &S,
+    path: &LinebPath<impl Sized>,
+    beads: usize,
+    support_indices: &[usize],
+    step: Option<f64>,
+    return_orbit: bool,
+) -> Result<(HqtstRate, Option<LinebRateOrbit>), SaddleError> {
+    validate_support_indices(support_indices, path.weighted.nrows())?;
+    let step = match step {
+        Some(step) => step,
+        None => coordinate_scale(path.weighted.iter().copied())?,
+    };
+    if !step.is_finite() || step <= 0.0 {
+        return Err(SaddleError::Invalid(
+            "the image Hessian displacement must be finite and positive".into(),
+        ));
+    }
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let counted = crate::lineb::Counted {
+        surface,
+        calls: &calls,
+    };
+    let mut hessians = Vec::with_capacity(support_indices.len());
+    for &idx in support_indices {
+        let cartesian = path.masses.to_cartesian(path.weighted.row(idx))?;
+        let block = cartesian_image_hessian(&counted, cartesian.view(), step)?;
+        hessians.push(weight_cartesian_hessian(&block, &path.masses)?);
+    }
+    interpolated_rate_on_supports(
+        surface,
+        path,
+        beads,
+        support_indices,
+        &hessians,
+        Some(step),
+        calls.load(Ordering::Relaxed),
+        return_orbit,
+    )
+}
+
+#[cfg(any(test, feature = "lineb-interpolated-hessian"))]
+fn validate_support_indices(support_indices: &[usize], n_images: usize) -> Result<(), SaddleError> {
+    if support_indices.len() < 2
+        || support_indices[0] != 0
+        || *support_indices.last().unwrap() + 1 != n_images
+        || support_indices.windows(2).any(|w| w[1] <= w[0])
+    {
+        return Err(SaddleError::Invalid(
+            "curvature support_indices must be strictly increasing from 0 to n_images - 1".into(),
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
@@ -350,13 +435,42 @@ fn interpolated_rate<S: PointSurface>(
     setup_evaluations: usize,
     return_orbit: bool,
 ) -> Result<(HqtstRate, Option<LinebRateOrbit>), SaddleError> {
+    let support_indices: Vec<usize> = (0..path.weighted.nrows()).collect();
+    interpolated_rate_on_supports(
+        surface,
+        path,
+        beads,
+        &support_indices,
+        hessians,
+        step,
+        setup_evaluations,
+        return_orbit,
+    )
+}
+
+#[cfg(any(test, feature = "lineb-interpolated-hessian"))]
+#[allow(clippy::too_many_arguments)]
+fn interpolated_rate_on_supports<S: PointSurface>(
+    surface: &S,
+    path: &LinebPath<impl Sized>,
+    beads: usize,
+    support_indices: &[usize],
+    hessians: &[Array2<f64>],
+    step: Option<f64>,
+    setup_evaluations: usize,
+    return_orbit: bool,
+) -> Result<(HqtstRate, Option<LinebRateOrbit>), SaddleError> {
     let replicas = path::replicas(path.weighted.view(), &path.time_table, beads)?;
     let kappa = spring_constant(replicas.period, path.hbar, beads)?;
     let curve =
         Curve::with_end_tangents(path.weighted.view(), path.time_table.end_tangents.as_ref())?;
+    let support_knots: Vec<f64> = support_indices
+        .iter()
+        .map(|&idx| curve.knots()[idx])
+        .collect();
     let blocks = interpolated_blocks(
         hessians,
-        curve.knots(),
+        &support_knots,
         &replicas.parameter,
         replicas.weighted.ncols(),
         kappa,

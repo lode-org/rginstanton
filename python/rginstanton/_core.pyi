@@ -116,3 +116,8 @@ def lineb_solve(surface: Callable[..., tuple[numpy.typing.NDArray[numpy.float64]
     """
     Fixed-energy LI-NEB path and optional harmonic rate. positions is (n_images, 3N). atom_masses is one positive mass per atom; molecular=False expands them to coordinates, molecular=True aligns the free molecule. The default callback receives one image. With batch_surface=True, surface(x) receives (rows, 3N) and returns (rows,) energies and (rows, 3N) gradients in input order. Call counts count geometries. beads=0 skips the rate and leaves log_rate_over_reactant as NaN. A calculator exception propagates. An unconverged search raises with the C status.
     """
+
+def lineb_rate_from_hessians(surface: Callable[..., tuple[numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64]]], positions: numpy.typing.NDArray[numpy.float64], atom_masses: numpy.typing.NDArray[numpy.float64], energy: float, beads: int, hessians: numpy.typing.NDArray[numpy.float64], support_indices: Sequence[int] | None = None, molecular: bool = False, hbar: float = 1.0, boltzmann: float = 1.0, quadrature_pairs: int = 4, interpolated_force_clock: bool = False, batch_surface: bool = False, adjacent_alignment: bool = False) -> LinebResult:
+    """
+    Evaluate the harmonic quantum TST rate on a converged path using externally supplied Cartesian Hessians at support_indices (containing 0 and n_images - 1).
+    """

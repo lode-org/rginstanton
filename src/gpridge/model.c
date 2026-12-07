@@ -5,16 +5,22 @@
 #endif
 #include <math.h>
 #include <stddef.h>
+#include <stdlib.h>
 
-/* The installed C header determines both configuration layouts. */
+/* The installed C header determines both configuration layouts and ABI minor. */
 gpr_model_t rginstanton_gp_create(int n, const int *numbers, const int *types, const int *frozen,
-                                  const double *positions, const double *parameters, int max_iterations) {
+                                  const double *positions, const double *parameters,
+                                  int max_iterations, int prefer_cholesky,
+                                  double active_frozen_radius) {
     if (GPR_ABI_CHECK() != 0) return NULL;
     gpr_atoms_config_t ac = gpr_atoms_simple(n);
     ac.is_frozen = frozen;
     ac.atomic_nrs = numbers;
     ac.atom_types = types;
     ac.positions = positions;
+    if (isfinite(active_frozen_radius) && active_frozen_radius > 0.0) {
+        ac.actdist_fro = active_frozen_radius;
+    }
     gpr_atoms_t atoms = gpr_atoms_create(&ac);
     if (!atoms) return NULL;
     gpr_model_config_t cfg = gpr_model_config_defaults();
@@ -27,6 +33,122 @@ gpr_model_t rginstanton_gp_create(int n, const int *numbers, const int *types, c
     gpr_model_t model = gpr_model_create(GPR_MODEL_GP);
     int status = model ? gpr_model_init(model, &cfg, atoms) : -1;
     gpr_atoms_destroy(atoms);
-    if (status != 0) { gpr_model_destroy(model); return NULL; }
+    if (status != 0) {
+        gpr_model_destroy(model);
+        return NULL;
+    }
+#if defined(GPR_C_ABI_MINOR) && GPR_C_ABI_MINOR >= 18
+    if (prefer_cholesky) {
+        /* gpr_hssvd_backend_t: 2 selects the dense Cholesky posterior,
+         * which supports O(n^2) rank-k bordered appends at fixed hyperparameters. */
+        (void)gpr_model_set_hssvd_backend(model, 2);
+    }
+#else
+    (void)prefer_cholesky;
+#endif
     return model;
+}
+
+int rginstanton_gp_append_fixed(gpr_model_t model, const double *x, size_t nx, const double *e,
+                                size_t ne, const double *g, size_t ng, int n_new, int dof) {
+#if defined(GPR_C_ABI_MINOR) && GPR_C_ABI_MINOR >= 13
+    return gpr_model_append_fixed_checked(model, x, nx, e, ne, g, ng, n_new, dof);
+#else
+    (void)model;
+    (void)x;
+    (void)nx;
+    (void)e;
+    (void)ne;
+    (void)g;
+    (void)ng;
+    (void)n_new;
+    (void)dof;
+    return -10; /* GPR_ERR_UNSUPPORTED */
+#endif
+}
+
+int rginstanton_gp_predict_batch(gpr_model_t model, const double *x, size_t nx, double *e,
+                                 size_t ne, double *g, size_t ng, double *var_e, size_t nve,
+                                 double *var_g, size_t nvg, int n_queries, int dof) {
+#if defined(GPR_C_ABI_MINOR) && GPR_C_ABI_MINOR >= 11
+    return gpr_model_predict_batch_checked(model, x, nx, e, ne, g, ng, var_e, nve, var_g, nvg,
+                                           n_queries, dof);
+#else
+    (void)nx;
+    (void)ne;
+    (void)ng;
+    (void)nve;
+    (void)nvg;
+    return gpr_model_predict_batch(model, x, e, g, var_e, var_g, n_queries, dof);
+#endif
+}
+
+int rginstanton_gp_posterior_variance_batch(gpr_model_t model, const double *x, size_t nx,
+                                            double *var_e, size_t nve, double *var_g, size_t nvg,
+                                            int n_queries, int dof) {
+#if defined(GPR_C_ABI_MINOR) && GPR_C_ABI_MINOR >= 20
+    gpr_derivative_options_t opts = gpr_derivative_options_defaults();
+    gpr_derivative_report_t rep = {0};
+    rep.struct_size = sizeof(rep);
+    return gpr_model_posterior_variance_batch_checked(model, &opts, x, nx, n_queries, dof, var_e,
+                                                      nve, var_g, nvg, &rep);
+#else
+    double *tmp_e = (double *)calloc((size_t)n_queries, sizeof(double));
+    double *tmp_g = (double *)calloc((size_t)n_queries * (size_t)dof, sizeof(double));
+    if (!tmp_e || !tmp_g) {
+        free(tmp_e);
+        free(tmp_g);
+        return -5;
+    }
+    int rc = rginstanton_gp_predict_batch(model, x, nx, tmp_e, (size_t)n_queries, tmp_g,
+                                          (size_t)n_queries * (size_t)dof, var_e, nve, var_g, nvg,
+                                          n_queries, dof);
+    free(tmp_e);
+    free(tmp_g);
+    return rc;
+#endif
+}
+
+int rginstanton_gp_mean_hessian_batch(gpr_model_t model, const double *x, size_t nx, double *h,
+                                      size_t nh, int n_points, int dof) {
+#if defined(GPR_C_ABI_MINOR) && GPR_C_ABI_MINOR >= 20
+    gpr_derivative_options_t opts = gpr_derivative_options_defaults();
+    gpr_derivative_report_t rep = {0};
+    rep.struct_size = sizeof(rep);
+    return gpr_model_mean_hessian_batch_checked(model, &opts, x, nx, n_points, dof, h, nh, NULL, 0,
+                                                &rep);
+#else
+    (void)nx;
+    (void)nh;
+    const size_t stride = (size_t)dof * (size_t)dof;
+    for (int i = 0; i < n_points; ++i) {
+        int rc = gpr_model_predict_hessian(model, x + (size_t)i * (size_t)dof, h + (size_t)i * stride,
+                                           dof);
+        if (rc != 0) return rc;
+    }
+    return 0;
+#endif
+}
+
+int rginstanton_gp_hessian_trace_variance(gpr_model_t model, const double *x, size_t nx,
+                                          const double *a, size_t na, double *var_out,
+                                          size_t n_var, int n_points, int dof) {
+#if defined(GPR_C_ABI_MINOR) && GPR_C_ABI_MINOR >= 20
+    gpr_derivative_options_t opts = gpr_derivative_options_defaults();
+    gpr_derivative_report_t rep = {0};
+    rep.struct_size = sizeof(rep);
+    return gpr_model_hessian_trace_variance_checked(model, &opts, x, nx, n_points, dof, a, na,
+                                                    var_out, n_var, &rep);
+#else
+    (void)model;
+    (void)x;
+    (void)nx;
+    (void)a;
+    (void)na;
+    (void)var_out;
+    (void)n_var;
+    (void)n_points;
+    (void)dof;
+    return -10; /* GPR_ERR_UNSUPPORTED */
+#endif
 }

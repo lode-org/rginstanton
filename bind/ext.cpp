@@ -356,6 +356,101 @@ LinebResultPy lineb_solve_python(nb::callable fn, Matrix positions, Vector atom_
   return out;
 }
 
+using Tensor3 = nb::ndarray<const double, nb::ndim<3>, nb::c_contig, nb::device::cpu>;
+
+LinebResultPy lineb_rate_from_hessians_python(
+    nb::callable fn, Matrix positions, Vector atom_masses, double energy, std::int64_t beads,
+    Tensor3 hessians, std::optional<std::vector<std::int64_t>> support_indices,
+    bool molecular, double hbar, double boltzmann, std::int64_t quadrature_pairs,
+    bool interpolated_force_clock, bool batch_surface, bool adjacent_alignment) {
+  const std::int64_t n_images = static_cast<std::int64_t>(positions.shape(0));
+  const std::int64_t n_atoms = static_cast<std::int64_t>(atom_masses.shape(0));
+  const std::size_t dof = static_cast<std::size_t>(3 * n_atoms);
+  if (n_images < 3 || n_atoms <= 0 || beads < 2) {
+    throw nb::value_error("lineb_rate_from_hessians needs >= 3 images, >= 1 atom, and >= 2 beads");
+  }
+  if (positions.shape(1) != dof) {
+    throw nb::value_error("positions must be shaped (n_images, 3 * n_atoms)");
+  }
+  if (adjacent_alignment && !molecular) {
+    throw nb::value_error("adjacent_alignment requires molecular=True");
+  }
+  const std::int64_t n_supports = static_cast<std::int64_t>(hessians.shape(0));
+  if (n_supports < 2 || hessians.shape(1) != dof || hessians.shape(2) != dof) {
+    throw nb::value_error("hessians must be shaped (n_supports, 3 * n_atoms, 3 * n_atoms)");
+  }
+  std::vector<std::int64_t> supports;
+  if (support_indices) {
+    supports = *support_indices;
+  } else {
+    if (n_supports != n_images) {
+      throw nb::value_error("support_indices is required when len(hessians) != n_images");
+    }
+    supports.resize(static_cast<std::size_t>(n_images));
+    for (std::int64_t i = 0; i < n_images; ++i) supports[static_cast<std::size_t>(i)] = i;
+  }
+  if (static_cast<std::int64_t>(supports.size()) != n_supports) {
+    throw nb::value_error("support_indices length must match hessians.shape[0]");
+  }
+  rginstanton_lineb_config_t cfg{};
+  const rginstanton_status_t defaults = rginstanton_lineb_config_default(1e-3, 1e-3, &cfg);
+  if (defaults != RGINSTANTON_OK) {
+    throw nb::value_error(rginstanton_status_name(defaults));
+  }
+  cfg.hbar = hbar;
+  cfg.boltzmann = boltzmann;
+  cfg.quadrature_pairs = quadrature_pairs;
+
+  const std::size_t count = static_cast<std::size_t>(n_images) * dof;
+  const std::vector<double> pos(positions.data(), positions.data() + count);
+  const std::vector<double> masses(atom_masses.data(), atom_masses.data() + n_atoms);
+  const std::vector<double> h_buf(hessians.data(),
+                                  hessians.data() + static_cast<std::size_t>(n_supports) * dof * dof);
+  rginstanton_lineb_result_t result{};
+  std::int64_t negative_modes = -1, modes = -1;
+  rgbind::CallContext ctx;
+  SurfaceCallback state{&fn, &ctx};
+  rginstanton_status_t status = RGINSTANTON_OK;
+  {
+    nb::gil_scoped_release release;
+    const uint32_t options =
+        (interpolated_force_clock ? RGINSTANTON_LINEB_INTERPOLATED_FORCE_CLOCK : 0u) |
+        (batch_surface ? RGINSTANTON_LINEB_BATCH_SURFACE : 0u);
+    const int32_t mass_mode =
+        molecular ? (adjacent_alignment ? RGINSTANTON_LINEB_MASSES_MOLECULE_ADJACENT
+                                        : RGINSTANTON_LINEB_MASSES_MOLECULE)
+                  : RGINSTANTON_LINEB_MASSES_COORDINATES;
+    status = rginstanton_lineb_rate_from_hessians(
+        &cfg, n_images, n_atoms, pos.data(), masses.data(), mass_mode, energy, beads, n_supports,
+        supports.data(), h_buf.data(), python_surface, &state, options, &result, &negative_modes,
+        &modes);
+  }
+  if (ctx.has_error()) {
+    ctx.rethrow_if_set();
+  }
+  if (status != RGINSTANTON_OK) {
+    if (!state.error.empty()) throw std::invalid_argument(state.error);
+    throw std::runtime_error(std::string(rginstanton_status_name(status)) + ": " +
+                             rginstanton_last_error());
+  }
+  LinebResultPy out;
+  out.positions = pos;
+  out.n_images = n_images;
+  out.n_atoms = n_atoms;
+  out.action = result.action;
+  out.half_period = result.half_period;
+  out.half_period_dynamics = result.half_period_dynamics;
+  out.temperature = result.temperature;
+  out.temperature_dynamics = result.temperature_dynamics;
+  out.log_rate_over_reactant = result.log_rate_over_reactant;
+  out.measure_calls = result.measure_calls;
+  out.dynamics_calls = result.dynamics_calls;
+  out.rate_calls = result.rate_calls;
+  if (negative_modes >= 0) out.negative_modes = negative_modes;
+  if (modes >= 0) out.modes = modes;
+  return out;
+}
+
 } // namespace
 
 NB_MODULE(_core, m) {
@@ -484,4 +579,15 @@ NB_MODULE(_core, m) {
       "and (rows, 3N) gradients in input order. Call counts count geometries. "
       "beads=0 skips the rate and leaves log_rate_over_reactant as NaN. A calculator exception "
       "propagates. An unconverged search raises with the C status.");
+
+  m.def(
+      "lineb_rate_from_hessians", &lineb_rate_from_hessians_python, nb::arg("surface"),
+      nb::arg("positions").noconvert(), nb::arg("atom_masses").noconvert(), nb::arg("energy"),
+      nb::arg("beads"), nb::arg("hessians").noconvert(), nb::arg("support_indices") = nb::none(),
+      nb::arg("molecular") = false, nb::arg("hbar") = 1.0, nb::arg("boltzmann") = 1.0,
+      nb::arg("quadrature_pairs") = static_cast<std::int64_t>(4),
+      nb::arg("interpolated_force_clock") = false, nb::arg("batch_surface") = false,
+      nb::arg("adjacent_alignment") = false,
+      "Evaluate the harmonic quantum TST rate on a converged path using externally supplied "
+      "Cartesian Hessians at support_indices (containing 0 and n_images - 1).");
 }

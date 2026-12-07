@@ -97,8 +97,9 @@ pub use optimize::{
 pub use rate::{HqtstRate, LinebRateOrbit, hqtst_rate, hqtst_rate_with_orbit};
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
 pub use rate::{
-    cartesian_image_hessian, hqtst_rate_from_image_hessians, hqtst_rate_interpolated_hessian,
-    hqtst_rate_interpolated_hessian_observed, hqtst_rate_interpolated_hessian_with_step,
+    cartesian_image_hessian, hqtst_rate_from_image_hessians, hqtst_rate_from_support_hessians,
+    hqtst_rate_interpolated_hessian, hqtst_rate_interpolated_hessian_observed,
+    hqtst_rate_interpolated_hessian_supports, hqtst_rate_interpolated_hessian_with_step,
 };
 
 use std::sync::atomic::{AtomicUsize, Ordering};

@@ -1547,3 +1547,187 @@ unsafe fn solve_inner(
         Err(err) => fail(&err),
     }
 }
+
+/// Evaluate the harmonic quantum TST rate on a converged band using externally
+/// supplied Cartesian Hessians at `support_indices` (containing `0` and
+/// `n_images - 1`).
+///
+/// # Safety
+/// All non-null pointers (`cfg`, `positions`, `atom_masses`, `support_indices`,
+/// `hessians`, `out`, and optionally `negative_modes`/`modes`) must be valid
+/// for reads/writes of their documented lengths for the duration of the call.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn rginstanton_lineb_rate_from_hessians(
+    cfg: *const RginstantonLinebConfig,
+    n_images: i64,
+    n_atoms: i64,
+    positions: *const f64,
+    atom_masses: *const f64,
+    molecular: i32,
+    energy: f64,
+    beads: i64,
+    n_supports: i64,
+    support_indices: *const i64,
+    hessians: *const f64,
+    surface: Option<RginstantonSurfaceFn>,
+    user: *mut c_void,
+    options: u32,
+    out: *mut RginstantonLinebResult,
+    negative_modes: *mut i64,
+    modes: *mut i64,
+) -> i32 {
+    clear_last_error();
+    let mut neg_out = unsafe { negative_modes.as_mut() };
+    let mut modes_out = unsafe { modes.as_mut() };
+    if let Some(v) = neg_out.as_deref_mut() {
+        *v = -1;
+    }
+    if let Some(v) = modes_out.as_deref_mut() {
+        *v = -1;
+    }
+    if cfg.is_null()
+        || positions.is_null()
+        || atom_masses.is_null()
+        || support_indices.is_null()
+        || hessians.is_null()
+    {
+        return reject(
+            RGINSTANTON_INVALID_PARAMETER,
+            "required rate configuration, position, mass, support index or Hessian pointer is null",
+        );
+    }
+    if out.is_null() {
+        return reject(RGINSTANTON_NULL_REPORT, "LI result pointer is null");
+    }
+    let Some(f) = surface else {
+        return reject(RGINSTANTON_NULL_SURFACE, "LI surface callback is null");
+    };
+    if n_images < 3 || n_atoms < 1 || beads < 2 || n_supports < 2 {
+        return reject(
+            RGINSTANTON_INVALID_PARAMETER,
+            "rate from Hessians needs at least 3 images, 1 atom, 2 beads, and 2 supports",
+        );
+    }
+    const INTERPOLATED_FORCE_CLOCK: u32 = 8;
+    const BATCH_SURFACE: u32 = 32;
+    if options & !(INTERPOLATED_FORCE_CLOCK | BATCH_SURFACE) != 0 {
+        return reject(
+            RGINSTANTON_INVALID_PARAMETER,
+            "unsupported option flag for rginstanton_lineb_rate_from_hessians",
+        );
+    }
+    let (Ok(n_img), Ok(n_at), Ok(n_beads), Ok(n_sup)) = (
+        usize::try_from(n_images),
+        usize::try_from(n_atoms),
+        usize::try_from(beads),
+        usize::try_from(n_supports),
+    ) else {
+        return reject(RGINSTANTON_SHAPE, "dimension exceeds addressable memory");
+    };
+    let Some(dof) = n_at.checked_mul(3) else {
+        return reject(RGINSTANTON_SHAPE, "dof overflow");
+    };
+    let Some(n_pos) = n_img.checked_mul(dof) else {
+        return reject(RGINSTANTON_SHAPE, "positions overflow");
+    };
+    let Some(h_stride) = dof.checked_mul(dof) else {
+        return reject(RGINSTANTON_SHAPE, "Hessian block overflow");
+    };
+    let Some(n_h) = n_sup.checked_mul(h_stride) else {
+        return reject(RGINSTANTON_SHAPE, "Hessian buffer overflow");
+    };
+
+    let cfg = unsafe { &*cfg };
+    let pos_slice = unsafe { slice::from_raw_parts(positions, n_pos) };
+    let mass_slice = unsafe { slice::from_raw_parts(atom_masses, n_at) };
+    let sup_raw = unsafe { slice::from_raw_parts(support_indices, n_sup) };
+    let h_slice = unsafe { slice::from_raw_parts(hessians, n_h) };
+    let out = unsafe { &mut *out };
+    *out = RginstantonLinebResult {
+        action: f64::NAN,
+        half_period: f64::NAN,
+        half_period_dynamics: f64::NAN,
+        temperature: f64::NAN,
+        temperature_dynamics: f64::NAN,
+        log_rate_over_reactant: f64::NAN,
+        iterations: 0,
+        optimizer_calls: 0,
+        measure_calls: 0,
+        dynamics_calls: 0,
+        rate_calls: 0,
+    };
+
+    let mut sup_idx = Vec::with_capacity(n_sup);
+    for &idx in sup_raw {
+        let Ok(u) = usize::try_from(idx) else {
+            return reject(
+                RGINSTANTON_INVALID_PARAMETER,
+                "support_indices must be non-negative",
+            );
+        };
+        sup_idx.push(u);
+    }
+    let config = match config_from_c(cfg) {
+        Ok(c) => c.with_interpolated_force_clock(options & INTERPOLATED_FORCE_CLOCK != 0),
+        Err(status) => return status,
+    };
+    let masses = match masses_from_c(mass_slice, molecular) {
+        Ok(m) => m,
+        Err(status) => return status,
+    };
+    let cartesian = match Array2::from_shape_vec((n_img, dof), pos_slice.to_vec()) {
+        Ok(a) => a,
+        Err(_) => return RGINSTANTON_SHAPE,
+    };
+    let mut blocks = Vec::with_capacity(n_sup);
+    for s in 0..n_sup {
+        match Array2::from_shape_vec((dof, dof), h_slice[s * h_stride..(s + 1) * h_stride].to_vec())
+        {
+            Ok(b) => blocks.push(b),
+            Err(_) => return RGINSTANTON_SHAPE,
+        }
+    }
+    let cs = LinebSurface {
+        callback: CSurface {
+            f,
+            user,
+            n_atoms,
+            n_images,
+            per_image: false,
+            climbing_request: false,
+            rows: Default::default(),
+        },
+        batch: options & BATCH_SURFACE != 0,
+    };
+    let session = match LinebSession::new(config, masses, cartesian, energy) {
+        Ok(s) => s,
+        Err(err) => return fail(&err),
+    };
+    let path = match session.path(&cs) {
+        Ok(p) => p,
+        Err(err) => return fail(&err),
+    };
+    out.action = path.action;
+    out.half_period = path.half_period;
+    out.half_period_dynamics = path.half_period_dynamics;
+    out.temperature = path.temperature;
+    out.temperature_dynamics = path.temperature_dynamics;
+    out.measure_calls = as_i64(path.calls.measure);
+    out.dynamics_calls = as_i64(path.calls.dynamics);
+
+    match crate::lineb::hqtst_rate_from_support_hessians(&cs, &path, n_beads, &sup_idx, &blocks) {
+        Ok(rate) => {
+            out.log_rate_over_reactant = rate.log_rate_over_reactant;
+            out.rate_calls = as_i64(rate.evaluations);
+            if let Some(v) = neg_out {
+                *v = as_i64(rate.negative_modes);
+            }
+            if let Some(v) = modes_out {
+                *v = as_i64(rate.modes);
+            }
+            RGINSTANTON_OK
+        }
+        Err(err) => fail(&err),
+    }
+}

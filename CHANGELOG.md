@@ -5,6 +5,27 @@ All notable changes to `rginstanton` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-06
+
+### Added
+
+- Upgraded the native `TheochemUI/gpridge` C ABI integration (`src/gpridge/model.c`,
+  `src/gpridge/mod.rs`) to ABI `1.12`–`1.26`: `rginstanton_gp_create` with
+  `prefer_cholesky` and `active_frozen_radius`, `rginstanton_gp_append_fixed`,
+  `rginstanton_gp_predict_batch`, `rginstanton_gp_posterior_variance_batch`,
+  `rginstanton_gp_mean_hessian_batch`, and `rginstanton_gp_hessian_trace_variance`.
+- Multi-pass `TheochemUI/gpridge` active-learning LI-NEB driver in
+  `LinebSession::propose_gpridge` / `propose_gpridge_with_prior` with exact-bit
+  observation archive, bounded `localWindow`, judged Cholesky fixed appends
+  (`judgedAppendSigmas`), variance-guided OIE batch acquisition (`acquisitionBatch`),
+  per-image `trustRadius`, `activeFrozenRadius`, optional `QuadraticPrior`,
+  and mandatory exact physical band verification.
+- Decoupled curvature support-subset harmonic rate evaluation
+  (`hqtst_rate_from_support_hessians`, `hqtst_rate_interpolated_hessian_supports`,
+  C ABI `rginstanton_lineb_rate_from_hessians`, and Python
+  `rginstanton.lineb_rate_from_hessians`).
+- Optional `RGINSTANTON_BUNDLE_GPRIDGE` CMake wheel bundling with `$ORIGIN` RPATH.
+
 ## [0.2.0] - 2026-12-06
 
 ### Added

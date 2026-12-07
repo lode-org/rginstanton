@@ -949,3 +949,170 @@ fn all_force_driven_rgmin_methods_and_options_converge_on_eckart() {
         .is_err()
     );
 }
+
+#[cfg(feature = "lineb-interpolated-hessian")]
+#[test]
+fn support_subset_hessians_match_full_interpolated_rate_with_fewer_stencils() {
+    use rginstanton::{
+        hqtst_rate_from_support_hessians, hqtst_rate_interpolated_hessian_observed,
+        hqtst_rate_interpolated_hessian_supports,
+    };
+
+    let e_level = 0.25;
+    let seed = ndarray::Array2::from_shape_fn((9, 1), |(i, _)| -1.5 + 3.0 * (i as f64) / 8.0);
+    let masses = Masses::coordinates(ndarray::array![1.0].view()).unwrap();
+    let cfg = LinebConfig::new(1e-5, 1e-5).with_fire_variant(rgmin::FireVariant::Guenole2020);
+    let mut session = LinebSession::new(cfg, masses, seed, e_level).unwrap();
+    let report = session.run(&Eckart, 600).unwrap();
+    assert_eq!(report.status, LinebStatus::Converged);
+    let path = session.path(&Eckart).unwrap();
+
+    let (full_rate, _) =
+        hqtst_rate_interpolated_hessian_observed(&Eckart, &path, 32, Some(1e-4), false).unwrap();
+    let supports = [0usize, 2, 4, 6, 8];
+    let (sub_rate, _) = hqtst_rate_interpolated_hessian_supports(
+        &Eckart,
+        &path,
+        32,
+        &supports,
+        Some(1e-4),
+        false,
+    )
+    .unwrap();
+    assert_eq!(sub_rate.negative_modes, 1);
+    assert_eq!(sub_rate.curvature_evaluations, 5 * 2);
+    assert_eq!(full_rate.curvature_evaluations, 9 * 2);
+    assert!(
+        (sub_rate.log_rate_over_reactant - full_rate.log_rate_over_reactant).abs() < 1e-2,
+        "5-support subset rate {} vs full rate {}",
+        sub_rate.log_rate_over_reactant,
+        full_rate.log_rate_over_reactant
+    );
+    let finer_supports = [0usize, 1, 2, 4, 6, 7, 8];
+    let (finer_rate, _) = hqtst_rate_interpolated_hessian_supports(
+        &Eckart,
+        &path,
+        32,
+        &finer_supports,
+        Some(1e-4),
+        false,
+    )
+    .unwrap();
+    assert_eq!(finer_rate.curvature_evaluations, 7 * 2);
+    assert!(
+        (finer_rate.log_rate_over_reactant - full_rate.log_rate_over_reactant).abs()
+            < (sub_rate.log_rate_over_reactant - full_rate.log_rate_over_reactant).abs(),
+        "7-support rate {} should tighten over 5-support rate {} toward full {}",
+        finer_rate.log_rate_over_reactant,
+        sub_rate.log_rate_over_reactant,
+        full_rate.log_rate_over_reactant
+    );
+
+    // Analytic Eckart second derivatives supplied directly at the 5 supports.
+    let analytic: Vec<ndarray::Array2<f64>> = supports
+        .iter()
+        .map(|&idx| {
+            let x = path.cartesian[(idx, 0)];
+            let s = 1.0 / x.cosh();
+            let t = x.tanh();
+            let h = 2.0 * s * s * (3.0 * t * t - 1.0);
+            ndarray::array![[h]]
+        })
+        .collect();
+    let supplied =
+        hqtst_rate_from_support_hessians(&Eckart, &path, 32, &supports, &analytic).unwrap();
+    assert_eq!(supplied.negative_modes, 1);
+    assert_eq!(supplied.curvature_evaluations, 0);
+    assert!(
+        (supplied.log_rate_over_reactant - sub_rate.log_rate_over_reactant).abs() < 1e-6
+    );
+
+    // Invalid support lists are rejected.
+    assert!(
+        hqtst_rate_from_support_hessians(&Eckart, &path, 32, &[1, 4, 8], &analytic[..3]).is_err()
+    );
+    assert!(
+        hqtst_rate_from_support_hessians(&Eckart, &path, 32, &[0, 4, 7], &analytic[..3]).is_err()
+    );
+    assert!(
+        hqtst_rate_from_support_hessians(&Eckart, &path, 32, &[0, 4, 4, 8], &analytic[..4]).is_err()
+    );
+}
+
+#[cfg(feature = "gpridge")]
+#[test]
+fn multipass_gpridge_oie_active_learning_and_curvature_work_against_libgpridge() {
+    use rginstanton::gpridge::{Model, SearchDiagnostics, SearchSettings};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct RadialEckart(AtomicUsize);
+    impl PointSurface for RadialEckart {
+        fn eval(&self, x: ndarray::ArrayView1<f64>) -> Result<(f64, ndarray::Array1<f64>), SaddleError> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            let r = (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt();
+            let s = r - 3.0;
+            let e = 1.0 / (s.cosh() * s.cosh());
+            let c = -2.0 * e * s.tanh() / r;
+            Ok((e, ndarray::array![c * x[0], c * x[1], c * x[2]]))
+        }
+    }
+
+    let n_images = 7;
+    let seed = ndarray::Array2::from_shape_fn((n_images, 3), |(i, j)| {
+        if j == 0 {
+            2.2 + 1.7 * (i as f64) / ((n_images - 1) as f64)
+        } else {
+            0.0
+        }
+    });
+    let masses = Masses::coordinates(ndarray::array![1.0, 1.0, 1.0].view()).unwrap();
+    let cfg = LinebConfig::new(1e-3, 1e-3).with_fire_variant(rgmin::FireVariant::Guenole2020);
+
+    let direct_surf = RadialEckart(AtomicUsize::new(0));
+    let mut direct_session = LinebSession::new(cfg.clone(), masses.clone(), seed.clone(), 0.25).unwrap();
+    let direct_rep = direct_session.run(&direct_surf, 2000).unwrap();
+    assert_eq!(direct_rep.status, LinebStatus::Converged);
+    let direct_calls = direct_surf.0.load(Ordering::Relaxed);
+
+    let gp_surf = RadialEckart(AtomicUsize::new(0));
+    let mut gp_session = LinebSession::new(cfg, masses, seed.clone(), 0.25).unwrap();
+    let mut diag = SearchDiagnostics::default();
+    let settings = SearchSettings {
+        max_iterations: Some(40),
+        max_inner_iterations: Some(120),
+        max_outer_iterations: Some(8),
+        acquisition_batch: Some(2),
+        local_window: Some(28),
+        judged_append_sigmas: Some(3.0),
+        ..Default::default()
+    };
+    gp_session
+        .propose_gpridge(&gp_surf, &[1], &[1], &[0.0, 0.0, 0.0], &settings, 400, &mut diag)
+        .unwrap();
+    let gp_rep = gp_session.run(&gp_surf, 2000).unwrap();
+    assert_eq!(gp_rep.status, LinebStatus::Converged);
+    let gp_calls = gp_surf.0.load(Ordering::Relaxed);
+    assert!(diag.model_fits >= 1 && diag.model_predictions > 0 && diag.accepted_proposals >= 1);
+    assert!(
+        gp_calls < direct_calls,
+        "expected multi-pass gpridge ({gp_calls} calls) to beat direct ({direct_calls} calls)"
+    );
+
+    // Verify mean_hessian_batch and hessian_trace_variance via TheochemUI/gpridge ABI 1.26.
+    let samples: Vec<_> = seed
+        .rows()
+        .into_iter()
+        .map(|row| direct_surf.eval(row).unwrap())
+        .collect();
+    let model = Model::fit(&[1], &[1], &[0.0, 0.0, 0.0], seed.view(), &samples, &settings).unwrap();
+    let hessians = model.mean_hessian_batch(seed.view()).unwrap();
+    assert_eq!(hessians.len(), n_images);
+    for h in &hessians {
+        assert_eq!(h.dim(), (3, 3));
+        assert!(h.iter().all(|v| v.is_finite()));
+    }
+    let eyes: Vec<ndarray::Array2<f64>> = (0..n_images).map(|_| ndarray::Array2::eye(3)).collect();
+    let trace_vars = model.hessian_trace_variance(seed.view(), &eyes).unwrap();
+    assert_eq!(trace_vars.len(), n_images);
+    assert!(trace_vars.iter().all(|&v| v.is_finite() && v >= 0.0));
+}

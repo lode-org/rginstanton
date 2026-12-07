@@ -873,6 +873,24 @@ impl LinebSession {
         surface: &S,
         max_steps: usize,
     ) -> Result<LinebReport, SaddleError> {
+        if let Some(assembly) = &self.held {
+            let tested_force = if self.config.endpoint_convergence {
+                assembly.endpoint_max
+            } else {
+                assembly.opt_max
+            };
+            if assembly.perp_max <= self.config.perp_tol && tested_force <= self.config.opt_tol {
+                return Ok(LinebReport {
+                    status: LinebStatus::Converged,
+                    action: assembly.action,
+                    perp_max: assembly.perp_max,
+                    opt_max: assembly.opt_max,
+                    endpoint_max: assembly.endpoint_max,
+                    iteration: self.iteration,
+                    evaluations: self.evaluations.load(Ordering::Relaxed),
+                });
+            }
+        }
         let mut report = self.step(surface)?;
         while report.status == LinebStatus::Running && self.iteration < max_steps {
             report = self.step(surface)?;
@@ -1140,9 +1158,10 @@ enum Trial {
 
 #[cfg(feature = "gpridge")]
 impl LinebSession {
-    /// Propose a band on an atomic GP and accept it only when the measured
-    /// normalized LI force residual decreases on the physical surface.
-    /// The proposal precedes a fresh optimizer run on the physical surface.
+    /// Propose a band on an atomic `TheochemUI/gpridge` GP (single-pass or
+    /// multi-pass OIE/AIE active learning) and accept proposals only when the
+    /// measured normalized LI force residual decreases on the physical surface.
+    #[allow(clippy::too_many_arguments)]
     pub fn propose_gpridge<S: PointSurface>(
         &mut self,
         surface: &S,
@@ -1153,39 +1172,114 @@ impl LinebSession {
         max_steps: usize,
         counts: &mut crate::gpridge::SearchDiagnostics,
     ) -> Result<(), SaddleError> {
+        self.propose_gpridge_with_prior(
+            surface,
+            numbers,
+            fixed,
+            fixed_positions,
+            settings,
+            max_steps,
+            counts,
+            None,
+        )
+    }
+
+    /// Active-learning `TheochemUI/gpridge` band optimization with an optional
+    /// quadratic residual prior `(x_ref, e_ref, g_ref, H_ref)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn propose_gpridge_with_prior<S: PointSurface>(
+        &mut self,
+        surface: &S,
+        numbers: &[i32],
+        fixed: &[i32],
+        fixed_positions: &[f64],
+        settings: &crate::gpridge::SearchSettings,
+        max_steps: usize,
+        counts: &mut crate::gpridge::SearchDiagnostics,
+        prior: Option<crate::gpridge::QuadraticPrior>,
+    ) -> Result<(), SaddleError> {
         if self.iteration != 0 {
             return Err(SaddleError::Invalid(
                 "a GP proposal requires an unstepped LI session".into(),
             ));
         }
-        let max_steps = settings
+        let inner_steps = settings
             .max_inner_iterations
             .map_or(max_steps, |n| max_steps.min(n as usize));
-        if max_steps == 0 {
+        if inner_steps == 0 {
             return Ok(());
         }
+        let max_outer = settings.max_outer_iterations.unwrap_or(1).max(1) as usize;
+        let oie_batch = settings.acquisition_batch.filter(|&k| k > 0);
         let start = self.cartesian()?;
-        // The callback reports one status per request. A separate physical
-        // request per acquisition preserves its completion boundary on error.
-        let acquire = |points: &Array2<f64>, completed: &mut i64| {
-            points
-                .rows()
-                .into_iter()
-                .map(|row| {
-                    self.evaluations.fetch_add(1, Ordering::Relaxed);
-                    let observation = surface.eval(row)?;
-                    *completed += 1;
-                    Ok(observation)
-                })
-                .collect::<Result<Vec<_>, SaddleError>>()
+        let n_images = start.nrows();
+        let dof = start.ncols();
+
+        let mut cache: std::collections::HashMap<Vec<u64>, (f64, Array1<f64>)> =
+            std::collections::HashMap::new();
+        let row_key = |row: ArrayView1<f64>| -> Vec<u64> { row.iter().map(|v| v.to_bits()).collect() };
+
+        // Single-pass legacy mode calls `surface.eval(row)` per row to preserve
+        // exact per-row completion counts on mid-band callback errors (checked
+        // by tests/c/search_errors.c). Multi-pass active learning submits
+        // uncached rows in one batch so parallel/Slurm callbacks run concurrently.
+        let use_batch = max_outer > 1;
+        let acquire_batch = |cache: &mut std::collections::HashMap<Vec<u64>, (f64, Array1<f64>)>,
+                             points: &Array2<f64>,
+                             completed: &mut i64|
+         -> Result<Vec<(f64, Array1<f64>)>, SaddleError> {
+            let mut missing_idx = Vec::new();
+            let mut missing_keys = Vec::new();
+            let mut seen_missing = std::collections::HashSet::new();
+            for i in 0..points.nrows() {
+                let key = row_key(points.row(i));
+                if !cache.contains_key(&key) && seen_missing.insert(key.clone()) {
+                    missing_idx.push(i);
+                    missing_keys.push(key);
+                }
+            }
+            if !missing_idx.is_empty() {
+                if use_batch {
+                    let mut batch = Array2::zeros((missing_idx.len(), dof));
+                    for (dst, &src) in missing_idx.iter().enumerate() {
+                        batch.row_mut(dst).assign(&points.row(src));
+                    }
+                    let obs = surface.eval_batch(batch.view())?;
+                    if obs.len() != missing_idx.len() {
+                        return Err(SaddleError::Shape(
+                            "physical surface returned wrong batch count".into(),
+                        ));
+                    }
+                    self.evaluations
+                        .fetch_add(missing_idx.len(), Ordering::Relaxed);
+                    *completed += missing_idx.len() as i64;
+                    for (key, val) in missing_keys.into_iter().zip(obs) {
+                        cache.insert(key, val);
+                    }
+                } else {
+                    for (src, key) in missing_idx.into_iter().zip(missing_keys) {
+                        self.evaluations.fetch_add(1, Ordering::Relaxed);
+                        let val = surface.eval(points.row(src))?;
+                        *completed += 1;
+                        cache.insert(key, val);
+                    }
+                }
+            }
+            let mut out = Vec::with_capacity(points.nrows());
+            for i in 0..points.nrows() {
+                let key = row_key(points.row(i));
+                out.push(cache[&key].clone());
+            }
+            Ok(out)
         };
-        let measured = acquire(&start, &mut counts.training_evaluations)?;
+
+        let measured = acquire_batch(&mut cache, &start, &mut counts.training_evaluations)?;
         let top = measured
             .iter()
             .map(|v| v.0)
             .fold(f64::NEG_INFINITY, f64::max);
         let width = self.config.turning_width * (top - self.energy);
-        let assess = |weighted: &Array2<f64>, samples| -> Result<Option<f64>, SaddleError> {
+        let assess = |weighted: &Array2<f64>, samples| -> Result<Option<(f64, action::Assembly)>, SaddleError> {
             let band = action::assemble_measured(
                 &self.masses,
                 weighted.view(),
@@ -1201,59 +1295,178 @@ impl LinebSession {
                 } else {
                     b.opt_max
                 };
-                (opt / self.config.opt_tol).max(b.perp_max / self.config.perp_tol)
+                let ratio = (opt / self.config.opt_tol).max(b.perp_max / self.config.perp_tol);
+                (ratio, b)
             }))
         };
-        let original = assess(&self.weighted, measured.clone())?.ok_or_else(|| {
+        let (mut best_ratio, best_assembly) = assess(&self.weighted, measured.clone())?.ok_or_else(|| {
             SaddleError::Invalid("physical GP training band is infeasible".into())
         })?;
         self.width = Some(width);
-        if original <= 1.0 {
+        self.held = Some(best_assembly);
+        if best_ratio <= 1.0 {
             return Ok(());
         }
-        let model = crate::gpridge::Model::fit(
+
+        let model = crate::gpridge::Model::fit_with_prior(
             numbers,
             fixed,
             fixed_positions,
             start.view(),
             &measured,
             settings,
+            prior,
         )?;
         counts.model_fits += 1;
-        counts.training_rows += measured.len() as i64;
-        let mut trial = Self::new(
-            self.config.clone(),
-            self.masses.clone(),
-            start.clone(),
-            self.energy,
-        )?;
-        trial.width = Some(width);
-        let mut candidate = None;
-        for _ in 0..max_steps {
-            let result = trial.step(&model);
-            counts.model_predictions = model.predictions.load(Ordering::Relaxed);
-            let report = result.map_err(|err| {
-                SaddleError::Surface(format!("GPRidge band proposal failed: {err}"))
-            })?;
-            counts.proposal_iterations += 1;
-            let delta = &trial.weighted - &self.weighted;
-            if !self.cap.admits(ArrayView1::from(
-                delta.as_slice().expect("contiguous band displacement"),
-            )) {
+        counts.training_rows += model.archive_len() as i64;
+
+        let mut trust_scale = 1.0_f64;
+        let max_image_move = |a: &Array2<f64>, b: &Array2<f64>| -> f64 {
+            let mut worst = 0.0_f64;
+            for (ra, rb) in a.rows().into_iter().zip(b.rows()) {
+                let mut sq = 0.0;
+                for (&va, &vb) in ra.iter().zip(rb.iter()) {
+                    let d = va - vb;
+                    sq += d * d;
+                }
+                worst = worst.max(sq.sqrt());
+            }
+            worst
+        };
+        for outer in 0..max_outer {
+            let anchor_cart = self.cartesian()?;
+            let mut trial = Self::new(
+                self.config.clone(),
+                self.masses.clone(),
+                anchor_cart.clone(),
+                self.energy,
+            )?;
+            trial.width = Some(width);
+            let mut candidate = None;
+            let mut surrogate_settled = false;
+            // Single-pass legacy mode keeps exact self.cap band check; multi-pass
+            // active learning bounds each image's mass-weighted displacement so
+            // the band can reach the stationary path across the barrier.
+            let per_image_trust = settings
+                .trust_radius
+                .unwrap_or(0.5)
+                .mul_add(trust_scale, 0.0)
+                .max(1e-3);
+            for _ in 0..inner_steps {
+                let result = trial.step(&model);
+                counts.model_predictions = model.predictions.load(Ordering::Relaxed);
+                let report = result.map_err(|err| {
+                    SaddleError::Surface(format!("GPRidge band proposal failed: {err}"))
+                })?;
+                counts.proposal_iterations += 1;
+                let delta = &trial.weighted - &self.weighted;
+                let admitted = if max_outer == 1 && settings.trust_radius.is_none() {
+                    let flat = delta.as_standard_layout();
+                    self.cap.admits(ArrayView1::from(
+                        flat.as_slice().expect("contiguous band displacement"),
+                    ))
+                } else {
+                    max_image_move(&trial.weighted, &self.weighted) <= per_image_trust
+                };
+                if !admitted {
+                    break;
+                }
+                if delta.iter().any(|&d| d != 0.0) {
+                    candidate = Some((trial.weighted.clone(), trial.cartesian()?));
+                }
+                if report.status == LinebStatus::Converged {
+                    surrogate_settled = true;
+                    break;
+                }
+                if report.status != LinebStatus::Running {
+                    break;
+                }
+            }
+            let Some((cand_weighted, cand_cart)) = candidate else {
                 break;
+            };
+
+            // Selective OIE acquisition when requested, surrogate has not yet
+            // settled to tolerance, and more outer passes remain.
+            let do_full_audit = !matches!(
+                oie_batch,
+                Some(k) if k < n_images && !surrogate_settled && outer + 1 < max_outer
+            );
+
+            if !do_full_audit {
+                let k = oie_batch.unwrap().min(n_images);
+                let (var_e, var_g) = model.predict_variance_batch(cand_cart.view())?;
+                let mut scores: Vec<(f64, usize)> = (0..n_images)
+                    .filter(|&i| !cache.contains_key(&row_key(cand_cart.row(i))))
+                    .map(|i| {
+                        let vg_max = var_g
+                            .row(i)
+                            .iter()
+                            .copied()
+                            .fold(0.0_f64, f64::max);
+                        (var_e[i].max(vg_max), i)
+                    })
+                    .collect();
+                scores.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+                let chosen: Vec<usize> = scores.into_iter().take(k).map(|(_, i)| i).collect();
+                if chosen.is_empty() {
+                    // Every candidate geometry is already measured; run full audit.
+                    let obs = acquire_batch(&mut cache, &cand_cart, &mut counts.audit_evaluations)?;
+                    if let Some((ratio, assembly)) = assess(&cand_weighted, obs)?
+                        && ratio < best_ratio
+                    {
+                        self.weighted = cand_weighted;
+                        self.held = Some(assembly);
+                        best_ratio = ratio;
+                        counts.accepted_proposals += 1;
+                    }
+                    if best_ratio <= 1.0 {
+                        break;
+                    }
+                    continue;
+                }
+                let mut sel = Array2::zeros((chosen.len(), dof));
+                for (dst, &src) in chosen.iter().enumerate() {
+                    sel.row_mut(dst).assign(&cand_cart.row(src));
+                }
+                let obs = acquire_batch(&mut cache, &sel, &mut counts.training_evaluations)?;
+                let (added, refit) =
+                    model.update_observations(sel.view(), &obs, Some(cand_cart.view()))?;
+                counts.training_rows += added as i64;
+                if refit {
+                    counts.model_fits += 1;
+                }
+                continue;
             }
-            if delta.iter().any(|&d| d != 0.0) {
-                candidate = Some((trial.weighted.clone(), trial.cartesian()?));
-            }
-            if report.status != LinebStatus::Running {
-                break;
-            }
-        }
-        if let Some((weighted, x)) = candidate {
-            let observations = acquire(&x, &mut counts.audit_evaluations)?;
-            if assess(&weighted, observations)?.is_some_and(|v| v < original) {
-                self.weighted = weighted;
+
+            // Mandatory full-band physical audit before accepting or declaring convergence.
+            let observations = acquire_batch(&mut cache, &cand_cart, &mut counts.audit_evaluations)?;
+            let assessed = assess(&cand_weighted, observations.clone())?;
+            if let Some((ratio, assembly)) = assessed
+                && ratio < best_ratio
+            {
+                self.weighted = cand_weighted;
+                self.held = Some(assembly);
+                best_ratio = ratio;
                 counts.accepted_proposals += 1;
+                trust_scale = (trust_scale * 1.5).min(4.0);
+                if best_ratio <= 1.0 {
+                    break;
+                }
+            } else {
+                trust_scale = (trust_scale * 0.5).max(0.0625);
+            }
+            if outer + 1 < max_outer {
+                let focus = self.cartesian()?;
+                let (added, refit) = model.update_observations(
+                    cand_cart.view(),
+                    &observations,
+                    Some(focus.view()),
+                )?;
+                counts.training_rows += added as i64;
+                if refit {
+                    counts.model_fits += 1;
+                }
             }
         }
         Ok(())
