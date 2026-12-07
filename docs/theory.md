@@ -110,45 +110,6 @@ The measured costs below set the trade-off. LI-NEB spends more gradients on the 
 - LI-NEB also costs less for a rate curve near the crossover temperature defined above. There a ring-polymer search starts from a ring that collapses towards the saddle. An energy just below the barrier still gives a short, well-defined path.
 - A ring-polymer code is the direct choice when the temperature is the input and the force driver already speaks its protocol, as i-PI does for many electronic-structure codes. rginstanton needs a callback that returns an energy and a Cartesian gradient, and builds the image Hessians of the interpolated rate from central differences of that gradient.
 
-# Beyond the primitive WKB probability
-
-The probability `exp(-2 W / hbar)` is the leading term of the JWKB expansion. It tends to one at the barrier top, where the transmission through a parabolic top is one half, and it misses the anharmonicity of the barrier. The `goswami` module corrects both from quantities the converged path already carries, so the correction needs no further surface evaluations.
-
-The inputs are the one-way action `W(E)`, the half period `tau_half(E) = -dW/dE`, and optionally the moment `I_3(E)`, together with the barrier energy `V_b` and the reactant energy `V_R`. `desingularized_turning_quadrature` evaluates `W`, `tau_half`, `I_3` and `I_5` along a turning bracket with the substitution `s = (s_L + s_R)/2 - (s_R - s_L) cos(theta) / 2`, which cancels the inverse square root at both turning points:
-
-``` text
-W       = int sqrt(2 (V - E)) ds
-tau_half = int ds / sqrt(2 (V - E))
-I_3     = int [2 (V - E)]^{3/2} ds,     dI_3/dE = -3 W
-I_5     = int [2 (V - E)]^{5/2} ds,     dI_5/dE = -5 I_3
-```
-
-`goswami_factor` then forms the dimensionless shape invariant
-
-``` text
-eta = 2 W / (4 (V_b - E) tau_half)
-```
-
-which is 1/2 for a parabolic barrier top and below 1/2 for a barrier that softens away from its top, such as the Eckart barrier of the example below. With `I_3` it also forms `eta_2 = I_3 / (3 (V_b - E) W)`, again 1/2 on a parabola. The deviations from 1/2 set an anharmonic weight, zero on a parabola and one on an Eckart barrier, and that weight scales a Dunham shift `Delta sigma` of the reduced barrier action. The transmission probability is the uniform Kemble form
-
-``` text
-sigma_eff = 2 W / hbar + Delta sigma
-P(E)      = 1 / (1 + exp(sigma_eff))
-G(E)      = P(E) / exp(-2 W / hbar)
-```
-
-On a parabolic barrier `Delta sigma` vanishes and `P` reduces to the Kemble probability `1 / (1 + exp(2 W / hbar))`, which stays below one at every energy. Deep in the tunnelling regime `P` approaches the primitive probability and `G` approaches one when `Delta sigma` is small.
-
-The factor refuses an input instead of returning a number it cannot support. It returns `SaddleError::Invalid` for an energy at or outside the interval from `V_R` to `V_b`, for a negative action or a non-positive half period, and for a shape invariant outside 0.05 to 0.98. An endpoint that stops above `E` instead of at a turning point gets an analytic tail added to `W`, `tau_half` and `I_3` (`deep_tunnelling_endpoint_tail`). Each result also names its orbit family: near the barrier top, shallow curved tunnelling, or deep tunnelling.
-
-## Thermal Goswami flux and conformal/drift resummation
-
-When integrating the microcanonical transmission against the Boltzmann factor across crossover and deep-tunnelling temperatures, `goswami_thermal_factor` delegates the energy integral to `rgmin::laplace_quad::integrate_laplace_1d` (placing an automatic Split-Laplace seam at the barrier top and pairing deterministic Gauss–Legendre refinement with Student-`t` PSIS tail diagnostics and Neal doubling slice MCMC + Meng–Wong bridge sampling). To remove the deep-tunnelling cumulant overshoot of static second-order WKB on rapidly decaying Gaussian barriers while remaining exact through `O(hbar^2)` and identical to `W_2` on parabolic and Eckart barriers, `effective_w2_dynamic` applies the zero-parameter conformal/drift Padé-[1/1] resummation `W_2^dyn(E) = W_2(E) / [1 + max(0, W_{2,b} - W_2(E))]`.
-
-![Thermal Goswami flux correction and PSIS k-hat diagnostics comparing static W_2 and conformal/drift W_2^dyn across Eckart and Gaussian barriers.](_static/goswami-thermal-tiers.svg)
-
-*Thermal Goswami log-flux shift relative to uniform Kemble transmission and Vehtari (2024) PSIS tail diagnostic `k_hat` across symmetric Eckart (`alpha = 12`) and Gaussian (`alpha = 12, 6`) barriers. Run `cargo run --release --example goswami_dynamic` and `docs/data/make_goswami_figure.py` to reproduce.*
-
 # Units and conventions
 
 - Coordinates are mass weighted, `q = M^{1/2} x`, and `s` is arc length in `q`. `W` then has units of action, and only `W / hbar` enters the probability.
@@ -197,4 +158,5 @@ On cost, each LI energy required 1,565 to 2,098 fresh electronic gradients, incl
 
 - [LI-NEB tutorial](lineb.md) runs a complete Eckart calculation and lists every parameter.
 - [Host-stepped LI-NEB](line-neb.md) covers seeding from a saddle, stepping the band from Rust, and the trajectory on the inverted surface.
+- [Goswami factor and thermal flux](goswami.md) covers desingularized turning-point quadrature, conformal/drift `W_2^dyn(E)`, and adaptive `rgmin::laplace_quad` thermal integration.
 - The [eOn LI-NEB tutorial](https://eondocs.org/tutorials/lineb.html) runs the solver on an atomistic CON band, and the [eOn LI-NEB reference](https://eondocs.org/user_guide/lineb.html) lists the `[Lineb]` keys.

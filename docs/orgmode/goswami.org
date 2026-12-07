@@ -1,0 +1,43 @@
+#+TITLE: Non-parametric Goswami factor and thermal flux integration
+#+OPTIONS: toc:nil num:nil
+
+Primitive JWKB transmission =exp(-2 W(E) / hbar)= approaches unity at the
+barrier top and omits barrier anharmonicity. The ~rginstanton::goswami~ module
+provides both microcanonical turning-point corrections and thermal
+Boltzmann-weighted flux integration at zero extra electronic-structure
+evaluations.
+
+* Desingularized turning-point quadrature and microcanonical G(E)
+Along a turning bracket =[s_L, s_R]= with =V(s_L) = V(s_R) = E=,
+~desingularized_turning_quadrature~ cancels the =1 / sqrt(V - E)= singularity
+analytically via =s(theta) = (s_L + s_R)/2 - (s_R - s_L) cos(theta) / 2= to
+evaluate =W(E)=, =tau_half(E)=, =I_3(E)=, and =I_5(E)= with geometric
+convergence. ~goswami_factor~ and ~goswami_factor_two_moment~ construct the
+uniform Kemble–Dunham transmission =P(E) = 1 / (1 + exp(sigma_eff(E)))= and
+regularized endpoint tails (~deep_tunnelling_endpoint_tail~).
+
+* Thermal flux integration and conformal/drift W_2^dyn(E)
+~goswami_thermal_factor~ delegates the Boltzmann-weighted transmission
+integral directly to ~rgmin::laplace_quad::integrate_laplace_1d~ (placing an
+automatic Split-Laplace seam at the barrier top and reporting Student-=t= PSIS
+=k_hat= and Neal slice MCMC + Meng–Wong bridge diagnostics). To eliminate
+deep-tunnelling cumulant overshoot on rapidly decaying Gaussian barriers while
+staying exact through =O(hbar^2)= and identical to =W_2= on parabolic and
+Eckart barriers, ~effective_w2_dynamic~ evaluates the zero-parameter
+conformal/drift Padé-[1/1] phase
+=W_2^dyn(E) = W_2(E) / [1 + max(0, W_{2,b} - W_2(E))]=.
+
+#+begin_export rst
+.. raw:: html
+
+   <figure class="rgi-figure">
+     <img src="_static/goswami-thermal-tiers.svg" alt="Thermal Goswami flux correction and PSIS k-hat diagnostics comparing static W_2 and conformal/drift W_2^dyn across Eckart and Gaussian barriers." width="100%" />
+     <figcaption>Thermal Goswami log-flux shift relative to uniform Kemble transmission and Vehtari (2024) PSIS tail diagnostic <code>k_hat</code> across symmetric Eckart (<code>alpha = 12</code>) and Gaussian (<code>alpha = 12, 6</code>) barriers. Data: <code>docs/data/goswami_dynamic.tsv</code>, drawn by <code>docs/data/make_goswami_figure.py</code>.</figcaption>
+   </figure>
+
+#+end_export
+
+* Running the example
+#+begin_src bash
+cargo run --release --example goswami_dynamic
+#+end_src
