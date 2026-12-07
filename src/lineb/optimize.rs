@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
-use rgmin::{Accept, Control, Method, Oracle, Solver, quickmin_project};
+use rgmin::{Accept, Control, FireVariant, Method, Oracle, Solver, quickmin_project};
 
 use super::action;
 use super::mass::Masses;
@@ -79,6 +79,13 @@ pub struct LinebConfig {
     pub boltzmann: f64,
     /// Force-driven stepper. FIRE 2.0 by default.
     pub method: Method,
+    /// Fixed initial inverse-Hessian scale `h0` for [`Method::Lbfgs`].
+    /// `None` uses the Nocedal-Wright secant scaling.
+    pub lbfgs_h0: Option<f64>,
+    /// FIRE schedule variant (`Rgmin` default or `Guenole2020`).
+    pub fire_variant: FireVariant,
+    /// Optional FIRE time-step adaptation toggle for [`Method::QuickMin`].
+    pub quickmin_adapt: Option<bool>,
     /// Use piecewise-linear chord coordinates between imaginary-time samples.
     /// This permits comparison with sampled linear clocks. The default Hermite
     /// clock uses the physical velocities and stops at each turning point.
@@ -111,6 +118,7 @@ with_setters!(LinebConfig {
     with_hbar => hbar: val f64,
     with_boltzmann => boltzmann: val f64,
     with_method => method: val Method,
+    with_fire_variant => fire_variant: val FireVariant,
     with_interpolated_force_clock => interpolated_force_clock: val bool,
     with_linear_replica_clock => linear_replica_clock: val bool,
     with_quadrature_pairs => quadrature_pairs: val usize,
@@ -122,6 +130,18 @@ impl LinebConfig {
     /// Use a constant endpoint coefficient as in Eqs. (19) and (21).
     pub fn with_endpoint_kappa(mut self, kappa: f64) -> Self {
         self.endpoint_kappa = Some(kappa);
+        self
+    }
+
+    /// Set a fixed initial inverse-Hessian scale `h0` for [`Method::Lbfgs`].
+    pub fn with_lbfgs_h0(mut self, h0: f64) -> Self {
+        self.lbfgs_h0 = Some(h0);
+        self
+    }
+
+    /// Enable or disable adaptive time-step control for [`Method::QuickMin`].
+    pub fn with_quickmin_adapt(mut self, adapt: bool) -> Self {
+        self.quickmin_adapt = Some(adapt);
         self
     }
 
@@ -152,6 +172,9 @@ impl LinebConfig {
             hbar: 1.0,
             boltzmann: 1.0,
             method: Method::fire(rgmin::FireKind::V2),
+            lbfgs_h0: None,
+            fire_variant: FireVariant::Rgmin,
+            quickmin_adapt: None,
             quadrature_pairs: 4,
             linear_replica_clock: false,
             interpolated_force_clock: false,
@@ -211,7 +234,39 @@ impl LinebConfig {
                 "the period quadrature needs at least one Simpson pair per chord".into(),
             ));
         }
-        check_force_driven(&self.method)
+        check_force_driven(&self.method)?;
+        if matches!(self.method, Method::Lbfgs { memory: 0, .. }) {
+            return Err(SaddleError::Invalid(
+                "L-BFGS memory must be at least one".into(),
+            ));
+        }
+        if let Some(h0) = self.lbfgs_h0 {
+            if !(h0.is_finite() && h0 > 0.0) {
+                return Err(SaddleError::Invalid(
+                    "L-BFGS initial inverse-Hessian scale h0 must be finite and positive".into(),
+                ));
+            }
+            if !matches!(self.method, Method::Lbfgs { .. }) || self.projected_verlet {
+                return Err(SaddleError::Invalid(
+                    "lbfgs_h0 requires Method::Lbfgs without projected_verlet".into(),
+                ));
+            }
+        }
+        if self.fire_variant != FireVariant::Rgmin
+            && (!matches!(self.method, Method::Fire { .. }) || self.projected_verlet)
+        {
+            return Err(SaddleError::Invalid(
+                "fire_variant requires Method::Fire without projected_verlet".into(),
+            ));
+        }
+        if self.quickmin_adapt.is_some()
+            && (!matches!(self.method, Method::QuickMin) || self.projected_verlet)
+        {
+            return Err(SaddleError::Invalid(
+                "quickmin_adapt requires Method::QuickMin without projected_verlet".into(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -465,6 +520,22 @@ impl LinebSession {
             .with_istep(config.time_step)
             .with_maxmove(None);
         let mut solver = Solver::new(config.method.clone(), control, dof);
+        if matches!(config.method, Method::Fire { .. }) && config.fire_variant != FireVariant::Rgmin
+        {
+            solver.set_fire_variant(config.fire_variant);
+        }
+        if matches!(config.method, Method::Lbfgs { .. }) {
+            solver.set_accept(Accept::Step);
+            solver.set_lbfgs_neb_guards(true);
+            if let Some(h0) = config.lbfgs_h0 {
+                solver
+                    .set_fixed_h0(h0)
+                    .map_err(|err| SaddleError::Invalid(err.to_string()))?;
+            }
+        }
+        if let Some(adapt) = config.quickmin_adapt {
+            solver.set_quickmin_adapt(adapt);
+        }
         let cap = if config.max_move <= 0.0 {
             StepCap::None
         } else if masses.atoms.is_some() {
@@ -473,10 +544,6 @@ impl LinebSession {
             StepCap::Band(config.max_move)
         };
         cap.install(&mut solver);
-        if matches!(config.method, Method::Lbfgs { .. }) {
-            solver.set_accept(Accept::Step);
-            solver.set_lbfgs_neb_guards(true);
-        }
         let velocity = Array1::zeros(if config.projected_verlet { dof } else { 0 });
         Ok(Self {
             config,

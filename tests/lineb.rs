@@ -857,3 +857,95 @@ fn unrefined_endpoints_above_energy_do_not_stall_end_clock() {
         "end_clock bisected discontinuity at u=0: {calls} evaluations"
     );
 }
+
+#[test]
+fn all_force_driven_rgmin_methods_and_options_converge_on_eckart() {
+    let e_level = 0.25;
+    let seed = ndarray::array![[-1.6], [-0.8], [0.0], [0.8], [1.6]];
+    let masses = Masses::coordinates(ndarray::array![1.0].view()).unwrap();
+    let cases = [
+        ("fire2", LinebConfig::new(1e-5, 1e-5)),
+        (
+            "fire2_guenole2020",
+            LinebConfig::new(1e-5, 1e-5).with_fire_variant(rgmin::FireVariant::Guenole2020),
+        ),
+        (
+            "fire1",
+            LinebConfig::new(1e-5, 1e-5).with_method(rgmin::Method::fire(rgmin::FireKind::V1)),
+        ),
+        (
+            "lbfgs",
+            LinebConfig::new(1e-5, 1e-5).with_method(rgmin::Method::lbfgs_with_memory(8)),
+        ),
+        (
+            "lbfgs_h0",
+            LinebConfig::new(1e-5, 1e-5)
+                .with_method(rgmin::Method::lbfgs_with_memory(8))
+                .with_lbfgs_h0(0.2),
+        ),
+        ("bb", LinebConfig::new(1e-5, 1e-5).with_method(rgmin::Method::Bb)),
+        (
+            "quickmin",
+            LinebConfig::new(1e-5, 1e-5)
+                .with_method(rgmin::Method::QuickMin)
+                .with_quickmin_adapt(false),
+        ),
+        (
+            "ode12r",
+            LinebConfig::new(1e-5, 1e-5).with_method(rgmin::Method::Ode12r),
+        ),
+    ];
+    let mut reference_action = None;
+    for (name, cfg) in cases {
+        let mut session =
+            LinebSession::new(cfg, masses.clone(), seed.clone(), e_level).unwrap();
+        let report = session.run(&Eckart, 600).unwrap();
+        assert_eq!(
+            report.status,
+            LinebStatus::Converged,
+            "rgmin method {name} did not converge: opt={:e} perp={:e}",
+            report.opt_max,
+            report.perp_max
+        );
+        let path = session.path(&Eckart).unwrap();
+        match reference_action {
+            None => reference_action = Some(path.action),
+            Some(ref_w) => assert!(
+                (path.action - ref_w).abs() < 1e-4,
+                "{name} action {} differs from reference {ref_w}",
+                path.action
+            ),
+        }
+    }
+
+    // Method-specific option mismatch checks.
+    assert!(
+        LinebSession::new(
+            LinebConfig::new(1e-5, 1e-5).with_lbfgs_h0(0.2),
+            masses.clone(),
+            seed.clone(),
+            e_level,
+        )
+        .is_err()
+    );
+    assert!(
+        LinebSession::new(
+            LinebConfig::new(1e-5, 1e-5)
+                .with_method(rgmin::Method::lbfgs())
+                .with_fire_variant(rgmin::FireVariant::Guenole2020),
+            masses.clone(),
+            seed.clone(),
+            e_level,
+        )
+        .is_err()
+    );
+    assert!(
+        LinebSession::new(
+            LinebConfig::new(1e-5, 1e-5).with_quickmin_adapt(true),
+            masses,
+            seed,
+            e_level,
+        )
+        .is_err()
+    );
+}

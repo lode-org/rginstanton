@@ -7,8 +7,9 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
 use super::stencil::{clear_last_error, fail, set_last_error};
 use super::{
-    CSurface, RGINSTANTON_INVALID_PARAMETER, RGINSTANTON_NULL_REPORT, RGINSTANTON_NULL_SURFACE,
-    RGINSTANTON_OK, RGINSTANTON_SHAPE, RGINSTANTON_STALLED, RginstantonSurfaceFn,
+    CSurface, RGINSTANTON_ABI_MISMATCH, RGINSTANTON_INVALID_PARAMETER, RGINSTANTON_NULL_REPORT,
+    RGINSTANTON_NULL_SURFACE, RGINSTANTON_OK, RGINSTANTON_SHAPE, RGINSTANTON_STALLED,
+    RginstantonSurfaceFn,
 };
 use crate::error::SaddleError;
 use crate::lineb::hqtst_rate_interpolated_hessian_observed;
@@ -616,6 +617,245 @@ pub struct RginstantonLinebRateDiagnostics {
     pub image_hessian_step: f64,
 }
 
+/// Optimizer method constants for [`RginstantonLinebOptimizer`].
+pub const RGINSTANTON_LINEB_METHOD_FIRE2: i32 = 0;
+/// FIRE 1.0 optimizer.
+pub const RGINSTANTON_LINEB_METHOD_FIRE: i32 = 1;
+/// Limited-memory BFGS optimizer with NEB guards.
+pub const RGINSTANTON_LINEB_METHOD_LBFGS: i32 = 2;
+/// Barzilai-Borwein spectral steepest descent.
+pub const RGINSTANTON_LINEB_METHOD_BB: i32 = 3;
+/// Quick-min inertial optimizer.
+pub const RGINSTANTON_LINEB_METHOD_QUICKMIN: i32 = 4;
+/// ODE12r adaptive NEB integrator.
+pub const RGINSTANTON_LINEB_METHOD_ODE12R: i32 = 5;
+/// Fixed-step projected velocity Verlet.
+pub const RGINSTANTON_LINEB_METHOD_PROJECTED_VERLET: i32 = 6;
+
+/// Default rgmin FIRE schedule.
+pub const RGINSTANTON_LINEB_FIRE_VARIANT_RGMIN: i32 = 0;
+/// Guénolé 2020 Table 1 FIRE 2.0 schedule.
+pub const RGINSTANTON_LINEB_FIRE_VARIANT_GUENOLE2020: i32 = 1;
+
+/// Force-driven rgmin optimizer selection and method-specific parameters (ABI 1.0).
+///
+/// Field order matches `rginstanton_lineb_optimizer_t` in `include/rginstanton.h`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct RginstantonLinebOptimizer {
+    /// ABI version this struct was initialized for.
+    pub version: super::RginstantonVersion,
+    /// Reserved flags, must be zero.
+    pub flags: u64,
+    /// One of `RGINSTANTON_LINEB_METHOD_*`.
+    pub method: i32,
+    /// One of `RGINSTANTON_LINEB_FIRE_VARIANT_*`.
+    pub fire_variant: i32,
+    /// Correction pairs kept by L-BFGS (`>= 1`).
+    pub lbfgs_memory: i64,
+    /// Fixed initial inverse-Hessian scale `h0` for L-BFGS, or NaN for Nocedal-Wright scaling.
+    pub lbfgs_h0: f64,
+    /// `-1` for default, `0` to disable, `1` to enable QuickMin adaptive time step.
+    pub quickmin_adapt: i32,
+    /// Reserved padding, must be zero.
+    pub reserved: i32,
+}
+
+/// Fill `out` with default FIRE 2.0 optimizer settings (ABI 1.0).
+///
+/// # Safety
+/// `out` must be a valid writable pointer or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rginstanton_lineb_optimizer_default(
+    out: *mut RginstantonLinebOptimizer,
+) -> i32 {
+    if out.is_null() {
+        return RGINSTANTON_INVALID_PARAMETER;
+    }
+    unsafe {
+        *out = RginstantonLinebOptimizer {
+            version: super::RginstantonVersion {
+                major: super::RGINSTANTON_ABI_MAJOR,
+                minor: super::RGINSTANTON_ABI_MINOR,
+            },
+            flags: 0,
+            method: RGINSTANTON_LINEB_METHOD_FIRE2,
+            fire_variant: RGINSTANTON_LINEB_FIRE_VARIANT_RGMIN,
+            lbfgs_memory: 10,
+            lbfgs_h0: f64::NAN,
+            quickmin_adapt: -1,
+            reserved: 0,
+        };
+    }
+    RGINSTANTON_OK
+}
+
+fn apply_optimizer_from_c(
+    mut config: LinebConfig,
+    opt: Option<&RginstantonLinebOptimizer>,
+    projected_verlet_flag: bool,
+) -> Result<LinebConfig, i32> {
+    let Some(opt) = opt else {
+        return Ok(config.with_projected_verlet(projected_verlet_flag));
+    };
+    if opt.version.major != super::RGINSTANTON_ABI_MAJOR {
+        return Err(reject(
+            RGINSTANTON_ABI_MISMATCH,
+            "unsupported RginstantonLinebOptimizer ABI major version",
+        ));
+    }
+    if opt.flags != 0 || opt.reserved != 0 {
+        return Err(reject(
+            RGINSTANTON_INVALID_PARAMETER,
+            "RginstantonLinebOptimizer flags and reserved fields must be zero",
+        ));
+    }
+    if projected_verlet_flag
+        && !matches!(
+            opt.method,
+            RGINSTANTON_LINEB_METHOD_FIRE2 | RGINSTANTON_LINEB_METHOD_PROJECTED_VERLET
+        )
+    {
+        return Err(reject(
+            RGINSTANTON_INVALID_PARAMETER,
+            "projected_verlet cannot be combined with a different optimizer method",
+        ));
+    }
+    let projected_verlet =
+        projected_verlet_flag || opt.method == RGINSTANTON_LINEB_METHOD_PROJECTED_VERLET;
+    let method = match opt.method {
+        RGINSTANTON_LINEB_METHOD_FIRE2 | RGINSTANTON_LINEB_METHOD_PROJECTED_VERLET => {
+            rgmin::Method::fire(rgmin::FireKind::V2)
+        }
+        RGINSTANTON_LINEB_METHOD_FIRE => rgmin::Method::fire(rgmin::FireKind::V1),
+        RGINSTANTON_LINEB_METHOD_LBFGS => {
+            let Ok(memory) = usize::try_from(opt.lbfgs_memory) else {
+                return Err(reject(
+                    RGINSTANTON_INVALID_PARAMETER,
+                    "lbfgs_memory must be positive and fit in usize",
+                ));
+            };
+            if memory < 1 {
+                return Err(reject(
+                    RGINSTANTON_INVALID_PARAMETER,
+                    "lbfgs_memory must be at least one",
+                ));
+            }
+            rgmin::Method::lbfgs_with_memory(memory)
+        }
+        RGINSTANTON_LINEB_METHOD_BB => rgmin::Method::Bb,
+        RGINSTANTON_LINEB_METHOD_QUICKMIN => rgmin::Method::QuickMin,
+        RGINSTANTON_LINEB_METHOD_ODE12R => rgmin::Method::Ode12r,
+        _ => {
+            return Err(reject(
+                RGINSTANTON_INVALID_PARAMETER,
+                "unknown LI-NEB optimizer method",
+            ));
+        }
+    };
+    let fire_variant = match opt.fire_variant {
+        RGINSTANTON_LINEB_FIRE_VARIANT_RGMIN => rgmin::FireVariant::Rgmin,
+        RGINSTANTON_LINEB_FIRE_VARIANT_GUENOLE2020 => rgmin::FireVariant::Guenole2020,
+        _ => {
+            return Err(reject(
+                RGINSTANTON_INVALID_PARAMETER,
+                "unknown LI-NEB FIRE variant",
+            ));
+        }
+    };
+    config = config
+        .with_method(method)
+        .with_projected_verlet(projected_verlet)
+        .with_fire_variant(fire_variant);
+    if !opt.lbfgs_h0.is_nan() {
+        if !(opt.lbfgs_h0.is_finite() && opt.lbfgs_h0 > 0.0) {
+            return Err(reject(
+                RGINSTANTON_INVALID_PARAMETER,
+                "lbfgs_h0 must be finite and positive (or NaN when unset)",
+            ));
+        }
+        config = config.with_lbfgs_h0(opt.lbfgs_h0);
+    }
+    match opt.quickmin_adapt {
+        -1 => {}
+        0 => config = config.with_quickmin_adapt(false),
+        1 => config = config.with_quickmin_adapt(true),
+        _ => {
+            return Err(reject(
+                RGINSTANTON_INVALID_PARAMETER,
+                "quickmin_adapt must be -1 (default), 0 (false), or 1 (true)",
+            ));
+        }
+    }
+    Ok(config)
+}
+
+/// Solve with explicit force-driven `rgmin` optimizer selection (ABI 1.0).
+///
+/// # Safety
+/// Follows [`rginstanton_lineb_solve_counted_rate`]. A non-null `optimizer`
+/// must point to a readable [`RginstantonLinebOptimizer`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rginstanton_lineb_solve_optimizer(
+    cfg: *const RginstantonLinebConfig,
+    n_images: i64,
+    n_atoms: i64,
+    positions: *const f64,
+    atom_masses: *const f64,
+    molecular: i32,
+    energy: f64,
+    max_steps: i64,
+    beads: i64,
+    surface: Option<RginstantonSurfaceFn>,
+    user: *mut c_void,
+    optimized_positions: *mut f64,
+    out: *mut RginstantonLinebResult,
+    endpoint_kappa: *const f64,
+    options: u32,
+    counts: *mut RginstantonLinebCounts,
+    negative_modes: *mut i64,
+    modes: *mut i64,
+    orbit: *mut RginstantonLinebOrbit,
+    turning: *mut RginstantonLinebTurning,
+    image_hessian_step: *const f64,
+    rate_diagnostics: *mut RginstantonLinebRateDiagnostics,
+    optimizer: *const RginstantonLinebOptimizer,
+) -> i32 {
+    unsafe {
+        solve_inner(
+            cfg,
+            n_images,
+            n_atoms,
+            positions,
+            atom_masses,
+            molecular,
+            energy,
+            max_steps,
+            beads,
+            surface,
+            user,
+            optimized_positions,
+            out,
+            endpoint_kappa,
+            options,
+            counts,
+            negative_modes,
+            modes,
+            orbit,
+            turning,
+            image_hessian_step,
+            rate_diagnostics,
+            optimizer,
+            None,
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+        )
+    }
+}
+
 /// Solve with bead or interpolated image Hessians and optional rate diagnostics.
 ///
 /// # Safety
@@ -670,6 +910,7 @@ pub unsafe extern "C" fn rginstanton_lineb_solve_counted_rate(
             turning,
             image_hessian_step,
             rate_diagnostics,
+            std::ptr::null(),
             None,
             std::ptr::null(),
             0,
@@ -741,6 +982,80 @@ pub unsafe extern "C" fn rginstanton_lineb_solve_configured(
             turning,
             image_hessian_step,
             rate_diagnostics,
+            std::ptr::null(),
+            Some(resolved_fields_json),
+            atomic_numbers,
+            n_frozen,
+            frozen_atomic_numbers,
+            frozen_positions,
+            diagnostics.cast(),
+        )
+    }
+}
+
+/// Configured GPRidge solve with explicit force-driven `rgmin` optimizer selection.
+///
+/// # Safety
+/// Same contract as [`rginstanton_lineb_solve_configured`] plus a readable
+/// or null `optimizer` pointer.
+#[cfg(feature = "gpridge")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rginstanton_lineb_solve_configured_optimizer(
+    cfg: *const RginstantonLinebConfig,
+    n_images: i64,
+    n_atoms: i64,
+    positions: *const f64,
+    atom_masses: *const f64,
+    molecular: i32,
+    energy: f64,
+    max_steps: i64,
+    beads: i64,
+    surface: Option<RginstantonSurfaceFn>,
+    user: *mut c_void,
+    optimized_positions: *mut f64,
+    out: *mut RginstantonLinebResult,
+    endpoint_kappa: *const f64,
+    options: u32,
+    counts: *mut RginstantonLinebCounts,
+    negative_modes: *mut i64,
+    modes: *mut i64,
+    orbit: *mut RginstantonLinebOrbit,
+    turning: *mut RginstantonLinebTurning,
+    image_hessian_step: *const f64,
+    rate_diagnostics: *mut RginstantonLinebRateDiagnostics,
+    optimizer: *const RginstantonLinebOptimizer,
+    resolved_fields_json: *const std::ffi::c_char,
+    atomic_numbers: *const i32,
+    n_frozen: i64,
+    frozen_atomic_numbers: *const i32,
+    frozen_positions: *const f64,
+    diagnostics: *mut crate::gpridge::SearchDiagnostics,
+) -> i32 {
+    unsafe {
+        solve_inner(
+            cfg,
+            n_images,
+            n_atoms,
+            positions,
+            atom_masses,
+            molecular,
+            energy,
+            max_steps,
+            beads,
+            surface,
+            user,
+            optimized_positions,
+            out,
+            endpoint_kappa,
+            options,
+            counts,
+            negative_modes,
+            modes,
+            orbit,
+            turning,
+            image_hessian_step,
+            rate_diagnostics,
+            optimizer,
             Some(resolved_fields_json),
             atomic_numbers,
             n_frozen,
@@ -775,6 +1090,7 @@ unsafe fn solve_inner(
     turning: *mut RginstantonLinebTurning,
     image_hessian_step: *const f64,
     rate_diagnostics: *mut RginstantonLinebRateDiagnostics,
+    optimizer: *const RginstantonLinebOptimizer,
     fields: Option<*const std::ffi::c_char>,
     atomic_numbers: *const i32,
     n_frozen: i64,
@@ -1076,9 +1392,13 @@ unsafe fn solve_inner(
     } else {
         None
     };
+    let optimizer_ref = unsafe { optimizer.as_ref() };
+    let config = match apply_optimizer_from_c(config, optimizer_ref, projected_verlet) {
+        Ok(config) => config,
+        Err(status) => return status,
+    };
     let config = config
         .with_endpoint_convergence(endpoint_convergence)
-        .with_projected_verlet(projected_verlet)
         .with_interpolated_force_clock(options & INTERPOLATED_FORCE_CLOCK != 0);
     let mut session = match LinebSession::from_seed_with_interpolation(
         &cs,

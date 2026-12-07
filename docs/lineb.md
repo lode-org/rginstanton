@@ -133,7 +133,11 @@ To read an interior image's perpendicular action gradient in force units, take i
 - `hbar`: Enters the temperature. The path is unchanged. Default: 1, finite and \> 0. Set from: Rust, Python, C.
 - `boltzmann`: Boltzmann constant in that temperature. Default: 1, finite and \> 0. Set from: Rust, Python, C.
 - `quadrature_pairs`: Simpson pairs on each chord of the period integral. Default: 4, at least 1. Set from: Rust, Python, C.
-- `method`: Default: FIRE 2.0. Also L-BFGS, Barzilai-Borwein, quick-min, ODE12r. Set from: Rust `LinebConfig::method`.
+- `method`: Default: FIRE 2.0 (`fire2`). Also `fire`, `lbfgs`, `bb` (Barzilai-Borwein), `quickmin`, `ode12r`, and `projected-verlet`. Set from: Rust `LinebConfig::with_method`, Python `method`, C `rginstanton_lineb_solve_optimizer` (`rginstanton_lineb_optimizer_t`).
+- `lbfgs_memory`: Correction pairs kept by L-BFGS (at least 1). Default: 10. Set from: Rust `Method::lbfgs_with_memory`, Python `lbfgs_memory`, C `rginstanton_lineb_optimizer_t.lbfgs_memory`.
+- `lbfgs_h0`: Fixed initial inverse-Hessian scale for L-BFGS. Default: unset (Nocedal-Wright scaling). Set from: Rust `with_lbfgs_h0`, Python `lbfgs_h0`, C `rginstanton_lineb_optimizer_t.lbfgs_h0`.
+- `fire_variant`: FIRE schedule variant (`rgmin` default or `guenole2020`). Set from: Rust `with_fire_variant`, Python `fire_variant`, C `rginstanton_lineb_optimizer_t.fire_variant`.
+- `quickmin_adapt`: Adaptive time-step toggle for quick-min. Default: unset (rgmin default). Set from: Rust `with_quickmin_adapt`, Python `quickmin_adapt`, C `rginstanton_lineb_optimizer_t.quickmin_adapt`.
 - `projected_verlet`: Fixed-step projected velocity Verlet in place of `method`. Default: false. Set from: Rust `with_projected_verlet`, Python, C `RGINSTANTON_LINEB_PROJECTED_VERLET`.
 - `linear_replica_clock`: Piecewise-linear time map. The default is monotone cubic Hermite. Default: false. Set from: Rust `with_linear_replica_clock`.
 - `interpolated_force_clock`: Signed image force, Eq. (27), integrated by velocity Verlet. Default: false. Set from: Rust, Python, C `RGINSTANTON_LINEB_INTERPOLATED_FORCE_CLOCK`.
