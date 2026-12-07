@@ -14,6 +14,8 @@ _OPTIONS = {
     "interpolatedForceClock": "interpolated_force_clock",
     "interpolatedHessian": "interpolated_hessian", "imageHessianStep": "image_hessian_step",
     "adjacentAlignment": "adjacent_alignment",
+    "method": "method", "lbfgsMemory": "lbfgs_memory", "lbfgsH0": "lbfgs_h0",
+    "fireVariant": "fire_variant", "quickminAdapt": "quickmin_adapt",
 }
 
 

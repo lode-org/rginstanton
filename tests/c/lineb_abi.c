@@ -306,6 +306,48 @@ int main(void) {
     return fail("non-finite endpoint coefficient", RGINSTANTON_INVALID_PARAMETER);
   }
 
+  rginstanton_lineb_optimizer_t opt;
+  if (rginstanton_lineb_optimizer_default(&opt) != RGINSTANTON_OK) {
+    return fail("optimizer_default", RGINSTANTON_INVALID_PARAMETER);
+  }
+  const int32_t methods[] = {
+      RGINSTANTON_LINEB_METHOD_FIRE2,
+      RGINSTANTON_LINEB_METHOD_FIRE,
+      RGINSTANTON_LINEB_METHOD_LBFGS,
+      RGINSTANTON_LINEB_METHOD_BB,
+      RGINSTANTON_LINEB_METHOD_QUICKMIN,
+      RGINSTANTON_LINEB_METHOD_ODE12R,
+      RGINSTANTON_LINEB_METHOD_PROJECTED_VERLET,
+  };
+  for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); ++i) {
+    rginstanton_lineb_optimizer_default(&opt);
+    opt.method = methods[i];
+    if (methods[i] == RGINSTANTON_LINEB_METHOD_LBFGS) {
+      opt.lbfgs_memory = 8;
+      opt.lbfgs_h0 = 0.2;
+    }
+    if (methods[i] == RGINSTANTON_LINEB_METHOD_QUICKMIN) {
+      opt.quickmin_adapt = 0;
+    }
+    rginstanton_lineb_result_t mres;
+    const rginstanton_status_t ms = rginstanton_lineb_solve_optimizer(
+        &cfg, N_IMAGES, N_ATOMS, pos, masses, 0, 0.25, 600, 0,
+        surface, NULL, out_pos, &mres, NULL, RGINSTANTON_LINEB_LINEAR_SEED,
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL, &opt);
+    if (ms != RGINSTANTON_OK || !(fabs(mres.action - action) < 1e-3)) {
+      return fail("solve_optimizer method", ms);
+    }
+  }
+  rginstanton_lineb_optimizer_default(&opt);
+  opt.method = RGINSTANTON_LINEB_METHOD_LBFGS;
+  if (rginstanton_lineb_solve_optimizer(
+          &cfg, N_IMAGES, N_ATOMS, pos, masses, 0, 0.25, 200, 0,
+          surface, NULL, out_pos, &result, NULL,
+          RGINSTANTON_LINEB_LINEAR_SEED | RGINSTANTON_LINEB_PROJECTED_VERLET,
+          NULL, NULL, NULL, NULL, NULL, NULL, NULL, &opt) != RGINSTANTON_INVALID_PARAMETER) {
+    return fail("conflicting projected_verlet and lbfgs", RGINSTANTON_INVALID_PARAMETER);
+  }
+
   printf("RGINSTANTON_LINEB_ABI_OK action=%.6g iter=%lld\n", action, iterations);
   return 0;
 }

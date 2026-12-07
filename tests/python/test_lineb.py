@@ -320,3 +320,41 @@ def test_single_bead_fails_before_surface_evaluation():
 
     with pytest.raises(ValueError, match="zero or at least two"):
         lineb_solve(unused, positions, np.ones(1), energy, tol, tol, beads=1)
+
+
+@pytest.mark.parametrize(
+    ("method", "extra"),
+    [
+        ("fire2", {}),
+        ("fire2", {"fire_variant": "guenole2020"}),
+        ("fire", {}),
+        ("lbfgs", {"lbfgs_memory": 8}),
+        ("lbfgs", {"lbfgs_memory": 8, "lbfgs_h0": 0.2}),
+        ("bb", {}),
+        ("quickmin", {"quickmin_adapt": False}),
+        ("ode12r", {}),
+        ("projected-verlet", {}),
+    ],
+)
+def test_rgmin_force_driven_methods_converge_to_common_action(method, extra):
+    positions, energy, tol = eckart_seed()
+    ref = lineb_solve(eckart, positions, np.ones(1), energy, tol, tol, max_steps=600)
+    res = lineb_solve(
+        eckart, positions, np.ones(1), energy, tol, tol,
+        max_steps=600, method=method, **extra,
+    )
+    assert res.action == pytest.approx(ref.action, abs=1e-4)
+    assert res.temperature == pytest.approx(ref.temperature, rel=1e-3)
+
+
+def test_rgmin_method_validation_errors():
+    positions, energy, tol = eckart_seed()
+    with pytest.raises(ValueError, match="unknown LI-NEB method"):
+        lineb_solve(eckart, positions, np.ones(1), energy, tol, tol, method="not-a-method")
+    with pytest.raises(RuntimeError, match="projected_verlet"):
+        lineb_solve(
+            eckart, positions, np.ones(1), energy, tol, tol,
+            method="lbfgs", projected_verlet=True,
+        )
+    with pytest.raises(RuntimeError, match="lbfgs_h0"):
+        lineb_solve(eckart, positions, np.ones(1), energy, tol, tol, method="fire2", lbfgs_h0=0.2)

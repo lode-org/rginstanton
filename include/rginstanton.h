@@ -329,6 +329,73 @@ rginstanton_status_t rginstanton_lineb_solve_configured(const rginstanton_lineb_
                  const char *resolved_fields_json, const int32_t *atomic_numbers, int64_t n_frozen,
                  const int32_t *frozen_atomic_numbers, const double *frozen_positions, rginstanton_lineb_search_diagnostics_t *search);
 
+#define RGINSTANTON_HAS_LINEB_OPTIMIZER 1
+
+#define RGINSTANTON_LINEB_METHOD_FIRE2 0
+#define RGINSTANTON_LINEB_METHOD_FIRE 1
+#define RGINSTANTON_LINEB_METHOD_LBFGS 2
+#define RGINSTANTON_LINEB_METHOD_BB 3
+#define RGINSTANTON_LINEB_METHOD_QUICKMIN 4
+#define RGINSTANTON_LINEB_METHOD_ODE12R 5
+#define RGINSTANTON_LINEB_METHOD_PROJECTED_VERLET 6
+
+#define RGINSTANTON_LINEB_FIRE_VARIANT_RGMIN 0
+#define RGINSTANTON_LINEB_FIRE_VARIANT_GUENOLE2020 1
+
+/** Force-driven rgmin optimizer selection and method-specific parameters.
+ * Initialize with rginstanton_lineb_optimizer_default before changing fields.
+ * lbfgs_h0 = NaN leaves Nocedal-Wright scaling active; quickmin_adapt = -1
+ * leaves rgmin's default adaptation setting unchanged (0 disables, 1 enables). */
+typedef struct {
+  rginstanton_version_t version;
+  uint64_t flags;
+  int32_t method;
+  int32_t fire_variant;
+  int64_t lbfgs_memory;
+  double lbfgs_h0;
+  int32_t quickmin_adapt;
+  int32_t reserved;
+} rginstanton_lineb_optimizer_t;
+
+/** Fill out with FIRE 2.0 defaults (method = FIRE2, lbfgs_memory = 10,
+ * lbfgs_h0 = NaN, fire_variant = RGMIN, quickmin_adapt = -1). */
+rginstanton_status_t rginstanton_lineb_optimizer_default(rginstanton_lineb_optimizer_t *out);
+
+/** Counted rate solve with explicit rgmin force-driven optimizer selection.
+ * Passing NULL for optimizer uses the default FIRE 2.0 / options behavior. */
+rginstanton_status_t rginstanton_lineb_solve_optimizer(const rginstanton_lineb_config_t *cfg,
+                                       int64_t n_images, int64_t n_atoms,
+                                       const double *positions,
+                                       const double *atom_masses,
+                                       int32_t molecular, double energy,
+                                       int64_t max_steps, int64_t beads,
+                                       rginstanton_surface_fn surface, void *user,
+                                       double *optimized_positions,
+                                       rginstanton_lineb_result_t *out, const double *endpoint_kappa, uint32_t options,
+                                       rginstanton_lineb_counts_t *counts, int64_t *negative_modes, int64_t *modes,
+                                       rginstanton_lineb_orbit_t *orbit, rginstanton_lineb_turning_t *turning,
+                                       const double *image_hessian_step, rginstanton_lineb_rate_diagnostics_t *rate_diagnostics,
+                                       const rginstanton_lineb_optimizer_t *optimizer);
+
+/** Available when built with capi,gpridge. Configured solve with explicit
+ * rgmin optimizer selection. */
+rginstanton_status_t rginstanton_lineb_solve_configured_optimizer(const rginstanton_lineb_config_t *cfg,
+                                       int64_t n_images, int64_t n_atoms,
+                                       const double *positions,
+                                       const double *atom_masses,
+                                       int32_t molecular, double energy,
+                                       int64_t max_steps, int64_t beads,
+                                       rginstanton_surface_fn surface, void *user,
+                                       double *optimized_positions,
+                                       rginstanton_lineb_result_t *out, const double *endpoint_kappa, uint32_t options,
+                                       rginstanton_lineb_counts_t *counts, int64_t *negative_modes, int64_t *modes,
+                                       rginstanton_lineb_orbit_t *orbit, rginstanton_lineb_turning_t *turning,
+                                       const double *image_hessian_step, rginstanton_lineb_rate_diagnostics_t *rate_diagnostics,
+                                       const rginstanton_lineb_optimizer_t *optimizer,
+                                       const char *resolved_fields_json, const int32_t *atomic_numbers, int64_t n_frozen,
+                                       const int32_t *frozen_atomic_numbers, const double *frozen_positions,
+                                       rginstanton_lineb_search_diagnostics_t *search);
+
 #ifdef __cplusplus
 }
 #endif
