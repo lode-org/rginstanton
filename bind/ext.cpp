@@ -7,6 +7,8 @@
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 #include <tuple>
+#include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -158,13 +160,51 @@ struct LinebResultPy {
   rginstanton_lineb_counts_t counts{};
 };
 
+std::string canonical_token(const std::string &raw) {
+  std::string out;
+  out.reserve(raw.size());
+  for (unsigned char ch : raw) {
+    if (ch == '-' || ch == ' ') {
+      out.push_back('_');
+    } else {
+      out.push_back(static_cast<char>(std::tolower(ch)));
+    }
+  }
+  return out;
+}
+
+int32_t parse_method_token(const std::string &raw) {
+  const std::string tok = canonical_token(raw);
+  if (tok == "fire2") return RGINSTANTON_LINEB_METHOD_FIRE2;
+  if (tok == "fire") return RGINSTANTON_LINEB_METHOD_FIRE;
+  if (tok == "lbfgs" || tok == "l_bfgs") return RGINSTANTON_LINEB_METHOD_LBFGS;
+  if (tok == "bb" || tok == "barzilai_borwein") return RGINSTANTON_LINEB_METHOD_BB;
+  if (tok == "quickmin" || tok == "quick_min") return RGINSTANTON_LINEB_METHOD_QUICKMIN;
+  if (tok == "ode12r") return RGINSTANTON_LINEB_METHOD_ODE12R;
+  if (tok == "projected_verlet") return RGINSTANTON_LINEB_METHOD_PROJECTED_VERLET;
+  throw nb::value_error(("unknown LI-NEB method: " + raw +
+                         " (expected fire2, fire, lbfgs, bb, quickmin, ode12r, or projected_verlet)")
+                            .c_str());
+}
+
+int32_t parse_fire_variant_token(const std::string &raw) {
+  const std::string tok = canonical_token(raw);
+  if (tok == "rgmin" || tok == "default") return RGINSTANTON_LINEB_FIRE_VARIANT_RGMIN;
+  if (tok == "guenole2020" || tok == "guenole_2020") return RGINSTANTON_LINEB_FIRE_VARIANT_GUENOLE2020;
+  throw nb::value_error(
+      ("unknown FIRE variant: " + raw + " (expected rgmin or guenole2020)").c_str());
+}
+
 LinebResultPy lineb_solve_python(nb::callable fn, Matrix positions, Vector atom_masses, double energy,
                                  double opt_tol, double perp_tol, bool molecular, std::int64_t max_steps,
                                  std::int64_t beads, double spring, double endpoint_scale, double time_step,
                                  double max_move, double turning_width, double hbar, double boltzmann,
                                  std::int64_t quadrature_pairs, std::optional<double> endpoint_kappa, bool linear_seed, bool endpoint_convergence, bool projected_verlet, bool return_orbit, bool interpolated_force_clock, bool interpolated_hessian, std::optional<double> image_hessian_step, bool batch_surface, bool adjacent_alignment,
                                  std::optional<std::string> resolved_fields_json, const std::vector<int32_t> &atomic_numbers,
-                                 const std::vector<int32_t> &frozen_atomic_numbers, const std::vector<double> &frozen_positions) {
+                                 const std::vector<int32_t> &frozen_atomic_numbers, const std::vector<double> &frozen_positions,
+                                 std::optional<std::string> method, std::int64_t lbfgs_memory,
+                                 std::optional<double> lbfgs_h0, std::string fire_variant,
+                                 std::optional<bool> quickmin_adapt) {
   const std::int64_t n_images = static_cast<std::int64_t>(positions.shape(0));
   const std::int64_t n_atoms = static_cast<std::int64_t>(atom_masses.shape(0));
   if (n_images < 3 || n_atoms <= 0) {
@@ -191,6 +231,23 @@ LinebResultPy lineb_solve_python(nb::callable fn, Matrix positions, Vector atom_
   }
   if (beads < 0 || beads == 1) {
     throw nb::value_error("beads must be zero or at least two");
+  }
+
+  rginstanton_lineb_optimizer_t optimizer{};
+  const rginstanton_status_t opt_defaults = rginstanton_lineb_optimizer_default(&optimizer);
+  if (opt_defaults != RGINSTANTON_OK) {
+    throw nb::value_error(rginstanton_status_name(opt_defaults));
+  }
+  if (method) {
+    optimizer.method = parse_method_token(*method);
+  }
+  optimizer.fire_variant = parse_fire_variant_token(fire_variant);
+  optimizer.lbfgs_memory = lbfgs_memory;
+  if (lbfgs_h0) {
+    optimizer.lbfgs_h0 = *lbfgs_h0;
+  }
+  if (quickmin_adapt) {
+    optimizer.quickmin_adapt = *quickmin_adapt ? 1 : 0;
   }
 
   rginstanton_lineb_config_t cfg{};
@@ -243,15 +300,15 @@ LinebResultPy lineb_solve_python(nb::callable fn, Matrix positions, Vector atom_
                              (batch_surface ? RGINSTANTON_LINEB_BATCH_SURFACE : 0u);
     auto arguments = std::make_tuple(&cfg, n_images, n_atoms, seed.data(), masses.data(),
                                   molecular ? (adjacent_alignment ? RGINSTANTON_LINEB_MASSES_MOLECULE_ADJACENT : RGINSTANTON_LINEB_MASSES_MOLECULE) : RGINSTANTON_LINEB_MASSES_COORDINATES, energy, max_steps, beads, python_surface,
-                                  &state, optimized.data(), &result, endpoint_kappa ? &*endpoint_kappa : nullptr, options, &counts, &negative_modes, &modes, out.orbit ? &descriptor : nullptr, &out.turning, image_hessian_step ? &*image_hessian_step : nullptr, &out.rate_diagnostics);
+                                  &state, optimized.data(), &result, endpoint_kappa ? &*endpoint_kappa : nullptr, options, &counts, &negative_modes, &modes, out.orbit ? &descriptor : nullptr, &out.turning, image_hessian_step ? &*image_hessian_step : nullptr, &out.rate_diagnostics, &optimizer);
 #ifdef RGINSTANTON_WITH_GPRIDGE
     if (resolved_fields_json) {
       auto environment=std::make_tuple(resolved_fields_json->c_str(), atomic_numbers.data(),
           static_cast<int64_t>(frozen_atomic_numbers.size()), frozen_atomic_numbers.data(), frozen_positions.data(), &out.search);
-      status=std::apply(rginstanton_lineb_solve_configured,std::tuple_cat(arguments,environment));
+      status=std::apply(rginstanton_lineb_solve_configured_optimizer,std::tuple_cat(arguments,environment));
     } else
 #endif
-    {status=std::apply(rginstanton_lineb_solve_counted_rate,arguments);}
+    {status=std::apply(rginstanton_lineb_solve_optimizer,arguments);}
   }
   if (ctx.has_error()) {
     try {
@@ -409,6 +466,9 @@ NB_MODULE(_core, m) {
       nb::arg("batch_surface") = false, nb::arg("adjacent_alignment") = false,
       nb::arg("resolved_fields_json") = nb::none(), nb::arg("atomic_numbers") = std::vector<int32_t>{},
       nb::arg("frozen_atomic_numbers") = std::vector<int32_t>{}, nb::arg("frozen_positions") = std::vector<double>{},
+      nb::arg("method") = nb::none(), nb::arg("lbfgs_memory") = static_cast<std::int64_t>(10),
+      nb::arg("lbfgs_h0") = nb::none(), nb::arg("fire_variant") = std::string("rgmin"),
+      nb::arg("quickmin_adapt") = nb::none(),
       nb::sig(
           "def lineb_solve(surface: collections.abc.Callable[..., "
           "tuple[numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64]]], "
@@ -416,7 +476,7 @@ NB_MODULE(_core, m) {
           "energy: float, opt_tol: float, perp_tol: float, molecular: bool = False, max_steps: int = 1000, "
           "beads: int = 0, spring: float = 0.1, endpoint_scale: float = 0.2, time_step: float = 0.1, "
           "max_move: float = 0.2, turning_width: float = 0.001, hbar: float = 1.0, boltzmann: float = 1.0, "
-          "quadrature_pairs: int = 4, endpoint_kappa: float | None = None, linear_seed: bool = False, endpoint_convergence: bool = False, projected_verlet: bool = False, return_orbit: bool = False, interpolated_force_clock: bool = False, interpolated_hessian: bool = False, image_hessian_step: float | None = None, batch_surface: bool = False, adjacent_alignment: bool = False, resolved_fields_json: str | None = None, atomic_numbers: collections.abc.Sequence[int] = (), frozen_atomic_numbers: collections.abc.Sequence[int] = (), frozen_positions: collections.abc.Sequence[float] = ()) -> LinebResult"),
+          "quadrature_pairs: int = 4, endpoint_kappa: float | None = None, linear_seed: bool = False, endpoint_convergence: bool = False, projected_verlet: bool = False, return_orbit: bool = False, interpolated_force_clock: bool = False, interpolated_hessian: bool = False, image_hessian_step: float | None = None, batch_surface: bool = False, adjacent_alignment: bool = False, resolved_fields_json: str | None = None, atomic_numbers: collections.abc.Sequence[int] = (), frozen_atomic_numbers: collections.abc.Sequence[int] = (), frozen_positions: collections.abc.Sequence[float] = (), method: str | None = None, lbfgs_memory: int = 10, lbfgs_h0: float | None = None, fire_variant: str = 'rgmin', quickmin_adapt: bool | None = None) -> LinebResult"),
       "Fixed-energy LI-NEB path and optional harmonic rate. positions is (n_images, 3N). "
       "atom_masses is one positive mass per atom; molecular=False expands them to coordinates, "
       "molecular=True aligns the free molecule. Set adjacent_alignment=True for adjacent-image fits. The default callback receives one image. "

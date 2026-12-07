@@ -47,7 +47,7 @@ pub const RGINSTANTON_NOT_CONVERGED: i32 = -16;
 pub const RGINSTANTON_LANDSCAPE_BOUND: i32 = -17;
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 /// The RginstantonVersion.
 pub struct RginstantonVersion {
     /// The major.
