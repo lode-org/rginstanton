@@ -461,11 +461,12 @@ def test_gpridge_multipass_oie_active_learning_python():
             fire_variant="guenole2020",
             resolved_fields_json=fields,
             atomic_numbers=[1],
-            frozen_atomic_numbers=[8, 7],
+            frozen_atomic_numbers=[6, 6],
             frozen_positions=[-2.5, 0.0, 0.0, 2.5, 0.0, 0.0],
         )
-    except RuntimeError as exc:
-        if "without GPRidge" in str(exc) or "GPRIDGE_UNAVAILABLE" in str(exc):
+    except (RuntimeError, ValueError) as exc:
+        msg = str(exc)
+        if "RGINSTANTON_GPRIDGE" in msg or "without GPRidge" in msg or "GPRIDGE_UNAVAILABLE" in msg:
             pytest.skip("wheel built without RGINSTANTON_GPRIDGE=ON")
         raise
     assert math.isfinite(res.action)

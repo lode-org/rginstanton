@@ -28,8 +28,8 @@ counts every surface call.
 Add the Rust crate, or install the Python wheel built for CPython 3.12:
 
 #+begin_src sh
-cargo add rginstanton@=0.3.1
-pip install rginstanton==0.3.1
+cargo add rginstanton@=0.3.2
+pip install rginstanton==0.3.2
 #+end_src
 
 Start with [[file:guide.org][Getting started]] to install and run the Eckart
@@ -103,7 +103,7 @@ The Python wheels on PyPI are built for CPython 3.12. With uv, create a
 
 #+begin_src sh
 uv venv --python 3.12 .venv
-uv pip install --python .venv --only-binary=:all: rginstanton==0.3.1
+uv pip install --python .venv --only-binary=:all: rginstanton==0.3.2
 #+end_src
 
 The [[file:guide.org][Getting started]] page covers the rg-forge packages,
