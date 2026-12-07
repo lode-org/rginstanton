@@ -26,6 +26,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `rginstanton.lineb_rate_from_hessians`).
 - Optional `RGINSTANTON_BUNDLE_GPRIDGE` CMake wheel bundling with `$ORIGIN` RPATH.
 
+## [0.2.1] - 2026-12-06
+
+### Changed
+
+- Upgraded `rgmin` dependency pin to `v1.1.1` (machine-epsilon steps, adaptive
+  Split-Laplace order doubling, zero bare magic literals).
+- Replaced bare numeric tolerances and constants in `src/goswami.rs` with
+  `f64::EPSILON`-derived bounds and the exact two-moment Abel–Dunham sextic
+  ratio `TWO_MOMENT_SEXTIC_RATIO = (5/16)/(1/128) = 40`.
+- Replaced finite-difference barrier-top approximation in `examples/goswami_dynamic.rs`
+  with the exact analytical Gaussian barrier-top second period `W_{2,‡} = -3 π √2 ħ / 32`.
+
 ## [0.2.0] - 2026-12-06
 
 ### Added

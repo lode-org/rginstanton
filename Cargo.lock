@@ -999,14 +999,14 @@ checksum = "03251193000f4bd3b042892be858ee50e8b3719f2b08e5833ac4353724632430"
 
 [[package]]
 name = "rginstanton"
-version = "0.1.5"
+version = "0.3.0"
 dependencies = [
  "cc",
  "faer",
  "ndarray",
  "pkg-config",
  "rayon",
- "rgmin",
+ "rgmin 1.1.1",
  "rgpot-core",
  "rgsaddle",
  "serde_json",
@@ -1017,6 +1017,20 @@ name = "rgmin"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2b3bcbc35f4cec66fd17b56bdec0e44de49f1abd652e7c0e87f3bf56aed88d1"
+dependencies = [
+ "dlpk",
+ "eindir-core",
+ "libm",
+ "multiversion",
+ "ndarray",
+ "rand",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "rgmin"
+version = "1.1.1"
+source = "git+https://github.com/OmniPotentRPC/rgmin?tag=v1.1.1#e16068e969183a21b973c15d4056298d502e1a57"
 dependencies = [
  "dlpk",
  "eindir-core",
@@ -1055,7 +1069,7 @@ dependencies = [
  "minimage",
  "ndarray",
  "rayon",
- "rgmin",
+ "rgmin 0.9.0",
  "thiserror 2.0.21",
  "zerocopy",
 ]
