@@ -63,7 +63,7 @@ jobs:
         if: steps.tagged.outputs.run == ''
         env:
           EXPECTED_TAG: ${{ inputs.tag || github.ref_name }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: verified-distributions
           path: staging/
@@ -204,7 +204,7 @@ jobs:
             *) echo "crates.io returned HTTP $status" >&2; exit 1 ;;
           esac
       - if: steps.registry.outputs.publish == 'true'
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - name: Compare the local Cargo archive with the release asset
         if: steps.registry.outputs.publish == 'true'
         run: |
