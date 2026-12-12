@@ -135,6 +135,20 @@ fn parse_endpoint_violation(message: &str) -> Option<LineNebEndpointViolation> {
     })
 }
 
+/// Quadrature of the fixed-energy action along each link of the band.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LineNebAction {
+    /// Trapezoid of the momentum `sqrt(2 (V - E))` over the two ends of a
+    /// link, as in [`fixed_energy_action`].
+    #[default]
+    MomentumTrapezoid,
+    /// Exact integral for a potential that is linear on each link, as in
+    /// [`linear_potential_action`]. The two end images are held at the
+    /// fixed energy by the restraint, and the action takes them as turning
+    /// points.
+    LinearPotential,
+}
+
 /// All dimensional controls for a fixed-energy LI-NEB session.
 ///
 /// Start from [`LineNebConfig::default`] and chain the `with_*` setters.
@@ -159,6 +173,8 @@ pub struct LineNebConfig {
     pub reduced_planck: f64,
     /// Behaviour when a running session carries an endpoint below `energy`.
     pub endpoint_below_energy: EndpointBelowEnergy,
+    /// Quadrature of the fixed-energy action along each link.
+    pub action: LineNebAction,
 }
 
 impl Default for LineNebConfig {
@@ -177,6 +193,7 @@ impl Default for LineNebConfig {
             time_step: 0.1,
             reduced_planck: 1.0,
             endpoint_below_energy: EndpointBelowEnergy::default(),
+            action: LineNebAction::default(),
         }
     }
 }
@@ -190,6 +207,7 @@ with_setters!(LineNebConfig {
     with_time_step => time_step: val f64,
     with_reduced_planck => reduced_planck: val f64,
     with_endpoint_below_energy => endpoint_below_energy: val EndpointBelowEnergy,
+    with_action => action: val LineNebAction,
 });
 
 /// State of a host-stepped LI-NEB optimization.
@@ -487,14 +505,42 @@ pub fn linear_potential_action(
     }
     let metric = MassMetric::coordinates(masses, masses.len())?;
     let q = mass_scaled(&metric, positions)?;
-    let (unit, lengths) = segments(q.view())?;
     let root_mass = (0..masses.len())
         .map(|a| metric.square_root(a))
         .collect::<Result<Vec<_>, _>>()?;
+    let mut gradient_q = gradients.to_owned();
+    for mut row in gradient_q.rows_mut() {
+        for c in 0..root_mass.len() {
+            row[c] /= root_mass[c];
+        }
+    }
+    let (action, traversal_time, mut gradient) =
+        linear_potential_q(q.view(), energies, gradient_q.view(), energy)?;
+    for mut row in gradient.rows_mut() {
+        for c in 0..root_mass.len() {
+            row[c] *= root_mass[c] / reduced_planck;
+        }
+    }
+    Ok(LinearPotentialAction {
+        action: action / reduced_planck,
+        traversal_time,
+        gradient,
+    })
+}
+
+/// Action, traversal time and action gradient of a potential linear on each
+/// link, all in the mass-scaled chart and without the factor `1 / hbar`.
+fn linear_potential_q(
+    q: ArrayView2<'_, f64>,
+    energies: ArrayView1<'_, f64>,
+    gradient_q: ArrayView2<'_, f64>,
+    energy: f64,
+) -> Result<(f64, f64, Array2<f64>), SaddleError> {
+    let (unit, lengths) = segments(q)?;
     let third = std::f64::consts::SQRT_2 / 3.0;
     let mut action = 0.0;
     let mut traversal_time = 0.0;
-    let mut gradient = Array2::<f64>::zeros(positions.raw_dim());
+    let mut gradient = Array2::<f64>::zeros(q.raw_dim());
     for i in 0..lengths.len() {
         let a = energies[i] - energy;
         let b = energies[i + 1] - energy;
@@ -520,15 +566,12 @@ pub fn linear_potential_action(
         let length = lengths[i];
         action += length * integral;
         traversal_time += length * std::f64::consts::SQRT_2 / (scale * sum);
-        for c in 0..masses.len() {
-            // d/dq of the link action, mapped back to the physical chart.
-            let along = integral * unit[i][c] * root_mass[c];
-            gradient[[i, c]] += -along + length * left_slope * gradients[[i, c]];
-            gradient[[i + 1, c]] += along + length * right_slope * gradients[[i + 1, c]];
+        for c in 0..q.ncols() {
+            let along = integral * unit[i][c];
+            gradient[[i, c]] += -along + length * left_slope * gradient_q[[i, c]];
+            gradient[[i + 1, c]] += along + length * right_slope * gradient_q[[i + 1, c]];
         }
     }
-    action /= reduced_planck;
-    gradient.mapv_inplace(|v: f64| v / reduced_planck);
     if !(action.is_finite() && traversal_time.is_finite()) {
         return Err(SaddleError::NonFinite("LI-NEB linear-potential action"));
     }
@@ -537,11 +580,7 @@ pub fn linear_potential_action(
             "LI-NEB linear-potential action gradient",
         ));
     }
-    Ok(LinearPotentialAction {
-        action,
-        traversal_time,
-        gradient,
-    })
+    Ok((action, traversal_time, gradient))
 }
 
 fn trapezoid_action(
@@ -720,9 +759,28 @@ fn evaluate(
         EndpointBelowEnergy::Strict => BelowEndpoint::Strict { step },
     };
     let xi = action_weights(energies.view(), config.energy, config.reduced_planck, below)?;
-    let action = trapezoid_action(positions.view(), metric, &xi)?;
     let force_q = metric.weight_force_rows(gradients.view())?;
-    let action_force = action_force_q(q, &xi, force_q.view(), config.reduced_planck)?;
+    let (action, action_force) = match config.action {
+        LineNebAction::MomentumTrapezoid => (
+            trapezoid_action(positions.view(), metric, &xi)?,
+            action_force_q(q, &xi, force_q.view(), config.reduced_planck)?,
+        ),
+        LineNebAction::LinearPotential => {
+            // The restraint holds the two end images at the fixed energy;
+            // the action reads them as the turning points they converge to.
+            let last = energies.len() - 1;
+            let mut contour = energies.clone();
+            contour[0] = config.energy;
+            contour[last] = config.energy;
+            let gradient_q = force_q.mapv(|v: f64| -v);
+            let (action, _, gradient) =
+                linear_potential_q(q, contour.view(), gradient_q.view(), config.energy)?;
+            (
+                action / config.reduced_planck,
+                gradient.mapv(|v: f64| -v / config.reduced_planck),
+            )
+        }
+    };
     let (_, lengths) = segments(q)?;
     let mut optimization_force = Array2::zeros(q.raw_dim());
     let mut max_interior_perpendicular = 0.0_f64;

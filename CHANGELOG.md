@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `linear_potential_action`: the fixed-energy action, its traversal time and
   its gradient for a potential that is linear on each link, exact up to and
   including a turning point at the end of a link.
+- `LineNebConfig::action` selects the quadrature of a line-integral NEB
+  session: `LineNebAction::MomentumTrapezoid` (the default, unchanged) or
+  `LineNebAction::LinearPotential`, which drives the band with the exact link
+  action.
 
 ## [0.3.3] - 2026-12-08
 
