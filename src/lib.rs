@@ -17,6 +17,7 @@ pub mod harmonic_tail;
 pub mod line_neb;
 pub mod lineb;
 pub mod mass_metric;
+pub mod segment_chain;
 mod sparse_hessian;
 pub use arc_path::{
     ArcPath, FixedEnergyTrajectory, PathFrame, PathGeometry, TrajectoryPoint, arc_at_time,
@@ -39,6 +40,7 @@ pub use mass_metric::{MassMetric, MetricCovector, MetricPoint, MetricTangent};
 pub use rgmin::laplace_quad::{DynamicTier, LaplaceQuadEstimate, LaplaceQuadOptions};
 #[cfg(test)]
 pub(crate) use rgsaddle::{IrcConfig, IrcDirection, IrcKind, IrcSession};
+pub use segment_chain::{Inertia, RestrictedDeterminant, SegmentChain};
 
 /// Connect a native rgpot engine to the fixed-energy solver.
 #[cfg(feature = "rgpot")]
