@@ -465,7 +465,7 @@ mod tests {
     fn a_restriction_multiplies_the_determinant_by_the_inverse_quadratic() {
         let hessian = array![[2.0, 0.3], [0.3, 5.0]];
         let (_, factored) = chain(&hessian, &[0.3, 0.5, 0.2]);
-        let mut normal = array![0.5, -0.5, 0.5, 0.5];
+        let mut normal: Array1<f64> = array![0.5, -0.5, 0.5, 0.5];
         normal /= normal.dot(&normal).sqrt();
         let restricted = factored.restrict_unit_normal(normal.view()).unwrap();
         let inverse = factored.solve(normal.view()).unwrap();
