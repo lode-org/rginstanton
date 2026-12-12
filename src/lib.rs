@@ -11,6 +11,7 @@ mod band;
 pub mod capi;
 pub mod gaussian_segment;
 pub mod goswami;
+pub mod harmonic_reference;
 pub mod harmonic_tail;
 pub mod line_neb;
 pub mod lineb;
@@ -24,6 +25,10 @@ pub use goswami::{
     GoswamiFactor, GoswamiInput, OrbitFamily, ThermalGoswamiResult, TurningQuadrature,
     deep_tunnelling_endpoint_tail, desingularized_turning_quadrature, effective_w2_dynamic,
     goswami_factor, goswami_factor_two_moment, goswami_thermal_factor,
+};
+pub use harmonic_reference::{
+    HarmonicLinkEvaluation, HarmonicReference, PotentialEvaluation, ReferenceDiscretization,
+    frequency_fitted_kinetic,
 };
 pub use harmonic_tail::{HarmonicTail, HarmonicTurningTail};
 pub use line_neb::*;

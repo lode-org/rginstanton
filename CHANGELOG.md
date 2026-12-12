@@ -23,6 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `exact_segment` and `GaussianSegment`: the endpoint blocks and the
   normalisation of the exact fixed-end bridge of a constant Hessian over one
   time segment, for stable, free and unstable modes up to the first caustic.
+- `HarmonicReference`: one time link measured against a harmonic reference,
+  either the exact bridge plus the trapezoid of the residual potential or a
+  frequency-fitted kinetic coupling (`frequency_fitted_kinetic`), with the
+  link action, its end gradients and its fluctuation quadratic.
 
 ## [0.3.3] - 2026-12-08
 

@@ -91,7 +91,7 @@ pub(crate) fn require_symmetric(
 }
 
 /// `vectors diag(values) vectors^T`.
-fn from_modes(vectors: &Array2<f64>, values: &Array1<f64>) -> Array2<f64> {
+pub(crate) fn from_modes(vectors: &Array2<f64>, values: &Array1<f64>) -> Array2<f64> {
     let scaled = vectors * &values.view().insert_axis(ndarray::Axis(0));
     scaled.dot(&vectors.t())
 }
