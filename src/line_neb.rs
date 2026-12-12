@@ -494,7 +494,7 @@ pub fn linear_potential_action(
     let third = std::f64::consts::SQRT_2 / 3.0;
     let mut action = 0.0;
     let mut traversal_time = 0.0;
-    let mut gradient = Array2::zeros(positions.raw_dim());
+    let mut gradient = Array2::<f64>::zeros(positions.raw_dim());
     for i in 0..lengths.len() {
         let a = energies[i] - energy;
         let b = energies[i + 1] - energy;
@@ -528,7 +528,7 @@ pub fn linear_potential_action(
         }
     }
     action /= reduced_planck;
-    gradient.mapv_inplace(|v| v / reduced_planck);
+    gradient.mapv_inplace(|v: f64| v / reduced_planck);
     if !(action.is_finite() && traversal_time.is_finite()) {
         return Err(SaddleError::NonFinite("LI-NEB linear-potential action"));
     }
