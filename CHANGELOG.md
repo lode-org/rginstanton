@@ -5,6 +5,14 @@ All notable changes to `rginstanton` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `linear_potential_action`: the fixed-energy action, its traversal time and
+  its gradient for a potential that is linear on each link, exact up to and
+  including a turning point at the end of a link.
+
 ## [0.3.3] - 2026-12-08
 
 ### Documentation
