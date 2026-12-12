@@ -27,6 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   either the exact bridge plus the trapezoid of the residual potential or a
   frequency-fitted kinetic coupling (`frequency_fitted_kinetic`), with the
   link action, its end gradients and its fluctuation quadratic.
+- `ArcTailAction`: a closed thermal loop made of a resolved anharmonic arc and
+  one exact harmonic tail, with the action and its first and second
+  derivatives in the nodes and the arc duration.
 
 ## [0.3.3] - 2026-12-08
 
