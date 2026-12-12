@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   positive harmonic well from a matching point, with its action, abbreviated
   action, turning point, momentum and the logarithm of its energy, and the
   inversion from that logarithm to the duration.
+- `exact_segment` and `GaussianSegment`: the endpoint blocks and the
+  normalisation of the exact fixed-end bridge of a constant Hessian over one
+  time segment, for stable, free and unstable modes up to the first caustic.
 
 ## [0.3.3] - 2026-12-08
 

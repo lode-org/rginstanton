@@ -9,6 +9,7 @@ pub mod arc_path;
 mod band;
 #[cfg(feature = "capi")]
 pub mod capi;
+pub mod gaussian_segment;
 pub mod goswami;
 pub mod harmonic_tail;
 pub mod line_neb;
@@ -18,6 +19,7 @@ mod sparse_hessian;
 pub use arc_path::{
     ArcPath, FixedEnergyTrajectory, PathFrame, PathGeometry, TrajectoryPoint, arc_at_time,
 };
+pub use gaussian_segment::{GaussianSegment, exact_segment};
 pub use goswami::{
     GoswamiFactor, GoswamiInput, OrbitFamily, ThermalGoswamiResult, TurningQuadrature,
     deep_tunnelling_endpoint_tail, desingularized_turning_quadrature, effective_w2_dynamic,
