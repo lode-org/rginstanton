@@ -29,7 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   link action, its end gradients and its fluctuation quadratic.
 - `ArcTailAction`: a closed thermal loop made of a resolved anharmonic arc and
   one exact harmonic tail, with the action and its first and second
-  derivatives in the nodes and the arc duration.
+  derivatives in the nodes and the arc duration. `evaluate_positive` is the
+  primitive arc with free kinetic links and the trapezoid of the potential.
 - `SegmentChain`: block elimination of the fluctuation operator of a chain
   of links, with its signed determinant ratio, inertia, solves, the diagonal
   blocks of its inverse and the restriction to the complement of one nodal

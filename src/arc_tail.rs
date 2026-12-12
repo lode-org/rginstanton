@@ -12,6 +12,12 @@
 //! [`HarmonicReference`] symmetric-residual link against the well curvature.
 //! The evaluation returns the action with its derivatives in the nodes and
 //! in `T`, so the nodes and the arc duration can be optimised together.
+//!
+//! [`ArcTailAction::evaluate_positive`] is the primitive alternative for the
+//! arc: free-particle kinetic links and trapezoid weights on the potential
+//! itself, with nothing subtracted. Every term of its arc is positive when
+//! the potential is, which the residual form does not guarantee far from the
+//! well. The tail is the same exact bridge.
 
 use ndarray::{Array1, Array2, ArrayView2};
 
@@ -47,6 +53,8 @@ pub struct ArcTailAction {
     period: f64,
     reduced_planck: f64,
     weights: Vec<f64>,
+    modes: Array2<f64>,
+    frequencies: Array1<f64>,
 }
 
 impl ArcTailAction {
@@ -84,7 +92,7 @@ impl ArcTailAction {
             ));
         }
         require_symmetric(well, "well curvature")?;
-        let (values, _) = exact_eigh(well)?;
+        let (values, modes) = exact_eigh(well)?;
         if values.iter().any(|&v| !v.is_finite() || v <= 0.0) {
             return Err(SaddleError::Invalid(
                 "positive well curvature required".into(),
@@ -95,6 +103,8 @@ impl ArcTailAction {
             period,
             reduced_planck,
             weights: arc_weights,
+            modes,
+            frequencies: values.mapv(f64::sqrt),
         })
     }
 
@@ -241,6 +251,165 @@ impl ArcTailAction {
         }
         Ok(out)
     }
+
+    /// Trapezoid weight of each node for an arc of `arc_duration`.
+    pub fn nodal_weights(&self, arc_duration: f64) -> Vec<f64> {
+        let mut out = vec![0.0; self.weights.len() + 1];
+        for (j, weight) in self.weights.iter().enumerate() {
+            let half = 0.5 * arc_duration * weight;
+            out[j] += half;
+            out[j + 1] += half;
+        }
+        out
+    }
+
+    /// The loop with a primitive arc: kinetic links `|dq|^2 / (2 h)` and the
+    /// trapezoid of the potential itself, closed by the exact tail. With
+    /// `hessians`, each arc link's quadratic carries the nodal weight times
+    /// the Hessian at its left node, and the tail carries the last node's.
+    pub fn evaluate_positive(
+        &self,
+        q: &[Array1<f64>],
+        native: &[PotentialEvaluation],
+        arc_duration: f64,
+        hessians: Option<&[Array2<f64>]>,
+    ) -> Result<ArcTailEvaluation, SaddleError> {
+        let n = self.weights.len() + 1;
+        let d = self.well.nrows();
+        if q.len() != n || native.len() != n || hessians.is_some_and(|h| h.len() != n) {
+            return Err(SaddleError::Shape(format!(
+                "arc-tail node counts differ from {n}"
+            )));
+        }
+        if !(arc_duration > 0.0 && arc_duration < self.period && arc_duration.is_finite()) {
+            return Err(SaddleError::Invalid(
+                "arc duration must lie inside the thermal period".into(),
+            ));
+        }
+        for (point, value) in q.iter().zip(native) {
+            if point.len() != d || value.gradient.len() != d {
+                return Err(SaddleError::Shape(format!(
+                    "an arc point does not have {d} coordinates"
+                )));
+            }
+            if point
+                .iter()
+                .chain(value.gradient.iter())
+                .any(|v| !v.is_finite())
+                || !value.energy.is_finite()
+            {
+                return Err(SaddleError::NonFinite("native arc point"));
+            }
+        }
+        if let Some(hessians) = hessians {
+            for hessian in hessians {
+                if hessian.nrows() != d || hessian.ncols() != d {
+                    return Err(SaddleError::Shape(format!(
+                        "an arc Hessian is not {d} by {d}"
+                    )));
+                }
+                if hessian.iter().any(|v| !v.is_finite()) {
+                    return Err(SaddleError::NonFinite("arc Hessian"));
+                }
+            }
+        }
+        let weights = self.nodal_weights(arc_duration);
+        let identity = Array2::<f64>::eye(d);
+        let log_scale = (2.0 * std::f64::consts::PI * self.reduced_planck).ln();
+        let mut out = ArcTailEvaluation {
+            action: 0.0,
+            duration_gradient: 0.0,
+            duration_hessian: 0.0,
+            log_kernel_normalization: 0.0,
+            gradient: vec![Array1::zeros(d); n],
+            duration_cross_gradient: vec![Array1::zeros(d); n],
+            fluctuation_segments: Vec::new(),
+            fluctuation_hessian_physical: hessians.is_some(),
+        };
+        for j in 0..n - 1 {
+            let h = arc_duration * self.weights[j];
+            let delta = &q[j + 1] - &q[j];
+            let kinetic = 0.5 * delta.dot(&delta) / h;
+            let pull = &delta / h;
+            out.action += kinetic;
+            out.gradient[j] -= &pull;
+            out.gradient[j + 1] += &pull;
+            out.duration_gradient -= kinetic / arc_duration;
+            out.duration_hessian += 2.0 * kinetic / (arc_duration * arc_duration);
+            let cross = &pull / arc_duration;
+            out.duration_cross_gradient[j] += &cross;
+            out.duration_cross_gradient[j + 1] -= &cross;
+            out.log_kernel_normalization += 0.5 * d as f64 * (-h.ln() - log_scale);
+            if let Some(hessians) = hessians {
+                let free = &identity / h;
+                out.fluctuation_segments.push(GaussianSegment {
+                    a: &free + &(&hessians[j] * weights[j]),
+                    l: free.clone(),
+                    log_det_l: -(d as f64) * h.ln(),
+                    duration: h,
+                    minimum_caustic_distance: f64::INFINITY,
+                    right_a: Some(free),
+                });
+            }
+        }
+        for j in 0..n {
+            out.action += weights[j] * native[j].energy;
+            out.gradient[j] += &(&native[j].gradient * weights[j]);
+            out.duration_gradient += weights[j] * native[j].energy / arc_duration;
+            out.duration_cross_gradient[j] += &(&native[j].gradient * (weights[j] / arc_duration));
+        }
+        let tail = self.period - arc_duration;
+        let kernel = crate::gaussian_segment::exact_segment(self.well.view(), tail)?;
+        let difference = self.modes.t().dot(&(&q[n - 1] - &q[0]));
+        let sum = self.modes.t().dot(&(&q[n - 1] + &q[0]));
+        let mut left = Array1::<f64>::zeros(d);
+        let mut right = Array1::<f64>::zeros(d);
+        let mut left_time = Array1::<f64>::zeros(d);
+        let mut right_time = Array1::<f64>::zeros(d);
+        for k in 0..d {
+            let w = self.frequencies[k];
+            let x = w * tail;
+            let e = (-x).exp();
+            let one = -(-x).exp_m1();
+            // Half-argument hyperbolics of the tail phase.
+            let th = one / (1.0 + e);
+            let ct = (1.0 + e) / one;
+            let sech2 = 4.0 * e / ((1.0 + e) * (1.0 + e));
+            let csch2 = 4.0 * e / (one * one);
+            let (a, b) = (difference[k], sum[k]);
+            out.action += 0.25 * w * (ct * a * a + th * b * b);
+            left[k] = 0.5 * w * (ct * a + th * b);
+            right[k] = 0.5 * w * (-ct * a + th * b);
+            out.duration_gradient -= w * w / 8.0 * (-csch2 * a * a + sech2 * b * b);
+            out.duration_hessian += w * w * w / 8.0 * (csch2 * ct * a * a - sech2 * th * b * b);
+            left_time[k] = -0.25 * w * w * (-csch2 * a + sech2 * b);
+            right_time[k] = -0.25 * w * w * (csch2 * a + sech2 * b);
+        }
+        out.gradient[n - 1] += &self.modes.dot(&left);
+        out.gradient[0] += &self.modes.dot(&right);
+        out.duration_cross_gradient[n - 1] += &self.modes.dot(&left_time);
+        out.duration_cross_gradient[0] += &self.modes.dot(&right_time);
+        out.log_kernel_normalization += 0.5 * (kernel.log_det_l - d as f64 * log_scale);
+        if let Some(hessians) = hessians {
+            let mut link = kernel.clone();
+            link.right_a = Some(kernel.a.clone());
+            link.a = &kernel.a + &(&hessians[n - 1] * weights[n - 1]);
+            out.fluctuation_segments.push(link);
+        }
+        if !(out.action.is_finite()
+            && out.duration_gradient.is_finite()
+            && out.duration_hessian.is_finite()
+            && out.log_kernel_normalization.is_finite())
+            || out
+                .gradient
+                .iter()
+                .chain(&out.duration_cross_gradient)
+                .any(|g| g.iter().any(|v| !v.is_finite()))
+        {
+            return Err(SaddleError::NonFinite("positive arc action"));
+        }
+        Ok(out)
+    }
 }
 
 #[cfg(test)]
@@ -369,6 +538,108 @@ mod tests {
             (link.right_endpoint() - &first.a)
                 .iter()
                 .all(|v| v.abs() < 1e-14)
+        );
+    }
+
+    fn evaluate_positive(q: &[Array1<f64>], arc: f64, strength: f64) -> ArcTailEvaluation {
+        let native: Vec<_> = q.iter().map(|point| potential(point, strength)).collect();
+        loop_action()
+            .evaluate_positive(q, &native, arc, None)
+            .unwrap()
+    }
+
+    #[test]
+    fn the_positive_arc_is_kinetic_links_plus_the_trapezoid_plus_the_exact_tail() {
+        let q = nodes();
+        let (arc, strength) = (1.5, 0.7);
+        let out = evaluate_positive(&q, arc, strength);
+        let action = loop_action();
+        let weights = action.nodal_weights(arc);
+        assert_eq!(weights, vec![0.1875, 0.5625, 0.5625, 0.1875]);
+        let mut expected = 0.0;
+        for (j, share) in [0.25, 0.5, 0.25].iter().enumerate() {
+            let delta = &q[j + 1] - &q[j];
+            expected += 0.5 * delta.dot(&delta) / (share * arc);
+        }
+        for (point, weight) in q.iter().zip(&weights) {
+            expected += weight * potential(point, strength).energy;
+        }
+        let tail = exact_segment(well().view(), 6.0 - arc).unwrap();
+        let (x, y) = (&q[3], &q[0]);
+        expected +=
+            0.5 * x.dot(&tail.a.dot(x)) + 0.5 * y.dot(&tail.a.dot(y)) - x.dot(&tail.l.dot(y));
+        assert!(close(out.action, expected, 1e-13));
+    }
+
+    #[test]
+    fn the_positive_arc_derivatives_are_those_of_its_action() {
+        let q = nodes();
+        let (arc, strength) = (1.5, 0.7);
+        let out = evaluate_positive(&q, arc, strength);
+        let step = 1e-6;
+        for j in 0..4 {
+            for c in 0..2 {
+                let (mut up, mut down) = (q.clone(), q.clone());
+                up[j][c] += step;
+                down[j][c] -= step;
+                let slope = (evaluate_positive(&up, arc, strength).action
+                    - evaluate_positive(&down, arc, strength).action)
+                    / (2.0 * step);
+                assert!(close(out.gradient[j][c], slope, 1e-7), "node {j} {c}");
+            }
+        }
+        let step = 1e-4;
+        let (up, down) = (
+            evaluate_positive(&q, arc + step, strength),
+            evaluate_positive(&q, arc - step, strength),
+        );
+        assert!(close(
+            out.duration_gradient,
+            (up.action - down.action) / (2.0 * step),
+            1e-6
+        ));
+        assert!(close(
+            out.duration_hessian,
+            (up.duration_gradient - down.duration_gradient) / (2.0 * step),
+            1e-6
+        ));
+        for j in 0..4 {
+            for c in 0..2 {
+                let cross = (up.gradient[j][c] - down.gradient[j][c]) / (2.0 * step);
+                assert!(
+                    close(out.duration_cross_gradient[j][c], cross, 1e-6),
+                    "node {j} {c}: {} against {cross}",
+                    out.duration_cross_gradient[j][c]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_positive_arc_segments_carry_the_nodal_weights() {
+        let q = nodes();
+        let native: Vec<_> = q.iter().map(|point| potential(point, 0.0)).collect();
+        let hessians = vec![well(); 4];
+        let action = loop_action();
+        let out = action
+            .evaluate_positive(&q, &native, 1.5, Some(hessians.as_slice()))
+            .unwrap();
+        assert_eq!(out.fluctuation_segments.len(), 4);
+        let h = 0.25 * 1.5;
+        let first = &out.fluctuation_segments[0];
+        assert!(close(first.l[(0, 0)], 1.0 / h, 1e-15));
+        assert!(close(first.a[(0, 0)], 1.0 / h + 0.1875 * 2.0, 1e-15));
+        assert!(close(first.right_endpoint()[(0, 0)], 1.0 / h, 1e-15));
+        assert!(close(first.log_det_l, -2.0 * h.ln(), 1e-15));
+        let tail = exact_segment(well().view(), 4.5).unwrap();
+        let last = &out.fluctuation_segments[3];
+        assert!(close(last.a[(0, 0)], tail.a[(0, 0)] + 0.1875 * 2.0, 1e-14));
+        assert_eq!(last.right_endpoint(), &tail.a);
+        assert!(action.evaluate_positive(&q, &native, 6.0, None).is_err());
+        assert!(
+            action
+                .evaluate_positive(&q, &native, 1.0, Some(&[well()][..]))
+                .is_err()
         );
     }
 
