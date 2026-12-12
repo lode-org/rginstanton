@@ -10,6 +10,7 @@ mod band;
 #[cfg(feature = "capi")]
 pub mod capi;
 pub mod goswami;
+pub mod harmonic_tail;
 pub mod line_neb;
 pub mod lineb;
 pub mod mass_metric;
@@ -22,6 +23,7 @@ pub use goswami::{
     deep_tunnelling_endpoint_tail, desingularized_turning_quadrature, effective_w2_dynamic,
     goswami_factor, goswami_factor_two_moment, goswami_thermal_factor,
 };
+pub use harmonic_tail::{HarmonicTail, HarmonicTurningTail};
 pub use line_neb::*;
 pub use lineb::*;
 pub use mass_metric::{MassMetric, MetricCovector, MetricPoint, MetricTangent};
