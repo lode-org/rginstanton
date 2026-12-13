@@ -32,6 +32,7 @@ html_show_sourcelink = False
 # reads that value in config-inited so the site URL is not copied here.
 ogp_site_name = project
 ogp_type = "website"
+ogp_description_length = 155
 ogp_image_alt = "rginstanton logo: indigo tile, pale barrier, and amber instanton loop"
 
 html_theme_options = {
