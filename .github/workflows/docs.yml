@@ -68,8 +68,20 @@ jobs:
               for attempt in {1..30}; do
                 if curl --fail --silent --show-error --location --max-time 10 \
                     --user-agent 'rginstanton-docs/1.0 (+https://github.com/lode-org/rginstanton)' \
-                    --dump-header headers "$base/$route" -o served && cmp -s "site/$page" served; then
-                  break
+                    --dump-header headers "$base/$route" -o served; then
+                  # Match a non-empty robots.txt when the served bytes end with the
+                  # artifact.
+                  if [[ $page == "robots.txt" ]]; then
+                    if artifact_bytes=$(stat -c%s "site/$page") &&
+                      served_bytes=$(stat -c%s served) &&
+                      [ "$artifact_bytes" -gt 0 ] &&
+                      [ "$served_bytes" -ge "$artifact_bytes" ] &&
+                      cmp -s -i "$((served_bytes - artifact_bytes)):0" served "site/$page"; then
+                      break
+                    fi
+                  elif cmp -s "site/$page" served; then
+                    break
+                  fi
                 fi
                 grep -Ei '^(HTTP/|cf-ray:|cf-mitigated:|location:)' headers || true
                 if [ "$attempt" -eq 30 ]; then
