@@ -1,8 +1,8 @@
 use ndarray::{Array1, Array2, ArrayView2, array};
 use rginstanton::{
-    BandSurface, EndpointBelowEnergy, FixedEnergySeed, LineNebConfig, LineNebEndpointViolation,
-    LineNebSession, LineNebStatus, SaddleError, Spline, fixed_energy_action,
-    fixed_energy_action_force, fixed_energy_mep_seed,
+    BandSurface, EndpointBelowEnergy, FixedEnergySeed, LineNebAction, LineNebConfig,
+    LineNebEndpointViolation, LineNebSession, LineNebStatus, SaddleError, Spline,
+    fixed_energy_action, fixed_energy_action_force, fixed_energy_mep_seed,
 };
 
 fn analytic_surface(positions: ArrayView2<'_, f64>) -> (Array1<f64>, Array2<f64>) {
@@ -528,6 +528,80 @@ fn fixed_energy_double_well_path_converges() {
     )
     .unwrap();
     assert_eq!(report.action, converged_action);
+}
+
+/// The double-well path at fixed energy is the straight line between the
+/// turning points `x = -a` and `x = a`, with `a = sqrt(1 - sqrt(E))`. With
+/// `x = a sin(theta)` the action integrand is smooth, and Simpson's rule on
+/// it gives the reference.
+fn double_well_reference_action(target: f64) -> f64 {
+    let a = (1.0 - target.sqrt()).sqrt();
+    let panels = 4000;
+    let h = std::f64::consts::PI / panels as f64;
+    let f = |theta: f64| {
+        let x = a * theta.sin();
+        let excess = ((x * x - 1.0).powi(2) - target).max(0.0);
+        (2.0 * excess).sqrt() * a * theta.cos()
+    };
+    let mut sum = 0.0;
+    for i in 0..=panels {
+        let theta = -std::f64::consts::FRAC_PI_2 + h * i as f64;
+        let weight = if i == 0 || i == panels {
+            1.0
+        } else if i % 2 == 1 {
+            4.0
+        } else {
+            2.0
+        };
+        sum += weight * f(theta);
+    }
+    sum * h / 3.0
+}
+
+fn converged_double_well_action(action: LineNebAction) -> f64 {
+    let n_images = 9;
+    let target: f64 = 0.25;
+    let turning_point = (1.0_f64 - 0.3_f64.sqrt()).sqrt();
+    let mut positions = Array2::zeros((n_images, 2));
+    for i in 0..n_images {
+        let fraction = i as f64 / (n_images - 1) as f64;
+        positions[(i, 0)] = -turning_point + 2.0 * turning_point * fraction;
+        positions[(i, 1)] = 0.18 * (std::f64::consts::PI * fraction).sin();
+    }
+    let config = LineNebConfig::default()
+        .with_spring_k(0.4)
+        .with_endpoint_kappa(1.5)
+        .with_force_tol(2.0e-6)
+        .with_energy(target)
+        .with_masses(array![1.0, 2.0])
+        .with_time_step(0.03)
+        .with_reduced_planck(1.0)
+        .with_action(action);
+    let mut session = LineNebSession::new(config, positions).unwrap();
+    let mut rows = 0;
+    loop {
+        let report = session.step(&DoubleWell).unwrap();
+        rows += report.surface_rows;
+        if report.status == LineNebStatus::Converged {
+            return report.action;
+        }
+        assert!(rows < 200_000, "host force budget exhausted: {report:?}");
+    }
+}
+
+#[test]
+fn the_linear_potential_action_is_closer_to_the_double_well_reference() {
+    let reference = double_well_reference_action(0.25);
+    let trapezoid = converged_double_well_action(LineNebAction::MomentumTrapezoid);
+    let linear = converged_double_well_action(LineNebAction::LinearPotential);
+    let trapezoid_error = (trapezoid - reference).abs();
+    let linear_error = (linear - reference).abs();
+    eprintln!("reference {reference:.10} trapezoid {trapezoid:.10} linear {linear:.10}");
+    assert!(
+        linear_error < 0.5 * trapezoid_error,
+        "{linear_error:e} {trapezoid_error:e}"
+    );
+    assert!(linear_error < 1.0e-2 * reference, "{linear_error:e}");
 }
 
 struct InvertedParabola;

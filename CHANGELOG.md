@@ -5,6 +5,39 @@ All notable changes to `rginstanton` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [0.3.4] - 2026-12-16
+
+### Added
+
+- `linear_potential_action`: the fixed-energy action, its traversal time and
+  its gradient for a potential that is linear on each link, exact up to and
+  including a turning point at the end of a link.
+- `LineNebConfig::action` selects the quadrature of a line-integral NEB
+  session: `LineNebAction::MomentumTrapezoid` (the default, unchanged) or
+  `LineNebAction::LinearPotential`, which drives the band with the exact link
+  action.
+- `HarmonicTurningTail`: the closed-form imaginary-time round trip in a
+  positive harmonic well from a matching point, with its action, abbreviated
+  action, turning point, momentum and the logarithm of its energy, and the
+  inversion from that logarithm to the duration.
+- `exact_segment` and `GaussianSegment`: the endpoint blocks and the
+  normalisation of the exact fixed-end bridge of a constant Hessian over one
+  time segment, for stable, free and unstable modes up to the first caustic.
+- `HarmonicReference`: one time link measured against a harmonic reference,
+  either the exact bridge plus the trapezoid of the residual potential or a
+  frequency-fitted kinetic coupling (`frequency_fitted_kinetic`), with the
+  link action, its end gradients and its fluctuation quadratic.
+- `ArcTailAction`: a closed thermal loop made of a resolved anharmonic arc and
+  one exact harmonic tail, with the action and its first and second
+  derivatives in the nodes and the arc duration. `evaluate_positive` is the
+  primitive arc with free kinetic links and the trapezoid of the potential.
+- `SegmentChain`: block elimination of the fluctuation operator of a chain
+  of links, with its signed determinant ratio, inertia, solves, the diagonal
+  blocks of its inverse and the restriction to the complement of one nodal
+  direction.
+
 ## [0.3.3] - 2026-12-08
 
 ### Documentation

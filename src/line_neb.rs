@@ -135,6 +135,20 @@ fn parse_endpoint_violation(message: &str) -> Option<LineNebEndpointViolation> {
     })
 }
 
+/// Quadrature of the fixed-energy action along each link of the band.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LineNebAction {
+    /// Trapezoid of the momentum `sqrt(2 (V - E))` over the two ends of a
+    /// link, as in [`fixed_energy_action`].
+    #[default]
+    MomentumTrapezoid,
+    /// Exact integral for a potential that is linear on each link, as in
+    /// [`linear_potential_action`]. The two end images are held at the
+    /// fixed energy by the restraint, and the action takes them as turning
+    /// points.
+    LinearPotential,
+}
+
 /// All dimensional controls for a fixed-energy LI-NEB session.
 ///
 /// Start from [`LineNebConfig::default`] and chain the `with_*` setters.
@@ -159,6 +173,8 @@ pub struct LineNebConfig {
     pub reduced_planck: f64,
     /// Behaviour when a running session carries an endpoint below `energy`.
     pub endpoint_below_energy: EndpointBelowEnergy,
+    /// Quadrature of the fixed-energy action along each link.
+    pub action: LineNebAction,
 }
 
 impl Default for LineNebConfig {
@@ -177,6 +193,7 @@ impl Default for LineNebConfig {
             time_step: 0.1,
             reduced_planck: 1.0,
             endpoint_below_energy: EndpointBelowEnergy::default(),
+            action: LineNebAction::default(),
         }
     }
 }
@@ -190,6 +207,7 @@ with_setters!(LineNebConfig {
     with_time_step => time_step: val f64,
     with_reduced_planck => reduced_planck: val f64,
     with_endpoint_below_energy => endpoint_below_energy: val EndpointBelowEnergy,
+    with_action => action: val LineNebAction,
 });
 
 /// State of a host-stepped LI-NEB optimization.
@@ -411,6 +429,160 @@ pub fn fixed_energy_action(
     trapezoid_action(positions, &metric, &xi)
 }
 
+/// Fixed-energy action of a path whose potential is linear on each link.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinearPotentialAction {
+    /// Abbreviated action over `hbar`, on the scale of
+    /// [`fixed_energy_action`].
+    pub action: f64,
+    /// Imaginary time the path takes at the fixed energy,
+    /// `sum over links of the integral of ds / sqrt(2 (V - E))` in the
+    /// mass-scaled chart.
+    pub traversal_time: f64,
+    /// Gradient of `action` with respect to the physical coordinates, one
+    /// row per image, endpoints included.
+    pub gradient: Array2<f64>,
+}
+
+/// Exact fixed-energy action for a potential that is linear on each link.
+///
+/// With `a = E_i - E` and `b = E_{i+1} - E` on a link of mass-scaled length
+/// `L`, the integral of `sqrt(2 (V - E))` along the link is
+/// `L (2 sqrt(2) / 3) (a + sqrt(a b) + b) / (sqrt(a) + sqrt(b))`. The
+/// trapezoid of [`fixed_energy_action`] replaces this by
+/// `L (sqrt(2 a) + sqrt(2 b)) / 2`, which loses accuracy on a link that ends
+/// at a turning point, where the integrand has a square-root zero. The form
+/// here stays finite and differentiable when one end of a link has zero
+/// weight.
+///
+/// Every energy, endpoints included, must lie at or above `energy`, and no
+/// link may have both ends at `energy`.
+///
+/// # Errors
+///
+/// [`SaddleError::Invalid`] when an image lies below `energy`, when a link
+/// has both ends at `energy`, when a segment has no length, or when a mass
+/// or `reduced_planck` is not positive. [`SaddleError::Shape`] and
+/// [`SaddleError::NonFinite`] for inconsistent or non-finite input.
+///
+/// # Examples
+///
+/// ```
+/// use ndarray::array;
+/// use rginstanton::linear_potential_action;
+/// // V = 2 x from the turning point at x = 0 to x = 3, in two links.
+/// let positions = array![[0.0], [1.0], [3.0]];
+/// let gradients = array![[2.0], [2.0], [2.0]];
+/// let masses = array![1.0];
+/// let exact = linear_potential_action(
+///     positions.view(),
+///     array![0.0, 2.0, 6.0].view(),
+///     gradients.view(),
+///     masses.view(),
+///     0.0,
+///     1.0,
+/// )
+/// .expect("every image is at or above the fixed energy");
+/// // Integral of sqrt(4 x) over [0, 3].
+/// assert!((exact.action - 4.0 * 3.0_f64.sqrt()).abs() < 1e-14);
+/// ```
+pub fn linear_potential_action(
+    positions: ArrayView2<'_, f64>,
+    energies: ArrayView1<'_, f64>,
+    gradients: ArrayView2<'_, f64>,
+    masses: ArrayView1<'_, f64>,
+    energy: f64,
+    reduced_planck: f64,
+) -> Result<LinearPotentialAction, SaddleError> {
+    validate_inputs(positions, energies, masses, energy, reduced_planck)?;
+    if gradients.raw_dim() != positions.raw_dim() {
+        return Err(SaddleError::Shape(
+            "LI-NEB gradient shape must match positions".into(),
+        ));
+    }
+    if !gradients.iter().all(|v| v.is_finite()) {
+        return Err(SaddleError::NonFinite("LI-NEB gradients"));
+    }
+    let metric = MassMetric::coordinates(masses, masses.len())?;
+    let q = mass_scaled(&metric, positions)?;
+    let root_mass = (0..masses.len())
+        .map(|a| metric.square_root(a))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut gradient_q = gradients.to_owned();
+    for mut row in gradient_q.rows_mut() {
+        for c in 0..root_mass.len() {
+            row[c] /= root_mass[c];
+        }
+    }
+    let (action, traversal_time, mut gradient) =
+        linear_potential_q(q.view(), energies, gradient_q.view(), energy)?;
+    for mut row in gradient.rows_mut() {
+        for c in 0..root_mass.len() {
+            row[c] *= root_mass[c] / reduced_planck;
+        }
+    }
+    Ok(LinearPotentialAction {
+        action: action / reduced_planck,
+        traversal_time,
+        gradient,
+    })
+}
+
+/// Action, traversal time and action gradient of a potential linear on each
+/// link, all in the mass-scaled chart and without the factor `1 / hbar`.
+fn linear_potential_q(
+    q: ArrayView2<'_, f64>,
+    energies: ArrayView1<'_, f64>,
+    gradient_q: ArrayView2<'_, f64>,
+    energy: f64,
+) -> Result<(f64, f64, Array2<f64>), SaddleError> {
+    let (unit, lengths) = segments(q)?;
+    let third = std::f64::consts::SQRT_2 / 3.0;
+    let mut action = 0.0;
+    let mut traversal_time = 0.0;
+    let mut gradient = Array2::<f64>::zeros(q.raw_dim());
+    for i in 0..lengths.len() {
+        let a = energies[i] - energy;
+        let b = energies[i + 1] - energy;
+        if a < 0.0 || b < 0.0 {
+            return Err(SaddleError::Invalid(format!(
+                "LI-NEB link {i} leaves the classically forbidden region"
+            )));
+        }
+        let (p, r) = (a.sqrt(), b.sqrt());
+        let scale = p.max(r);
+        if !(scale > 0.0) {
+            return Err(SaddleError::Invalid(format!(
+                "LI-NEB link {i} has both ends at the fixed energy"
+            )));
+        }
+        // Scaled by the larger root so neither the sum nor its square
+        // underflows when one end is a turning point.
+        let (x, y) = (p / scale, r / scale);
+        let sum = x + y;
+        let integral = 2.0 * third * scale * (x * x + x * y + y * y) / sum;
+        let left_slope = third * (x + 2.0 * y) / (scale * sum * sum);
+        let right_slope = third * (2.0 * x + y) / (scale * sum * sum);
+        let length = lengths[i];
+        action += length * integral;
+        traversal_time += length * std::f64::consts::SQRT_2 / (scale * sum);
+        for c in 0..q.ncols() {
+            let along = integral * unit[i][c];
+            gradient[[i, c]] += -along + length * left_slope * gradient_q[[i, c]];
+            gradient[[i + 1, c]] += along + length * right_slope * gradient_q[[i + 1, c]];
+        }
+    }
+    if !(action.is_finite() && traversal_time.is_finite()) {
+        return Err(SaddleError::NonFinite("LI-NEB linear-potential action"));
+    }
+    if !gradient.iter().all(|v| v.is_finite()) {
+        return Err(SaddleError::NonFinite(
+            "LI-NEB linear-potential action gradient",
+        ));
+    }
+    Ok((action, traversal_time, gradient))
+}
+
 fn trapezoid_action(
     positions: ArrayView2<'_, f64>,
     metric: &MassMetric,
@@ -587,9 +759,28 @@ fn evaluate(
         EndpointBelowEnergy::Strict => BelowEndpoint::Strict { step },
     };
     let xi = action_weights(energies.view(), config.energy, config.reduced_planck, below)?;
-    let action = trapezoid_action(positions.view(), metric, &xi)?;
     let force_q = metric.weight_force_rows(gradients.view())?;
-    let action_force = action_force_q(q, &xi, force_q.view(), config.reduced_planck)?;
+    let (action, action_force) = match config.action {
+        LineNebAction::MomentumTrapezoid => (
+            trapezoid_action(positions.view(), metric, &xi)?,
+            action_force_q(q, &xi, force_q.view(), config.reduced_planck)?,
+        ),
+        LineNebAction::LinearPotential => {
+            // The restraint holds the two end images at the fixed energy;
+            // the action reads them as the turning points they converge to.
+            let last = energies.len() - 1;
+            let mut contour = energies.clone();
+            contour[0] = config.energy;
+            contour[last] = config.energy;
+            let gradient_q = force_q.mapv(|v: f64| -v);
+            let (action, _, gradient) =
+                linear_potential_q(q, contour.view(), gradient_q.view(), config.energy)?;
+            (
+                action / config.reduced_planck,
+                gradient.mapv(|v: f64| -v / config.reduced_planck),
+            )
+        }
+    };
     let (_, lengths) = segments(q)?;
     let mut optimization_force = Array2::zeros(q.raw_dim());
     let mut max_interior_perpendicular = 0.0_f64;
@@ -1463,5 +1654,142 @@ mod level_distance_tests {
             err,
             Err(SaddleError::Invalid(message)) if message.starts_with("work budget exhausted")
         ));
+    }
+}
+
+#[cfg(test)]
+mod linear_potential_action_tests {
+    use ndarray::{Array1, Array2, array};
+
+    use super::{fixed_energy_action, linear_potential_action};
+    use crate::SaddleError;
+
+    /// V = x0^2 + 0.5 x1^2 + 0.3 x0 x1 + 1.
+    fn surface(x: &[f64]) -> (f64, [f64; 2]) {
+        let energy = x[0] * x[0] + 0.5 * x[1] * x[1] + 0.3 * x[0] * x[1] + 1.0;
+        (energy, [2.0 * x[0] + 0.3 * x[1], x[1] + 0.3 * x[0]])
+    }
+
+    fn evaluate(
+        positions: &Array2<f64>,
+        masses: &Array1<f64>,
+        energy: f64,
+    ) -> super::LinearPotentialAction {
+        let mut energies = Array1::zeros(positions.nrows());
+        let mut gradients = Array2::zeros(positions.raw_dim());
+        for i in 0..positions.nrows() {
+            let (e, g) = surface(&[positions[[i, 0]], positions[[i, 1]]]);
+            energies[i] = e;
+            gradients[[i, 0]] = g[0];
+            gradients[[i, 1]] = g[1];
+        }
+        linear_potential_action(
+            positions.view(),
+            energies.view(),
+            gradients.view(),
+            masses.view(),
+            energy,
+            0.7,
+        )
+        .expect("the path lies above the fixed energy")
+    }
+
+    #[test]
+    fn a_linear_potential_from_a_turning_point_is_integrated_exactly() {
+        // V = g x with mass m: q = sqrt(m) x, action = integral of
+        // sqrt(2 g x) sqrt(m) dx = (2/3) sqrt(2 g m) X^(3/2), and the
+        // time is integral of sqrt(m) dx / sqrt(2 g x) = sqrt(2 m X / g).
+        let (g, m, end, hbar) = (1.7_f64, 2.5_f64, 3.0_f64, 0.4_f64);
+        let positions = array![[0.0], [0.2], [1.1], [end]];
+        let energies = positions.column(0).mapv(|x| g * x);
+        let gradients = Array2::from_elem((4, 1), g);
+        let masses = array![m];
+        let got = linear_potential_action(
+            positions.view(),
+            energies.view(),
+            gradients.view(),
+            masses.view(),
+            0.0,
+            hbar,
+        )
+        .expect("a turning point may end a link");
+        let action = (2.0 / 3.0) * (2.0 * g * m).sqrt() * end.powf(1.5) / hbar;
+        let time = (2.0 * m * end / g).sqrt();
+        assert!((got.action - action).abs() <= 16.0 * f64::EPSILON * action);
+        assert!((got.traversal_time - time).abs() <= 16.0 * f64::EPSILON * time);
+        // Moving an interior node along a linear potential changes nothing.
+        assert!(got.gradient[[1, 0]].abs() <= 1e-14 * action);
+        assert!(got.gradient[[2, 0]].abs() <= 1e-14 * action);
+    }
+
+    #[test]
+    fn equal_link_energies_reduce_to_the_trapezoid() {
+        let positions = array![[0.0, 0.0], [1.0, 0.5], [1.5, 2.0]];
+        let energies = array![3.0, 3.0, 3.0];
+        let gradients = Array2::zeros((3, 2));
+        let masses = array![1.0, 4.0];
+        let exact = linear_potential_action(
+            positions.view(),
+            energies.view(),
+            gradients.view(),
+            masses.view(),
+            1.0,
+            0.5,
+        )
+        .expect("the path lies above the fixed energy");
+        let trapezoid =
+            fixed_energy_action(positions.view(), energies.view(), masses.view(), 1.0, 0.5)
+                .expect("the path lies above the fixed energy");
+        assert!((exact.action - trapezoid).abs() <= 4.0 * f64::EPSILON * trapezoid);
+    }
+
+    #[test]
+    fn the_gradient_matches_central_differences_on_every_image() {
+        let positions = array![[0.1, -0.2], [0.6, 0.3], [1.0, 0.9], [1.7, 1.1]];
+        let masses = array![1.0, 3.0];
+        let energy = 0.9;
+        let base = evaluate(&positions, &masses, energy);
+        let step = 1e-5;
+        for i in 0..positions.nrows() {
+            for c in 0..positions.ncols() {
+                let mut up = positions.clone();
+                up[[i, c]] += step;
+                let mut down = positions.clone();
+                down[[i, c]] -= step;
+                let slope = (evaluate(&up, &masses, energy).action
+                    - evaluate(&down, &masses, energy).action)
+                    / (2.0 * step);
+                assert!(
+                    (base.gradient[[i, c]] - slope).abs() <= 1e-8 * (1.0 + slope.abs()),
+                    "image {i} coordinate {c}: {} against {slope}",
+                    base.gradient[[i, c]]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_image_below_the_fixed_energy_is_refused() {
+        let positions = array![[0.0], [1.0], [2.0]];
+        let gradients = Array2::zeros((3, 1));
+        let masses = array![1.0];
+        let refused = linear_potential_action(
+            positions.view(),
+            array![2.0, 0.5, 2.0].view(),
+            gradients.view(),
+            masses.view(),
+            1.0,
+            1.0,
+        );
+        assert!(matches!(refused, Err(SaddleError::Invalid(_))));
+        let degenerate = linear_potential_action(
+            positions.view(),
+            array![1.0, 1.0, 2.0].view(),
+            gradients.view(),
+            masses.view(),
+            1.0,
+            1.0,
+        );
+        assert!(matches!(degenerate, Err(SaddleError::Invalid(_))));
     }
 }

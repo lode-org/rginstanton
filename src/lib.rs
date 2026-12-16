@@ -6,28 +6,41 @@ pub use rgsaddle::{
 #[macro_use]
 mod config;
 pub mod arc_path;
+pub mod arc_tail;
 mod band;
 #[cfg(feature = "capi")]
 pub mod capi;
+pub mod gaussian_segment;
 pub mod goswami;
+pub mod harmonic_reference;
+pub mod harmonic_tail;
 pub mod line_neb;
 pub mod lineb;
 pub mod mass_metric;
+pub mod segment_chain;
 mod sparse_hessian;
 pub use arc_path::{
     ArcPath, FixedEnergyTrajectory, PathFrame, PathGeometry, TrajectoryPoint, arc_at_time,
 };
+pub use arc_tail::{ArcTailAction, ArcTailEvaluation};
+pub use gaussian_segment::{GaussianSegment, exact_segment};
 pub use goswami::{
     GoswamiFactor, GoswamiInput, OrbitFamily, ThermalGoswamiResult, TurningQuadrature,
     deep_tunnelling_endpoint_tail, desingularized_turning_quadrature, effective_w2_dynamic,
     goswami_factor, goswami_factor_two_moment, goswami_thermal_factor,
 };
+pub use harmonic_reference::{
+    HarmonicLinkEvaluation, HarmonicReference, PotentialEvaluation, ReferenceDiscretization,
+    frequency_fitted_kinetic,
+};
+pub use harmonic_tail::{HarmonicTail, HarmonicTurningTail};
 pub use line_neb::*;
 pub use lineb::*;
 pub use mass_metric::{MassMetric, MetricCovector, MetricPoint, MetricTangent};
 pub use rgmin::laplace_quad::{DynamicTier, LaplaceQuadEstimate, LaplaceQuadOptions};
 #[cfg(test)]
 pub(crate) use rgsaddle::{IrcConfig, IrcDirection, IrcKind, IrcSession};
+pub use segment_chain::{Inertia, RestrictedDeterminant, SegmentChain};
 
 /// Connect a native rgpot engine to the fixed-energy solver.
 #[cfg(feature = "rgpot")]
