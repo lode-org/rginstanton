@@ -24,11 +24,11 @@ def _load_rgconf():
         import rgconf
     except ImportError as exc:
         raise ImportError(
-            "LI-NEB INI profiles require rgconf>=0.5.0"
+            "LI-NEB INI profiles require rgconf>=0.6.0"
         ) from exc
     if not hasattr(rgconf, "resolve_lineb_ini_fields"):
         raise RuntimeError(
-            "rgconf.resolve_lineb_ini_fields is missing; install rgconf>=0.5.0"
+            "rgconf.resolve_lineb_ini_fields is missing; install rgconf>=0.6.0"
         )
     return rgconf
 
