@@ -487,7 +487,15 @@ pub fn hqtst_rate_ward_interpolated_hessian_supports<S: PointSurface>(
         if use_ward_molecule {
             let grad = match support_gradients {
                 Some(grads) => grads[slot].view(),
-                None => fetched_grads.as_ref().unwrap()[slot].view(),
+                None => fetched_grads
+                    .as_ref()
+                    .and_then(|grads| grads.get(slot))
+                    .ok_or_else(|| {
+                        SaddleError::Invalid(
+                            "missing fetched gradient for Ward support geometry".into(),
+                        )
+                    })?
+                    .view(),
             };
             match super::ward::ward_rigid_frame(cartesian, grad, &path.masses, true) {
                 Ok(_) => {
