@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-20
+
+### Changed
+
+- Integrate `rgsafemath-core` `0.10.0` across `rginstanton`:
+  - Replace uncompensated inner products and chunk partial sums in `src/sparse_hessian.rs` (`fixed_dot`, `serial_dot`, `chunk_dot`) with 106-bit AVX2/AVX-512 SIMD compensated `dot2` / `sum2` / `Sum2::add_prod`.
+  - Replace sequential scalar `hypot` accumulation in `src/lineb/rate.rs` (`orbit_residual`) with overflow- and underflow-safe SIMD `blue_norm2`.
+- Bump package version across `Cargo.toml`, `pyproject.toml`, and `Cargo.lock` to `0.4.0` and align MSRV to Rust `1.89`.
+
 ## [0.3.4] - 2026-12-16
 
 ### Added
