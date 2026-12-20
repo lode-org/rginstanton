@@ -16,19 +16,19 @@ fn fixed_dot(x: ArrayView1<f64>, y: ArrayView1<f64>) -> f64 {
     if n < DOT_SERIAL_BELOW {
         return serial_dot(x, y);
     }
-    let mut sum = 0.0;
-    for partial in chunk_partials(x, y) {
-        sum += partial;
-    }
-    sum
+    let partials = chunk_partials(x, y);
+    rgsafemath_core::sum2(&partials)
 }
 
 fn serial_dot(x: ArrayView1<f64>, y: ArrayView1<f64>) -> f64 {
-    let mut sum = 0.0;
-    for i in 0..x.len() {
-        sum += x[i] * y[i];
+    if let (Some(xs), Some(ys)) = (x.as_slice(), y.as_slice()) {
+        return rgsafemath_core::dot2(xs, ys);
     }
-    sum
+    let mut acc = rgsafemath_core::Sum2::new();
+    for i in 0..x.len() {
+        acc.add_prod(x[i], y[i]);
+    }
+    acc.value()
 }
 
 fn chunk_partials(x: ArrayView1<f64>, y: ArrayView1<f64>) -> Vec<f64> {
@@ -52,11 +52,14 @@ fn chunk_partials(x: ArrayView1<f64>, y: ArrayView1<f64>) -> Vec<f64> {
 
 fn chunk_dot(x: ArrayView1<f64>, y: ArrayView1<f64>, start: usize) -> f64 {
     let end = (start + DOT_CHUNK).min(x.len());
-    let mut sum = 0.0;
-    for i in start..end {
-        sum += x[i] * y[i];
+    if let (Some(xs), Some(ys)) = (x.as_slice(), y.as_slice()) {
+        return rgsafemath_core::dot2(&xs[start..end], &ys[start..end]);
     }
-    sum
+    let mut acc = rgsafemath_core::Sum2::new();
+    for i in start..end {
+        acc.add_prod(x[i], y[i]);
+    }
+    acc.value()
 }
 
 /// Every eigenvalue of a symmetric operator of size `n`, ascending:

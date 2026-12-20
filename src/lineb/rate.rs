@@ -153,7 +153,7 @@ fn orbit_residual(
 ) -> Result<LinebRateOrbit, SaddleError> {
     let (beads, dof) = positions.dim();
     let spring = (beads as f64 / period).powi(2);
-    let mut rms_norm = 0.0_f64;
+    let mut residuals = Vec::with_capacity(positions.len());
     let mut maximum = (0.0, 0, 0);
     for j in 0..beads {
         let prev = (j + beads - 1) % beads;
@@ -165,12 +165,13 @@ fn orbit_residual(
             if !residual.is_finite() {
                 return Err(SaddleError::NonFinite("replica force residual"));
             }
-            rms_norm = rms_norm.hypot(residual);
+            residuals.push(residual);
             if residual.abs() > maximum.0 {
                 maximum = (residual.abs(), j, k);
             }
         }
     }
+    let rms_norm = rgsafemath_core::blue_norm2(&residuals);
     let rms_residual = rms_norm / (positions.len() as f64).sqrt();
     Ok(LinebRateOrbit {
         positions,
