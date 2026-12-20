@@ -82,6 +82,7 @@ mod mass;
 mod optimize;
 mod path;
 mod rate;
+mod ward;
 
 #[cfg(test)]
 mod check;
@@ -100,6 +101,11 @@ pub use rate::{
     cartesian_image_hessian, hqtst_rate_from_image_hessians, hqtst_rate_from_support_hessians,
     hqtst_rate_interpolated_hessian, hqtst_rate_interpolated_hessian_observed,
     hqtst_rate_interpolated_hessian_supports, hqtst_rate_interpolated_hessian_with_step,
+    hqtst_rate_ward_interpolated_hessian_supports,
+};
+pub use ward::{
+    WardHessian, WardRigidFrame, WardStencil, ward_cartesian_hessian,
+    ward_cartesian_hessian_with_symmetry, ward_complete_from_internal_hvps, ward_rigid_frame,
 };
 
 use std::sync::atomic::{AtomicUsize, Ordering};

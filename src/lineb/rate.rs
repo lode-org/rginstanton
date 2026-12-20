@@ -412,6 +412,120 @@ pub fn hqtst_rate_interpolated_hessian_supports<S: PointSurface>(
     )
 }
 
+/// Evaluate Ward-completed finite-difference Hessians at `support_indices`
+/// (containing `0` and `n_images - 1`), cubically interpolate them in chord
+/// parameter onto all ring beads, and compute the harmonic quantum TST rate.
+///
+/// For molecular paths (`Masses::molecule`), each non-degenerate support
+/// evaluates only the `3N - r` internal directions (`r = 6` nonlinear,
+/// `r = 5` linear) and completes the rigid columns from the support gradient
+/// via the off-stationary molecular Ward identity `W U = B Z Σ⁻¹`. Reuses
+/// `support_gradients` when supplied; otherwise evaluates the support
+/// gradients in one batch. Non-molecular paths or rank-deficient geometries
+/// fall back to the full Cartesian stencil.
+#[cfg(any(test, feature = "lineb-interpolated-hessian"))]
+#[allow(clippy::too_many_arguments)]
+pub fn hqtst_rate_ward_interpolated_hessian_supports<S: PointSurface>(
+    surface: &S,
+    path: &LinebPath<impl Sized>,
+    beads: usize,
+    support_indices: &[usize],
+    support_gradients: Option<&[Array1<f64>]>,
+    step: Option<f64>,
+    stencil: super::ward::WardStencil,
+    return_orbit: bool,
+) -> Result<(HqtstRate, Option<LinebRateOrbit>), SaddleError> {
+    validate_support_indices(support_indices, path.weighted.nrows())?;
+    let step = match step {
+        Some(step) => step,
+        None => coordinate_scale(path.weighted.iter().copied())?,
+    };
+    if !step.is_finite() || step <= 0.0 {
+        return Err(SaddleError::Invalid(
+            "the image Hessian displacement must be finite and positive".into(),
+        ));
+    }
+    let dof = path.weighted.ncols();
+    if let Some(grads) = support_gradients
+        && (grads.len() != support_indices.len() || grads.iter().any(|g| g.len() != dof))
+    {
+        return Err(SaddleError::Shape(
+            "support_gradients must provide one gradient per support index".into(),
+        ));
+    }
+
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let counted = crate::lineb::Counted {
+        surface,
+        calls: &calls,
+    };
+
+    let mut support_coords = Array2::<f64>::zeros((support_indices.len(), dof));
+    for (slot, &idx) in support_indices.iter().enumerate() {
+        let cartesian = path.masses.to_cartesian(path.weighted.row(idx))?;
+        support_coords.row_mut(slot).assign(&cartesian);
+    }
+
+    let use_ward_molecule = path.masses.atoms.is_some() && dof >= 6;
+    let fetched_grads: Option<Vec<Array1<f64>>> = if use_ward_molecule
+        && support_gradients.is_none()
+    {
+        let samples = counted.eval_batch(support_coords.view())?;
+        if samples.len() != support_indices.len() || samples.iter().any(|(_, g)| g.len() != dof) {
+            return Err(SaddleError::Shape(
+                "support gradient batch dimensions differ from geometries".into(),
+            ));
+        }
+        Some(samples.into_iter().map(|(_, g)| g).collect())
+    } else {
+        None
+    };
+
+    let mut hessians = Vec::with_capacity(support_indices.len());
+    for slot in 0..support_indices.len() {
+        let cartesian = support_coords.row(slot);
+        if use_ward_molecule {
+            let grad = match support_gradients {
+                Some(grads) => grads[slot].view(),
+                None => fetched_grads.as_ref().unwrap()[slot].view(),
+            };
+            match super::ward::ward_rigid_frame(cartesian, grad, &path.masses, true) {
+                Ok(_) => {
+                    let wh = super::ward::ward_cartesian_hessian(
+                        &counted,
+                        &path.masses,
+                        cartesian,
+                        Some(grad),
+                        step,
+                        stencil,
+                    )?;
+                    hessians.push(wh.weighted);
+                    continue;
+                }
+                Err(SaddleError::Invalid(_)) => {
+                    // Rank-deficient or coincident molecular geometry: fall back
+                    // to the full Cartesian stencil rather than guessing a rank.
+                }
+                Err(other) => return Err(other),
+            }
+        }
+        let block =
+            super::ward::full_stencil_cartesian_hessian(&counted, cartesian, step, stencil)?;
+        hessians.push(weight_cartesian_hessian(&block, &path.masses)?);
+    }
+
+    interpolated_rate_on_supports(
+        surface,
+        path,
+        beads,
+        support_indices,
+        &hessians,
+        Some(step),
+        calls.load(Ordering::Relaxed),
+        return_orbit,
+    )
+}
+
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
 fn validate_support_indices(support_indices: &[usize], n_images: usize) -> Result<(), SaddleError> {
     if support_indices.len() < 2
