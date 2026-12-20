@@ -64,6 +64,7 @@ The determinant needs second derivatives at every replica. rginstanton offers tw
 
 - The direct rate applies the ring-polymer Hessian =H_P= block by block from Hessian-vector products at the =P/2 + 1= symmetry-distinct replicas. With central differences this costs =(P/2 + 1)(1 + 2 D)= gradients.
 - The interpolated rate measures one Cartesian Hessian at each of the =n= converged images, interpolates the blocks onto the replicas along the path, and evaluates one energy and gradient per replica. This is the image-Hessian approximation of section II.D of Ásgeirsson et al. It costs =2 n D + P= gradients.
+- For free molecules, off-stationary Ward rigid-column completion (=ward_cartesian_hessian= and =hqtst_rate_ward_interpolated_hessian_supports=) determines the =r= rigid columns directly from the base gradient ($W U = B Z \Sigma^{-1}$) and evaluates finite differences along only the =D - r= internal directions, lowering each support Hessian from =2 D= to =2 (D - r)= displaced gradients without discarding rotational gradient coupling.
 
 The second count grows with the number of images, not with =D= times the number of beads. Raising =P= to approach the continuum limit adds one gradient per bead. For ammonia borane (=D = 24=) with ten images and 240 beads, the interpolated rate costs 720 gradients, where the direct central-difference ring Hessian at the same bead count would cost =(240/2 + 1)(1 + 2 x 24) = 5,929=. The i-PI count used in the cost figure below, =(P/2)(1 + 2 D) = 5,880=, has one fewer replica.
 

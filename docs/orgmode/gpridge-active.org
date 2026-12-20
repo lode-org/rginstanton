@@ -176,6 +176,19 @@ than raw support count:
 
 #+end_export
 
+** Ward-completed support Hessians
+
+On free molecules with $N$ atoms ($D = 3N$), each off-stationary path image
+still satisfies the exact SE(3) Ward identity $W U = B Z \Sigma^{-1}$, so the
+$r$ mass-weighted rigid columns ($r = 6$ nonlinear, $r = 5$ linear, $r = 3$
+translation-only) follow directly from the base gradient without finite
+differences. =hqtst_rate_ward_interpolated_hessian_supports= combines support
+selection with =ward_cartesian_hessian=, reducing per-support curvature cost
+from $2D$ to $2(D - r)$ displaced gradients (for =WardStencil::Central=, and
+analogously for =FivePointD5= and =SevenPointD7=), while reusing caller-supplied
+base gradients when available and falling back to full Cartesian stencils on
+non-molecular or rank-deficient geometries.
+
 * Key configuration reference
 
 | Key (=resolved_fields_json=) | Type | Role |
