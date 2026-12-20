@@ -6,8 +6,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use ndarray::{Array1, Array2, ArrayView1};
 use rginstanton::{
     LinebConfig, LinebSession, LinebStatus, Masses, PointSurface, SaddleError, hqtst_rate,
-    hqtst_rate_from_image_hessians, hqtst_rate_interpolated_hessian,
 };
+#[cfg(feature = "lineb-interpolated-hessian")]
+use rginstanton::{hqtst_rate_from_image_hessians, hqtst_rate_interpolated_hessian};
 
 struct Eckart;
 
@@ -219,6 +220,7 @@ fn path_pairs() -> usize {
     eckart_force_tolerance().1.quadrature_pairs
 }
 
+#[cfg(feature = "lineb-interpolated-hessian")]
 #[test]
 fn constant_hessian_log_dets_agree() {
     // The Hessian is constant on the whole line, so the images only have
@@ -694,6 +696,7 @@ fn linear_molecule_gauge_modes_and_rates_are_so3_invariant() {
     ];
 
     let mut rates = Vec::new();
+    #[cfg(feature = "lineb-interpolated-hessian")]
     let mut interp_rates = Vec::new();
     for init in [seed.clone(), rotate_band(&seed, rot)] {
         let mut cfg = LinebConfig::new(1e-6, 1e-6);
@@ -712,14 +715,17 @@ fn linear_molecule_gauge_modes_and_rates_are_so3_invariant() {
         let path = session.path(&surf).unwrap();
         let beads = 8;
         let r_dir = hqtst_rate(&surf, &path, beads).unwrap();
-        let r_int = hqtst_rate_interpolated_hessian(&surf, &path, beads).unwrap();
         // 3 atoms × 3 × 8 beads = 72 DOF; 5 rigid + 1 velocity = 6 gauge modes => 66 physical modes.
         assert_eq!(r_dir.modes, 9 * beads - 6);
-        assert_eq!(r_int.modes, 9 * beads - 6);
         assert_eq!(r_dir.negative_modes, 1);
-        assert_eq!(r_int.negative_modes, 1);
         rates.push(r_dir.log_rate_over_reactant);
-        interp_rates.push(r_int.log_rate_over_reactant);
+        #[cfg(feature = "lineb-interpolated-hessian")]
+        {
+            let r_int = hqtst_rate_interpolated_hessian(&surf, &path, beads).unwrap();
+            assert_eq!(r_int.modes, 9 * beads - 6);
+            assert_eq!(r_int.negative_modes, 1);
+            interp_rates.push(r_int.log_rate_over_reactant);
+        }
     }
     assert!(
         (rates[0] - rates[1]).abs() < 1e-5,
@@ -727,6 +733,7 @@ fn linear_molecule_gauge_modes_and_rates_are_so3_invariant() {
         rates[0],
         rates[1]
     );
+    #[cfg(feature = "lineb-interpolated-hessian")]
     assert!(
         (interp_rates[0] - interp_rates[1]).abs() < 1e-5,
         "interpolated rate drifted under SO(3): {:?} vs {:?}",
@@ -1037,6 +1044,121 @@ fn support_subset_hessians_match_full_interpolated_rate_with_fewer_stencils() {
     assert!(
         hqtst_rate_from_support_hessians(&Eckart, &path, 32, &[0, 4, 4, 8], &analytic[..4])
             .is_err()
+    );
+}
+
+#[cfg(feature = "lineb-interpolated-hessian")]
+#[test]
+fn ward_support_hessians_match_full_interpolated_rate_on_molecular_surface() {
+    use rginstanton::{
+        WardStencil, hqtst_rate_interpolated_hessian_supports,
+        hqtst_rate_ward_interpolated_hessian_supports,
+    };
+
+    /// Smooth SE(3)-invariant 3-atom nonlinear H-transfer surface.
+    struct BentTriatomic;
+
+    impl PointSurface for BentTriatomic {
+        fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+            let d02 = [x[0] - x[6], x[1] - x[7], x[2] - x[8]];
+            let d01 = [x[0] - x[3], x[1] - x[4], x[2] - x[5]];
+            let d12 = [x[3] - x[6], x[4] - x[7], x[5] - x[8]];
+            let r02_sq = d02[0] * d02[0] + d02[1] * d02[1] + d02[2] * d02[2];
+            let r01_sq = d01[0] * d01[0] + d01[1] * d01[1] + d01[2] * d01[2];
+            let r12_sq = d12[0] * d12[0] + d12[1] * d12[1] + d12[2] * d12[2];
+
+            let c02 = r02_sq - 5.76;
+            let csum = (r01_sq + r12_sq) - 4.4;
+            let q = (r01_sq - r12_sq) / 2.4;
+            let s = 1.0 / q.cosh();
+            let e_bar = s * s;
+            let de_dq = -2.0 * e_bar * q.tanh();
+
+            let energy = 4.0 * c02 * c02 + 2.0 * csum * csum + e_bar;
+            let w02 = 16.0 * c02;
+            let w01 = 8.0 * csum + 2.0 * de_dq / 2.4;
+            let w12 = 8.0 * csum - 2.0 * de_dq / 2.4;
+
+            let mut g = Array1::zeros(9);
+            for p in 0..3 {
+                g[p] = w02 * d02[p] + w01 * d01[p];
+                g[3 + p] = -w01 * d01[p] + w12 * d12[p];
+                g[6 + p] = -w02 * d02[p] - w12 * d12[p];
+            }
+            Ok((energy, g))
+        }
+    }
+
+    let n_images = 9usize;
+    let mut seed = Array2::zeros((n_images, 9));
+    for i in 0..n_images {
+        let u = -0.66 + 1.32 * (i as f64) / ((n_images - 1) as f64);
+        let y = (0.76 - u * u).sqrt();
+        // Atom 0 at (-1.2, 0, 0), Atom 1 (H) at (u, y, 0), Atom 2 at (1.2, 0, 0)
+        seed[(i, 0)] = -1.2;
+        seed[(i, 3)] = u;
+        seed[(i, 4)] = y;
+        seed[(i, 6)] = 1.2;
+    }
+    let masses = Masses::molecule(&[12.0, 1.0, 12.0]).unwrap();
+    let cfg = LinebConfig::new(1e-4, 1e-4).with_fire_variant(rgmin::FireVariant::Guenole2020);
+    let mut session = LinebSession::new(cfg, masses, seed, 0.25).unwrap();
+    let report = session.run(&BentTriatomic, 1500).unwrap();
+    assert_eq!(report.status, LinebStatus::Converged);
+    let path = session.path(&BentTriatomic).unwrap();
+
+    let supports = [0usize, 2, 4, 6, 8];
+    let step = Some(1e-4);
+    let (full_rate, _) =
+        hqtst_rate_interpolated_hessian_supports(&BentTriatomic, &path, 32, &supports, step, false)
+            .unwrap();
+    let (ward_rate, _) = hqtst_rate_ward_interpolated_hessian_supports(
+        &BentTriatomic,
+        &path,
+        32,
+        &supports,
+        None,
+        step,
+        WardStencil::Central,
+        false,
+    )
+    .unwrap();
+
+    // Full central difference: 5 supports * 2 * 9 = 90 curvature calls.
+    // Ward central difference (fetching 5 base gradients): 5 + 5 * 2 * 3 = 35 calls.
+    assert_eq!(full_rate.curvature_evaluations, 5 * 18);
+    assert_eq!(ward_rate.curvature_evaluations, 5 + 5 * 6);
+    assert_eq!(ward_rate.negative_modes, full_rate.negative_modes);
+    assert!(
+        (ward_rate.log_rate_over_reactant - full_rate.log_rate_over_reactant).abs() < 1e-6,
+        "ward log_rate {} vs full log_rate {}",
+        ward_rate.log_rate_over_reactant,
+        full_rate.log_rate_over_reactant
+    );
+
+    // Reusing base gradients eliminates the 5 base evaluations (30 curvature calls).
+    let cached_grads: Vec<Array1<f64>> = supports
+        .iter()
+        .map(|&idx| BentTriatomic.eval(path.cartesian.row(idx)).unwrap().1)
+        .collect();
+    let (ward_reused, _) = hqtst_rate_ward_interpolated_hessian_supports(
+        &BentTriatomic,
+        &path,
+        32,
+        &supports,
+        Some(&cached_grads),
+        step,
+        WardStencil::FivePointD5,
+        false,
+    )
+    .unwrap();
+    assert_eq!(ward_reused.curvature_evaluations, 5 * 12); // 5 * 3 internal * 4
+    assert_eq!(ward_reused.negative_modes, full_rate.negative_modes);
+    assert!(
+        (ward_reused.log_rate_over_reactant - full_rate.log_rate_over_reactant).abs() < 1e-6,
+        "ward D5 log_rate {} vs full log_rate {}",
+        ward_reused.log_rate_over_reactant,
+        full_rate.log_rate_over_reactant
     );
 }
 

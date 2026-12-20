@@ -13,6 +13,7 @@
 - Ring-polymer instanton (RPI) optimization and semiclassical tunneling rates
 - Linear-interpolation / Local-Instanton Nudged Elastic Band (LI-NEB) workflows
 - Active-learning GPRidge surrogate acceleration for instanton and NEB searches
+- Off-stationary molecular Ward rigid-column Hessian completion and support-subset rate evaluation
 - Fixed-energy microcanonical instantons and Goswami quadrature integration
 - Interoperable with `rgpot`, `rgmin`, `rgsaddle`, `eOn`, `gpridge`, `minimage`, `linkcell`, `readcon-core`, and `cpmdc`
 
