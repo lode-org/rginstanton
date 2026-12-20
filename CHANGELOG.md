@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-20
+
+### Added
+
+- Off-stationary molecular Ward rigid-column Hessian completion (`src/lineb/ward.rs`, re-exported from `rginstanton::lineb` and the crate root):
+  - `WardStencil` (`Central`, `FivePointD5`, `SevenPointD7`), `WardRigidFrame`, and `WardHessian`.
+  - `ward_rigid_frame`, `ward_complete_from_internal_hvps`, `ward_cartesian_hessian`, and `ward_cartesian_hessian_with_symmetry` recovering full symmetric mass-weighted and Cartesian Hessians from only the `3N - r` internal directional derivatives (`r = 6` nonlinear, `r = 5` linear, `r = 3` translation-only) via `W U = B Z Σ⁻¹`.
+- `hqtst_rate_ward_interpolated_hessian_supports` (`src/lineb/rate.rs`): Ward-completed support-subset Hessian interpolation for harmonic quantum transition-state rates with optional base-gradient reuse and automatic fallback to full Cartesian stencils on non-molecular or rank-deficient geometries.
+
+### Documentation
+
+- Document molecular Ward rigid-column Hessian completion and `hqtst_rate_ward_interpolated_hessian_supports` across `docs/orgmode/reference.org`, `docs/orgmode/gpridge-active.org`, `docs/orgmode/theory.org`, `docs/orgmode/lineb.org`, `docs/llms.txt`, and `README.md`.
+
+### Fixed
+
+- Gate interpolated-Hessian integration tests in `tests/lineb.rs` behind `#[cfg(feature = "lineb-interpolated-hessian")]` so `--no-default-features` builds and passes cleanly.
+- Resolve Rust 1.100 clippy lints in `src/arc_tail.rs`, `src/gaussian_segment.rs`, and `src/line_neb.rs`, and avoid `.unwrap()` on fetched support gradients in `src/lineb/rate.rs`.
+
+### Changed
+
+- Align `cog.toml` commit types and `.editorconfig` with TurtleTech engineering standards.
+
 ## [0.4.0] - 2026-12-20
 
 ### Changed
