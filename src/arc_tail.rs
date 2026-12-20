@@ -227,14 +227,8 @@ impl ArcTailAction {
             }
             Ok::<(), SaddleError>(())
         };
-        for j in 0..n - 1 {
-            add(
-                j,
-                j + 1,
-                self.weights[j] * arc_duration,
-                self.weights[j],
-                false,
-            )?;
+        for (j, &weight) in self.weights.iter().enumerate().take(n - 1) {
+            add(j, j + 1, weight * arc_duration, weight, false)?;
         }
         add(n - 1, 0, self.period - arc_duration, -1.0, true)?;
         if !(out.action.is_finite()
