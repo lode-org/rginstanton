@@ -1,0 +1,1001 @@
+//! Off-stationary rigid-column Hessian completion via molecular Ward identities.
+//!
+//! For an invariant molecular potential `V(x)` with Cartesian gradient
+//! `g = ∇V(x)` and diagonal atomic masses `M`, translation invariance gives
+//! `H a = 0` and rotational gradient equivariance gives
+//! `H Ω (x - COM) = Ω g`, which is nonzero off the stationary set.
+//!
+//! In mass-weighted coordinates `W = M^{-1/2} H M^{-1/2}`, the rigid
+//! generators `T = M^{1/2} [a, Ω (x - COM)]` and `B = M^{-1/2} [0, Ω g]`
+//! satisfy `W T = B`. From the rank-`r` thin SVD `T = U Σ Zᵀ` and orthonormal
+//! complement `Q`, the rigid columns `C = W U = B Z Σ⁻¹` come from the
+//! gradient alone. Measuring only the `d - r` internal directional derivatives
+//! `W Q` along Cartesian-normalized directions `z_j / ‖z_j‖` (`z_j = M^{-1/2} Q_j`)
+//! recovers the full symmetric Hessian:
+//!
+//! `W = Q sym(Qᵀ W Q) Qᵀ + Q (Qᵀ C) Uᵀ + U (Qᵀ C)ᵀ Qᵀ + U sym(Uᵀ C) Uᵀ`.
+
+use ndarray::{Array1, Array2, ArrayView1};
+
+use super::mass::Masses;
+use crate::error::SaddleError;
+use crate::minmode::PointSurface;
+
+/// Centered finite-difference gradient stencil for directional Hessian columns.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WardStencil {
+    /// Second-order central difference `(g(+h) - g(-h)) / (2 h)`.
+    Central,
+    /// Fourth-order five-point stencil `D5(h)` at `{h, 2h}` with weights
+    /// `[2/3, -1/12] / h`.
+    FivePointD5,
+    /// Nested sixth-order seven-point stencil `D7(h) = (16 D5(h/2) - D5(h)) / 15`
+    /// at `{h/2, h, 2h}` with weights `[64/45, -2/9, 1/180] / h`.
+    SevenPointD7,
+}
+
+impl WardStencil {
+    /// Positive displacement radii in units of the base step `h` and matching
+    /// antisymmetric difference weights for `(g(+r h) - g(-r h)) / h`.
+    pub fn radii_and_weights(self) -> &'static [(f64, f64)] {
+        match self {
+            Self::Central => &[(1.0, 0.5)],
+            Self::FivePointD5 => &[(1.0, 2.0 / 3.0), (2.0, -1.0 / 12.0)],
+            Self::SevenPointD7 => &[(0.5, 64.0 / 45.0), (1.0, -2.0 / 9.0), (2.0, 1.0 / 180.0)],
+        }
+    }
+
+    /// Displaced gradient evaluations required per queried direction.
+    pub fn evals_per_direction(self) -> usize {
+        2 * self.radii_and_weights().len()
+    }
+}
+
+/// Orthonormal mass-weighted rigid/internal decomposition and Ward columns
+/// `C = W U` at one Cartesian geometry.
+#[derive(Clone, Debug)]
+pub struct WardRigidFrame {
+    /// Total Cartesian degrees of freedom `3 N`.
+    pub dof: usize,
+    /// Certified rigid subspace rank (`3`, `5`, or `6`).
+    pub rank: usize,
+    /// Orthonormal mass-weighted rigid basis `U`, shape `(dof, rank)`.
+    pub u: Array2<f64>,
+    /// Orthonormal mass-weighted internal complement `Q`, shape `(dof, dof - rank)`.
+    pub q: Array2<f64>,
+    /// Kept positive singular values of `T`, descending, length `rank`.
+    pub sigma: Vec<f64>,
+    /// Exact rigid-column images `C = W U = B Z Σ⁻¹`, shape `(dof, rank)`.
+    pub c: Array2<f64>,
+    /// Unit Cartesian internal displacement directions `z_j / ‖z_j‖`,
+    /// shape `(dof - rank, dof)` where `z_j = M^{-1/2} Q_j`.
+    pub unit_cartesian_dirs: Array2<f64>,
+    /// Euclidean norms `‖M^{-1/2} Q_j‖_2` for each internal direction `j`.
+    pub cartesian_norms: Vec<f64>,
+}
+
+/// Completed Cartesian and mass-weighted Hessians with Ward diagnostics.
+#[derive(Clone, Debug)]
+pub struct WardHessian {
+    /// Symmetric Cartesian Hessian `H = M^{1/2} W M^{1/2}`, shape `(dof, dof)`.
+    pub cartesian: Array2<f64>,
+    /// Symmetric mass-weighted Hessian `W`, shape `(dof, dof)`.
+    pub weighted: Array2<f64>,
+    /// Certified rigid subspace rank (`3`, `5`, or `6`).
+    pub rigid_rank: usize,
+    /// Smallest kept singular value `σ_min(T)`.
+    pub min_rigid_singular_value: f64,
+    /// Maximum entrywise rigid-column residual `max |W U - C|`.
+    pub rigid_residual: f64,
+    /// Frobenius norm of the skew part of `Uᵀ C`.
+    pub rigid_skew: f64,
+    /// Frobenius norm of the skew part of `Qᵀ W Q`.
+    pub internal_skew: f64,
+}
+
+fn cross_axis(axis: usize, v: [f64; 3]) -> [f64; 3] {
+    match axis {
+        0 => [0.0, -v[2], v[1]],
+        1 => [v[2], 0.0, -v[0]],
+        _ => [-v[1], v[0], 0.0],
+    }
+}
+
+/// Householder QR of `a` (`m x n`, `m >= n`) returning `(Q_full (m x m), R (n x n))`.
+fn householder_qr_full(a_in: &Array2<f64>) -> (Array2<f64>, Array2<f64>) {
+    let (m, n) = a_in.dim();
+    let mut a = a_in.clone();
+    let mut q_full = Array2::<f64>::eye(m);
+    let mut v = vec![0.0; m];
+    for col in 0..n {
+        let len = m - col;
+        let mut norm2 = 0.0;
+        for i in 0..len {
+            let val = a[(col + i, col)];
+            v[i] = val;
+            norm2 += val * val;
+        }
+        let norm = norm2.sqrt();
+        if norm == 0.0 {
+            continue;
+        }
+        v[0] += norm.copysign(v[0]);
+        let v_norm = v[..len].iter().map(|x| x * x).sum::<f64>().sqrt();
+        if v_norm == 0.0 {
+            continue;
+        }
+        for val in &mut v[..len] {
+            *val /= v_norm;
+        }
+        // Left-apply H = I - 2 v v^T to a[col..m, col..n].
+        for j in col..n {
+            let mut dot = 0.0;
+            for i in 0..len {
+                dot += v[i] * a[(col + i, j)];
+            }
+            for i in 0..len {
+                a[(col + i, j)] -= 2.0 * dot * v[i];
+            }
+        }
+        // Right-apply H = I - 2 v v^T to q_full[0..m, col..m].
+        for row in 0..m {
+            let mut dot = 0.0;
+            for i in 0..len {
+                dot += q_full[(row, col + i)] * v[i];
+            }
+            for i in 0..len {
+                q_full[(row, col + i)] -= 2.0 * dot * v[i];
+            }
+        }
+    }
+    let mut r = Array2::<f64>::zeros((n, n));
+    for i in 0..n {
+        for j in i..n {
+            r[(i, j)] = a[(i, j)];
+        }
+    }
+    (q_full, r)
+}
+
+/// One-sided Jacobi SVD of a small square matrix `r` (`n x n`, `n <= 6`).
+///
+/// Returns `(u_r, sigma, z)` with `u_r` orthogonal `(n x n)`, `sigma`
+/// descending of length `n`, `z` orthogonal `(n x n)`, and `r = u_r diag(sigma) z^T`.
+fn small_jacobi_svd(r: &Array2<f64>) -> (Array2<f64>, Vec<f64>, Array2<f64>) {
+    let n = r.nrows();
+    let mut w = r.clone();
+    let mut z = Array2::<f64>::eye(n);
+
+    for _sweep in 0..64 {
+        let mut max_cos = 0.0_f64;
+        for p in 0..n {
+            for q in (p + 1)..n {
+                let mut a_pp = 0.0;
+                let mut a_qq = 0.0;
+                let mut a_pq = 0.0;
+                for i in 0..n {
+                    let wp = w[(i, p)];
+                    let wq = w[(i, q)];
+                    a_pp += wp * wp;
+                    a_qq += wq * wq;
+                    a_pq += wp * wq;
+                }
+                let denom = (a_pp * a_qq).sqrt();
+                if denom == 0.0 {
+                    continue;
+                }
+                let cos_angle = a_pq.abs() / denom;
+                if cos_angle <= 1.0e-15 {
+                    continue;
+                }
+                max_cos = max_cos.max(cos_angle);
+                let tau = (a_qq - a_pp) / (2.0 * a_pq);
+                let t = if tau >= 0.0 {
+                    1.0 / (tau + (1.0 + tau * tau).sqrt())
+                } else {
+                    -1.0 / (-tau + (1.0 + tau * tau).sqrt())
+                };
+                let c = 1.0 / (1.0 + t * t).sqrt();
+                let s = t * c;
+                for i in 0..n {
+                    let wp = w[(i, p)];
+                    let wq = w[(i, q)];
+                    w[(i, p)] = c * wp - s * wq;
+                    w[(i, q)] = s * wp + c * wq;
+                    let zp = z[(i, p)];
+                    let zq = z[(i, q)];
+                    z[(i, p)] = c * zp - s * zq;
+                    z[(i, q)] = s * zp + c * zq;
+                }
+            }
+        }
+        if max_cos <= 1.0e-15 {
+            break;
+        }
+    }
+
+    let mut pairs: Vec<(f64, usize)> = (0..n)
+        .map(|col| {
+            let norm = (0..n)
+                .map(|i| w[(i, col)] * w[(i, col)])
+                .sum::<f64>()
+                .sqrt();
+            (norm, col)
+        })
+        .collect();
+    pairs.sort_by(|a, b| b.0.total_cmp(&a.0));
+
+    let sigma: Vec<f64> = pairs.iter().map(|&(sv, _)| sv).collect();
+    let max_sv = sigma.first().copied().unwrap_or(0.0);
+    let nz_tol = f64::EPSILON * (n as f64) * max_sv;
+
+    let mut u_r = Array2::<f64>::zeros((n, n));
+    let mut z_sorted = Array2::<f64>::zeros((n, n));
+    let mut kept = 0usize;
+    for (out_col, &(sv, src_col)) in pairs.iter().enumerate() {
+        for i in 0..n {
+            z_sorted[(i, out_col)] = z[(i, src_col)];
+        }
+        if sv > nz_tol {
+            for i in 0..n {
+                u_r[(i, kept)] = w[(i, src_col)] / sv;
+            }
+            kept += 1;
+        }
+    }
+    // Complete remaining columns of u_r to an orthonormal basis of R^n via
+    // twice-reorthogonalized Gram-Schmidt on standard basis vectors.
+    while kept < n {
+        let mut best_vec = vec![0.0; n];
+        let mut best_norm = -1.0_f64;
+        for cand in 0..n {
+            let mut vec = vec![0.0; n];
+            vec[cand] = 1.0;
+            for _ in 0..2 {
+                for prev in 0..kept {
+                    let dot: f64 = (0..n).map(|i| u_r[(i, prev)] * vec[i]).sum();
+                    for i in 0..n {
+                        vec[i] -= dot * u_r[(i, prev)];
+                    }
+                }
+            }
+            let norm = vec.iter().map(|x| x * x).sum::<f64>().sqrt();
+            if norm > best_norm {
+                best_norm = norm;
+                best_vec = vec;
+            }
+        }
+        for i in 0..n {
+            u_r[(i, kept)] = best_vec[i] / best_norm;
+        }
+        kept += 1;
+    }
+
+    (u_r, sigma, z_sorted)
+}
+
+/// Build the mass-weighted rigid/internal SVD frame and exact Ward columns
+/// `C = W U` at one Cartesian geometry `(cartesian, gradient)`.
+///
+/// Set `include_rotations = true` for a free molecule in vacuum (3 translations
+/// plus 2 or 3 rotations depending on linearity), or `false` when only
+/// translational invariance holds (e.g. a periodic cell or external orienting
+/// field). Refuses rank-deficient or coincident geometries rather than
+/// guessing a threshold.
+pub fn ward_rigid_frame(
+    cartesian: ArrayView1<f64>,
+    gradient: ArrayView1<f64>,
+    masses: &Masses,
+    include_rotations: bool,
+) -> Result<WardRigidFrame, SaddleError> {
+    let dof = cartesian.len();
+    if dof < 3 || !dof.is_multiple_of(3) || dof != gradient.len() || dof != masses.dof() {
+        return Err(SaddleError::Shape(
+            "Ward rigid completion requires 3N Cartesian coordinates, gradient, and masses".into(),
+        ));
+    }
+    if cartesian
+        .iter()
+        .chain(gradient.iter())
+        .any(|v| !v.is_finite())
+    {
+        return Err(SaddleError::NonFinite("Ward rigid completion input"));
+    }
+    let atoms = dof / 3;
+    for atom in 0..atoms {
+        let s0 = masses.sqrt_at(3 * atom);
+        if masses.sqrt_at(3 * atom + 1) != s0 || masses.sqrt_at(3 * atom + 2) != s0 {
+            return Err(SaddleError::Invalid(
+                "Ward rigid completion requires one isotropic atomic mass per atom".into(),
+            ));
+        }
+    }
+
+    let mut total_mass = 0.0;
+    let mut com = [0.0; 3];
+    for atom in 0..atoms {
+        let root = masses.sqrt_at(3 * atom);
+        let m = root * root;
+        total_mass += m;
+        for axis in 0..3 {
+            com[axis] += m * cartesian[3 * atom + axis];
+        }
+    }
+    if !(total_mass.is_finite() && total_mass > 0.0) {
+        return Err(SaddleError::Invalid(
+            "molecular total mass must be finite and positive".into(),
+        ));
+    }
+    for slot in &mut com {
+        *slot /= total_mass;
+    }
+
+    let n_gen = if include_rotations && atoms >= 2 {
+        6
+    } else {
+        3
+    };
+    let mut t_mat = Array2::<f64>::zeros((dof, n_gen));
+    let mut b_mat = Array2::<f64>::zeros((dof, n_gen));
+    for atom in 0..atoms {
+        let root = masses.sqrt_at(3 * atom);
+        let inv_root = masses.inv_sqrt_at(3 * atom);
+        let r = [
+            cartesian[3 * atom] - com[0],
+            cartesian[3 * atom + 1] - com[1],
+            cartesian[3 * atom + 2] - com[2],
+        ];
+        let g = [
+            gradient[3 * atom],
+            gradient[3 * atom + 1],
+            gradient[3 * atom + 2],
+        ];
+        for axis in 0..3 {
+            t_mat[(3 * atom + axis, axis)] = root;
+        }
+        if n_gen == 6 {
+            for axis in 0..3 {
+                let rot = cross_axis(axis, r);
+                let gr = cross_axis(axis, g);
+                for comp in 0..3 {
+                    t_mat[(3 * atom + comp, 3 + axis)] = root * rot[comp];
+                    b_mat[(3 * atom + comp, 3 + axis)] = inv_root * gr[comp];
+                }
+            }
+        }
+    }
+
+    let (q_full, r_tri) = householder_qr_full(&t_mat);
+    let (u_r, sigma_all, z_mat) = small_jacobi_svd(&r_tri);
+    if sigma_all.is_empty() || !(sigma_all[0].is_finite() && sigma_all[0] > 0.0) {
+        return Err(SaddleError::Invalid(
+            "degenerate rigid generator matrix in Ward completion".into(),
+        ));
+    }
+    let tol = f64::EPSILON * (dof as f64) * sigma_all[0];
+    let rank = sigma_all.iter().take_while(|&&sv| sv > tol).count();
+    if include_rotations && atoms >= 2 {
+        if rank != 5 && rank != 6 {
+            return Err(SaddleError::Invalid(
+                "coincident or rank-deficient molecular geometry for Ward rigid completion".into(),
+            ));
+        }
+    } else if rank != 3 {
+        return Err(SaddleError::Invalid(
+            "unexpected translational rigid rank in Ward completion".into(),
+        ));
+    }
+
+    // Rotate the leading n_gen columns of q_full by u_r.
+    let mut u_head = Array2::<f64>::zeros((dof, n_gen));
+    for row in 0..dof {
+        for col in 0..n_gen {
+            let mut acc = 0.0;
+            for k in 0..n_gen {
+                acc += q_full[(row, k)] * u_r[(k, col)];
+            }
+            u_head[(row, col)] = acc;
+        }
+    }
+
+    // Verify SVD reconstruction ||T - U Σ Z^T||_F <= (dof + n_gen)^2 * eps * ||T||_F.
+    let mut t_norm2 = 0.0;
+    let mut r_norm2 = 0.0;
+    for row in 0..dof {
+        for col in 0..n_gen {
+            let mut recon = 0.0;
+            for k in 0..rank {
+                recon += u_head[(row, k)] * sigma_all[k] * z_mat[(col, k)];
+            }
+            let diff = t_mat[(row, col)] - recon;
+            r_norm2 += diff * diff;
+            t_norm2 += t_mat[(row, col)] * t_mat[(row, col)];
+        }
+    }
+    let bound = ((dof + n_gen) as f64).powi(2) * f64::EPSILON * t_norm2.sqrt();
+    if !r_norm2.is_finite() || r_norm2.sqrt() > bound {
+        return Err(SaddleError::Solver(
+            "Ward rigid generator SVD failed reconstruction residual check".into(),
+        ));
+    }
+
+    let n_int = dof - rank;
+    let mut u = Array2::<f64>::zeros((dof, rank));
+    let mut q = Array2::<f64>::zeros((dof, n_int));
+    for row in 0..dof {
+        for col in 0..rank {
+            u[(row, col)] = u_head[(row, col)];
+        }
+        for col in rank..n_gen {
+            q[(row, col - rank)] = u_head[(row, col)];
+        }
+        for col in n_gen..dof {
+            q[(row, (n_gen - rank) + (col - n_gen))] = q_full[(row, col)];
+        }
+    }
+
+    let sigma = sigma_all[..rank].to_vec();
+    let mut c = Array2::<f64>::zeros((dof, rank));
+    for row in 0..dof {
+        for col in 0..rank {
+            let mut acc = 0.0;
+            for k in 0..n_gen {
+                acc += b_mat[(row, k)] * z_mat[(k, col)];
+            }
+            c[(row, col)] = acc / sigma[col];
+        }
+    }
+    if c.iter().any(|v| !v.is_finite()) {
+        return Err(SaddleError::NonFinite("Ward rigid completion column"));
+    }
+
+    let mut unit_cartesian_dirs = Array2::<f64>::zeros((n_int, dof));
+    let mut cartesian_norms = vec![0.0; n_int];
+    for j in 0..n_int {
+        let mut norm2 = 0.0;
+        for row in 0..dof {
+            let z_val = q[(row, j)] * masses.inv_sqrt_at(row);
+            unit_cartesian_dirs[(j, row)] = z_val;
+            norm2 += z_val * z_val;
+        }
+        let norm = norm2.sqrt();
+        if !(norm.is_finite() && norm > 0.0) {
+            return Err(SaddleError::NonFinite("Ward internal displacement norm"));
+        }
+        cartesian_norms[j] = norm;
+        for row in 0..dof {
+            unit_cartesian_dirs[(j, row)] /= norm;
+        }
+    }
+
+    Ok(WardRigidFrame {
+        dof,
+        rank,
+        u,
+        q,
+        sigma,
+        c,
+        unit_cartesian_dirs,
+        cartesian_norms,
+    })
+}
+
+/// Complete the full Cartesian and mass-weighted Hessians from directional
+/// Cartesian Hessian-vector products along `frame.unit_cartesian_dirs`.
+///
+/// `internal_cartesian_hvps` has shape `(dof - rank, dof)` where row `j` holds
+/// `H (z_j / ‖z_j‖)`.
+pub fn ward_complete_from_internal_hvps(
+    frame: &WardRigidFrame,
+    masses: &Masses,
+    internal_cartesian_hvps: &Array2<f64>,
+) -> Result<WardHessian, SaddleError> {
+    let dof = frame.dof;
+    let r = frame.rank;
+    let n_int = dof - r;
+    if masses.dof() != dof || internal_cartesian_hvps.dim() != (n_int, dof) {
+        return Err(SaddleError::Shape(
+            "Ward completion HVP dimensions do not match rigid frame".into(),
+        ));
+    }
+    if internal_cartesian_hvps.iter().any(|v| !v.is_finite()) {
+        return Err(SaddleError::NonFinite("Ward completion HVP"));
+    }
+
+    // W Q = M^{-1/2} * H * (z_j) where z_j = ||z_j|| * unit_j.
+    let mut wq = Array2::<f64>::zeros((dof, n_int));
+    for j in 0..n_int {
+        let scale = frame.cartesian_norms[j];
+        for row in 0..dof {
+            wq[(row, j)] = internal_cartesian_hvps[(j, row)] * scale * masses.inv_sqrt_at(row);
+        }
+    }
+
+    let qt_wq = frame.q.t().dot(&wq);
+    let mut internal_skew2 = 0.0;
+    let mut s_qq = Array2::<f64>::zeros((n_int, n_int));
+    for i in 0..n_int {
+        s_qq[(i, i)] = qt_wq[(i, i)];
+        for j in (i + 1)..n_int {
+            let mean = 0.5 * (qt_wq[(i, j)] + qt_wq[(j, i)]);
+            let skew = 0.5 * (qt_wq[(i, j)] - qt_wq[(j, i)]);
+            internal_skew2 += 2.0 * skew * skew;
+            s_qq[(i, j)] = mean;
+            s_qq[(j, i)] = mean;
+        }
+    }
+
+    let m_qu = frame.q.t().dot(&frame.c);
+    let ut_c = frame.u.t().dot(&frame.c);
+    let mut rigid_skew2 = 0.0;
+    let mut s_uu = Array2::<f64>::zeros((r, r));
+    for i in 0..r {
+        s_uu[(i, i)] = ut_c[(i, i)];
+        for j in (i + 1)..r {
+            let mean = 0.5 * (ut_c[(i, j)] + ut_c[(j, i)]);
+            let skew = 0.5 * (ut_c[(i, j)] - ut_c[(j, i)]);
+            rigid_skew2 += 2.0 * skew * skew;
+            s_uu[(i, j)] = mean;
+            s_uu[(j, i)] = mean;
+        }
+    }
+
+    let q_sqq_qt = frame.q.dot(&s_qq).dot(&frame.q.t());
+    let q_mqu_ut = frame.q.dot(&m_qu).dot(&frame.u.t());
+    let u_suu_ut = frame.u.dot(&s_uu).dot(&frame.u.t());
+
+    let mut weighted = &q_sqq_qt + &q_mqu_ut + q_mqu_ut.t() + &u_suu_ut;
+    for i in 0..dof {
+        for j in (i + 1)..dof {
+            let mean = 0.5 * (weighted[(i, j)] + weighted[(j, i)]);
+            weighted[(i, j)] = mean;
+            weighted[(j, i)] = mean;
+        }
+    }
+
+    let wu_diff = weighted.dot(&frame.u) - &frame.c;
+    let rigid_residual = wu_diff.iter().fold(0.0_f64, |acc, &v| acc.max(v.abs()));
+
+    let mut cartesian = Array2::<f64>::zeros((dof, dof));
+    for i in 0..dof {
+        let si = masses.sqrt_at(i);
+        for j in 0..dof {
+            cartesian[(i, j)] = weighted[(i, j)] * si * masses.sqrt_at(j);
+        }
+    }
+    if weighted
+        .iter()
+        .chain(cartesian.iter())
+        .any(|v| !v.is_finite())
+    {
+        return Err(SaddleError::NonFinite("Ward completed Hessian"));
+    }
+
+    Ok(WardHessian {
+        cartesian,
+        weighted,
+        rigid_rank: r,
+        min_rigid_singular_value: *frame.sigma.last().unwrap_or(&0.0),
+        rigid_residual,
+        rigid_skew: rigid_skew2.sqrt(),
+        internal_skew: internal_skew2.sqrt(),
+    })
+}
+
+/// Evaluate the full Cartesian and mass-weighted Hessians at one geometry using
+/// Ward rigid-column completion with one batched `surface.eval_batch(...)` call
+/// over the `dof - rank` internal directions.
+///
+/// Reuses `gradient` when supplied (zero base gradient calls). Uses full
+/// translation + rotation completion when `masses` is a molecule (`Masses::molecule`).
+/// For translation-only completion (periodic cell / external field), call
+/// [`ward_cartesian_hessian_with_symmetry`].
+pub fn ward_cartesian_hessian<S: PointSurface>(
+    surface: &S,
+    masses: &Masses,
+    cartesian: ArrayView1<f64>,
+    gradient: Option<ArrayView1<f64>>,
+    step: f64,
+    stencil: WardStencil,
+) -> Result<WardHessian, SaddleError> {
+    if masses.atoms.is_none() {
+        return Err(SaddleError::Invalid(
+            "ward_cartesian_hessian requires molecular Masses::molecule; use ward_cartesian_hessian_with_symmetry for translation-only systems".into(),
+        ));
+    }
+    ward_cartesian_hessian_with_symmetry(surface, masses, cartesian, gradient, step, stencil, true)
+}
+
+/// Evaluate the full Cartesian and mass-weighted Hessians at one geometry using
+/// Ward rigid-column completion with explicit control over `include_rotations`.
+pub fn ward_cartesian_hessian_with_symmetry<S: PointSurface>(
+    surface: &S,
+    masses: &Masses,
+    cartesian: ArrayView1<f64>,
+    gradient: Option<ArrayView1<f64>>,
+    step: f64,
+    stencil: WardStencil,
+    include_rotations: bool,
+) -> Result<WardHessian, SaddleError> {
+    if !step.is_finite() || step <= 0.0 || cartesian.is_empty() {
+        return Err(SaddleError::Invalid(
+            "a nonempty geometry and positive finite displacement are required".into(),
+        ));
+    }
+    let dof = cartesian.len();
+    let owned_grad: Array1<f64>;
+    let grad_view = match gradient {
+        Some(g) => g,
+        None => {
+            let (_, g) = surface.eval(cartesian)?;
+            owned_grad = g;
+            owned_grad.view()
+        }
+    };
+    let frame = ward_rigid_frame(cartesian, grad_view, masses, include_rotations)?;
+    let n_int = dof - frame.rank;
+    if n_int == 0 {
+        return ward_complete_from_internal_hvps(&frame, masses, &Array2::zeros((0, dof)));
+    }
+
+    let rw = stencil.radii_and_weights();
+    let n_radii = rw.len();
+    let total_points = n_int * n_radii * 2;
+    let mut displacements = Array2::<f64>::zeros((total_points, dof));
+    let mut row_idx = 0usize;
+    for j in 0..n_int {
+        for &(radius, _) in rw {
+            let delta = step * radius;
+            for sign in [1.0, -1.0] {
+                for k in 0..dof {
+                    displacements[(row_idx, k)] =
+                        cartesian[k] + sign * delta * frame.unit_cartesian_dirs[(j, k)];
+                }
+                row_idx += 1;
+            }
+        }
+    }
+
+    let samples = surface.eval_batch(displacements.view())?;
+    if samples.len() != total_points || samples.iter().any(|(_, g)| g.len() != dof) {
+        return Err(SaddleError::Shape(
+            "Ward Hessian gradient batch dimensions differ from displacements".into(),
+        ));
+    }
+
+    let mut hvps = Array2::<f64>::zeros((n_int, dof));
+    for j in 0..n_int {
+        for (ri, &(_, weight)) in rw.iter().enumerate() {
+            let base = (j * n_radii + ri) * 2;
+            let g_plus = &samples[base].1;
+            let g_minus = &samples[base + 1].1;
+            let factor = weight / step;
+            for k in 0..dof {
+                hvps[(j, k)] += factor * (g_plus[k] - g_minus[k]);
+            }
+        }
+    }
+
+    ward_complete_from_internal_hvps(&frame, masses, &hvps)
+}
+
+/// Full Cartesian central/D5/D7 finite-difference Hessian without Ward
+/// reduction (used as the rank-deficiency or anchored fallback).
+#[cfg(any(test, feature = "lineb-interpolated-hessian"))]
+pub(crate) fn full_stencil_cartesian_hessian<S: PointSurface>(
+    surface: &S,
+    cartesian: ArrayView1<f64>,
+    step: f64,
+    stencil: WardStencil,
+) -> Result<Array2<f64>, SaddleError> {
+    if !step.is_finite() || step <= 0.0 || cartesian.is_empty() {
+        return Err(SaddleError::Invalid(
+            "a nonempty image and positive finite displacement are required".into(),
+        ));
+    }
+    let dof = cartesian.len();
+    let rw = stencil.radii_and_weights();
+    let n_radii = rw.len();
+    let total_points = dof * n_radii * 2;
+    let mut displacements = Array2::from_shape_fn((total_points, dof), |(_, j)| cartesian[j]);
+    for column in 0..dof {
+        for (ri, &(radius, _)) in rw.iter().enumerate() {
+            let base = (column * n_radii + ri) * 2;
+            displacements[(base, column)] += step * radius;
+            displacements[(base + 1, column)] -= step * radius;
+        }
+    }
+    let samples = surface.eval_batch(displacements.view())?;
+    if samples.len() != total_points || samples.iter().any(|(_, g)| g.len() != dof) {
+        return Err(SaddleError::Shape(
+            "image Hessian gradient batch dimensions differ from the displacements".into(),
+        ));
+    }
+    let mut hessian = Array2::<f64>::zeros((dof, dof));
+    for column in 0..dof {
+        for (ri, &(_, weight)) in rw.iter().enumerate() {
+            let base = (column * n_radii + ri) * 2;
+            let factor = weight / step;
+            for row in 0..dof {
+                hessian[(row, column)] +=
+                    factor * (samples[base].1[row] - samples[base + 1].1[row]);
+            }
+        }
+    }
+    if hessian.iter().any(|v| !v.is_finite()) {
+        return Err(SaddleError::NonFinite("Cartesian image Hessian"));
+    }
+    Ok(hessian)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Lcg(u64);
+    impl Lcg {
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            self.0
+        }
+        fn uniform(&mut self, lo: f64, hi: f64) -> f64 {
+            let u = ((self.next_u64() >> 11) as f64) * (1.0 / ((1u64 << 53) as f64));
+            lo + (hi - lo) * u
+        }
+        fn normal(&mut self) -> f64 {
+            let u1 = self.uniform(1e-12, 1.0);
+            let u2 = self.uniform(0.0, 1.0);
+            (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos()
+        }
+    }
+
+    struct QuarticMolecule {
+        atoms: usize,
+        c: Vec<f64>,
+        t: Vec<f64>,
+        calls: AtomicUsize,
+    }
+
+    impl QuarticMolecule {
+        fn exact_grad_hess(&self, x: ArrayView1<f64>) -> (Array1<f64>, Array2<f64>) {
+            let a = self.atoms;
+            let d = 3 * a;
+            let mut g = Array1::zeros(d);
+            let mut h = Array2::zeros((d, d));
+            for i in 0..a {
+                for j in 0..i {
+                    let dx = [
+                        x[3 * i] - x[3 * j],
+                        x[3 * i + 1] - x[3 * j + 1],
+                        x[3 * i + 2] - x[3 * j + 2],
+                    ];
+                    let r2 = dx[0] * dx[0] + dx[1] * dx[1] + dx[2] * dx[2];
+                    let k = self.c[i * a + j];
+                    let f = r2 - self.t[i * a + j];
+                    for p in 0..3 {
+                        g[3 * i + p] += 4.0 * k * f * dx[p];
+                        g[3 * j + p] -= 4.0 * k * f * dx[p];
+                        for q in 0..3 {
+                            let eye = if p == q { 1.0 } else { 0.0 };
+                            let blk = 4.0 * k * f * eye + 8.0 * k * dx[p] * dx[q];
+                            h[(3 * i + p, 3 * i + q)] += blk;
+                            h[(3 * j + p, 3 * j + q)] += blk;
+                            h[(3 * i + p, 3 * j + q)] -= blk;
+                            h[(3 * j + p, 3 * i + q)] -= blk;
+                        }
+                    }
+                }
+            }
+            (g, h)
+        }
+    }
+
+    impl PointSurface for QuarticMolecule {
+        fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            let mut e = 0.0;
+            for i in 0..self.atoms {
+                for j in 0..i {
+                    let mut r2 = 0.0;
+                    for p in 0..3 {
+                        let dp = x[3 * i + p] - x[3 * j + p];
+                        r2 += dp * dp;
+                    }
+                    let f = r2 - self.t[i * self.atoms + j];
+                    e += self.c[i * self.atoms + j] * f * f;
+                }
+            }
+            let (g, _) = self.exact_grad_hess(x);
+            Ok((e, g))
+        }
+    }
+
+    fn frob(a: &Array2<f64>) -> f64 {
+        a.iter().map(|v| v * v).sum::<f64>().sqrt()
+    }
+
+    fn random_rotation(rng: &mut Lcg) -> [[f64; 3]; 3] {
+        let mut axis = [rng.normal(), rng.normal(), rng.normal()];
+        let n = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
+        for slot in &mut axis {
+            *slot /= n;
+        }
+        let theta = rng.uniform(0.0, 2.0 * std::f64::consts::PI);
+        let (s, c) = theta.sin_cos();
+        let t = 1.0 - c;
+        let [ux, uy, uz] = axis;
+        [
+            [t * ux * ux + c, t * ux * uy - s * uz, t * ux * uz + s * uy],
+            [t * ux * uy + s * uz, t * uy * uy + c, t * uy * uz - s * ux],
+            [t * ux * uz - s * uy, t * uy * uz + s * ux, t * uz * uz + c],
+        ]
+    }
+
+    #[test]
+    fn ward_completion_recovers_64_nonstationary_molecules_and_is_se3_equivariant() {
+        let mut rng = Lcg(784113);
+        let mut worst_rel = 0.0_f64;
+        let mut worst_rot = 0.0_f64;
+        let mut min_wrong_if_zeroed = f64::INFINITY;
+
+        for case in 0..64usize {
+            let atoms = case % 7 + 3;
+            let d = 3 * atoms;
+            let x = Array1::from_iter((0..d).map(|_| rng.normal()));
+            let atom_m: Vec<f64> = (0..atoms).map(|_| rng.normal().exp()).collect();
+            let masses = Masses::molecule(&atom_m).unwrap();
+            let c: Vec<f64> = (0..atoms * atoms).map(|_| rng.uniform(0.25, 2.0)).collect();
+            let t: Vec<f64> = (0..atoms * atoms).map(|_| rng.uniform(0.25, 2.0)).collect();
+            let mol = QuarticMolecule {
+                atoms,
+                c,
+                t,
+                calls: AtomicUsize::new(0),
+            };
+
+            let eval_case = |coords: ArrayView1<f64>| -> (WardHessian, Array2<f64>, f64) {
+                let (g, h_exact) = mol.exact_grad_hess(coords);
+                let frame = ward_rigid_frame(coords, g.view(), &masses, true).unwrap();
+                assert_eq!(frame.rank, 6);
+                let hvps = frame.unit_cartesian_dirs.dot(&h_exact);
+                let wh = ward_complete_from_internal_hvps(&frame, &masses, &hvps).unwrap();
+                let mut w_exact = Array2::zeros((d, d));
+                for i in 0..d {
+                    for j in 0..d {
+                        w_exact[(i, j)] =
+                            h_exact[(i, j)] * masses.inv_sqrt_at(i) * masses.inv_sqrt_at(j);
+                    }
+                }
+                let p_int = frame.q.dot(&frame.q.t());
+                let vv = p_int.dot(&w_exact).dot(&p_int);
+                let zeroed_err = frob(&(&vv - &w_exact)) / frob(&w_exact);
+                (wh, w_exact, zeroed_err)
+            };
+
+            let (wh, w_exact, zeroed_err) = eval_case(x.view());
+            let rel = frob(&(&wh.weighted - &w_exact)) / frob(&w_exact);
+            worst_rel = worst_rel.max(rel);
+            min_wrong_if_zeroed = min_wrong_if_zeroed.min(zeroed_err);
+            assert!(wh.rigid_residual < 1.0e-11 * frob(&w_exact));
+            assert!(wh.rigid_skew < 1.0e-11 * frob(&w_exact));
+
+            let rot = random_rotation(&mut rng);
+            let shift = [0.3, -0.4, 1.0];
+            let mut x_rot = Array1::zeros(d);
+            for a in 0..atoms {
+                for p in 0..3 {
+                    x_rot[3 * a + p] = shift[p]
+                        + rot[p][0] * x[3 * a]
+                        + rot[p][1] * x[3 * a + 1]
+                        + rot[p][2] * x[3 * a + 2];
+                }
+            }
+            let (wh_rot, _, _) = eval_case(x_rot.view());
+            let mut q_big = Array2::zeros((d, d));
+            for a in 0..atoms {
+                for p in 0..3 {
+                    for q_i in 0..3 {
+                        q_big[(3 * a + p, 3 * a + q_i)] = rot[p][q_i];
+                    }
+                }
+            }
+            let expected = q_big.dot(&wh.weighted).dot(&q_big.t());
+            let rot_err = frob(&(&wh_rot.weighted - &expected)) / frob(&wh.weighted);
+            worst_rot = worst_rot.max(rot_err);
+        }
+
+        assert!(worst_rel < 2.0e-14, "worst relative error {worst_rel:.3e}");
+        assert!(worst_rot < 2.0e-14, "worst SE(3) error {worst_rot:.3e}");
+        assert!(
+            min_wrong_if_zeroed > 1.0e-3,
+            "zeroing rigid columns unexpectedly small: {min_wrong_if_zeroed:.3e}"
+        );
+    }
+
+    #[test]
+    fn ward_stencils_linear_and_translation_only_match_exact_hessian() {
+        let masses = Masses::molecule(&[12.0, 1.0, 16.0, 14.0]).unwrap();
+        let x = ndarray::array![
+            0.0, 0.0, 0.0, 1.2, 0.1, -0.3, -0.4, 1.3, 0.5, 0.7, -0.9, 1.1
+        ];
+        let mol = QuarticMolecule {
+            atoms: 4,
+            c: vec![0.8; 16],
+            t: vec![1.5; 16],
+            calls: AtomicUsize::new(0),
+        };
+        let (g, h_exact) = mol.exact_grad_hess(x.view());
+
+        let wh_d5 = ward_cartesian_hessian(
+            &mol,
+            &masses,
+            x.view(),
+            Some(g.view()),
+            1.0e-2,
+            WardStencil::FivePointD5,
+        )
+        .unwrap();
+        assert_eq!(mol.calls.load(Ordering::Relaxed), 24); // 6 internal * 4
+        assert!(frob(&(&wh_d5.cartesian - &h_exact)) / frob(&h_exact) < 1.0e-11);
+
+        mol.calls.store(0, Ordering::Relaxed);
+        let wh_d7 = ward_cartesian_hessian(
+            &mol,
+            &masses,
+            x.view(),
+            Some(g.view()),
+            1.0e-2,
+            WardStencil::SevenPointD7,
+        )
+        .unwrap();
+        assert_eq!(mol.calls.load(Ordering::Relaxed), 36); // 6 internal * 6
+        assert!(frob(&(&wh_d7.cartesian - &h_exact)) / frob(&h_exact) < 1.0e-11);
+
+        // Translation-only: rank = 3, 9 internal directions.
+        mol.calls.store(0, Ordering::Relaxed);
+        let wh_tr = ward_cartesian_hessian_with_symmetry(
+            &mol,
+            &masses,
+            x.view(),
+            Some(g.view()),
+            1.0e-2,
+            WardStencil::FivePointD5,
+            false,
+        )
+        .unwrap();
+        assert_eq!(wh_tr.rigid_rank, 3);
+        assert_eq!(mol.calls.load(Ordering::Relaxed), 36); // 9 internal * 4
+        assert!(frob(&(&wh_tr.cartesian - &h_exact)) / frob(&h_exact) < 1.0e-11);
+
+        // Linear 3-atom molecule: rank = 5, 4 internal directions.
+        let lin_masses = Masses::molecule(&[12.0, 1.0, 16.0]).unwrap();
+        let x_lin = ndarray::array![-1.1, 0.0, 0.0, 0.1, 0.0, 0.0, 1.5, 0.0, 0.0];
+        let lin_mol = QuarticMolecule {
+            atoms: 3,
+            c: vec![0.9; 9],
+            t: vec![1.0; 9],
+            calls: AtomicUsize::new(0),
+        };
+        let (g_lin, h_lin) = lin_mol.exact_grad_hess(x_lin.view());
+        let wh_lin = ward_cartesian_hessian(
+            &lin_mol,
+            &lin_masses,
+            x_lin.view(),
+            Some(g_lin.view()),
+            1.0e-2,
+            WardStencil::FivePointD5,
+        )
+        .unwrap();
+        assert_eq!(wh_lin.rigid_rank, 5);
+        assert_eq!(lin_mol.calls.load(Ordering::Relaxed), 16); // 4 internal * 4
+        assert!(frob(&(&wh_lin.cartesian - &h_lin)) / frob(&h_lin) < 1.0e-11);
+
+        // Coincident geometry must be refused.
+        let x_bad = Array1::zeros(9);
+        assert!(ward_rigid_frame(x_bad.view(), g_lin.view(), &lin_masses, true).is_err());
+    }
+}

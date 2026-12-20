@@ -135,19 +135,18 @@ pub fn exact_segment(
                 ));
             }
         }
-        let log_l;
-        if x < 1e-3 {
+        let log_l = if x < 1e-3 {
             let z = (x * x).copysign(lambda);
             a[i] = (1.0 + z / 3.0 - z * z / 45.0 + 2.0 * z * z * z / 945.0) / duration;
-            log_l = -duration.ln() - z / 6.0 + z * z / 180.0 - z * z * z / 2835.0;
+            -duration.ln() - z / 6.0 + z * z / 180.0 - z * z * z / 2835.0
         } else if lambda > 0.0 {
             let denominator = -(-2.0 * x).exp_m1();
             a[i] = frequency * (1.0 + (-2.0 * x).exp()) / denominator;
-            log_l = (2.0 * frequency).ln() - x - denominator.ln();
+            (2.0 * frequency).ln() - x - denominator.ln()
         } else {
             a[i] = frequency * x.cos() / x.sin();
-            log_l = frequency.ln() - x.sin().ln();
-        }
+            frequency.ln() - x.sin().ln()
+        };
         l[i] = log_l.exp();
         if !(a[i].is_finite() && log_l.is_finite() && l[i].is_finite()) {
             return Err(SaddleError::NonFinite("exact segment coefficient"));

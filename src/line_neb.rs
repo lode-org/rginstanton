@@ -551,7 +551,7 @@ fn linear_potential_q(
         }
         let (p, r) = (a.sqrt(), b.sqrt());
         let scale = p.max(r);
-        if !(scale > 0.0) {
+        if scale.is_nan() || scale <= 0.0 {
             return Err(SaddleError::Invalid(format!(
                 "LI-NEB link {i} has both ends at the fixed energy"
             )));
