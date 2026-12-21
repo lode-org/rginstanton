@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-20
+
+### Added
+
+- Explicit turning-point quadrature selection (`TurningQuadratureRule::{TrigonometricMidpoint, GaussLegendre, GaussJacobi}` and `desingularized_turning_quadrature_with_rule`) with optional `gjp-native` feature delegating Gauss–Legendre and Gauss–Jacobi nodes and weights to `gauss-jacobi-quad` `0.5.1`.
+- `TwoStateQuadraticPrior` in `rginstanton::gpridge` for coupled two-state quadratic diabatic priors (`V_1`, `V_2`, constant coupling `delta`) with cancellation-free lower adiabatic energy and Hellmann–Feynman gradient evaluation (`adiabatic_lower`).
+
+### Changed
+
+- Upgrade `rgsafemath-core` to `0.10.1` (fixing AArch64 NEON compilation) and wire compensated `rgsafemath-core` summation and inner-product kernels across `src/goswami.rs`, `src/gpridge/mod.rs`, and `src/segment_chain.rs`.
+
+### Fixed
+
+- Emit dynamic `gpridge` linker flags after compiling the static `rginstanton_gpridge` C shim in `build.rs` so `--as-needed` linkers resolve `gpr_*` symbols cleanly.
+
+### Documentation
+
+- Document `TurningQuadratureRule`, `desingularized_turning_quadrature_with_rule`, `gjp-native`, `TwoStateQuadraticPrior`, and `v0.6.0` install commands across `docs/orgmode/{index,guide,goswami,gpridge-active,reference}.org`.
+
 ## [0.5.0] - 2026-12-20
 
 ### Added
