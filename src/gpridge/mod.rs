@@ -97,7 +97,9 @@ impl QuadraticPrior {
         let hdx_std = hdx.as_standard_layout();
         let grad_std = self.gradient.as_standard_layout();
         let dx_slice = dx_std.as_slice().expect("contiguous displacement");
-        let hdx_slice = hdx_std.as_slice().expect("contiguous Hessian-vector product");
+        let hdx_slice = hdx_std
+            .as_slice()
+            .expect("contiguous Hessian-vector product");
         let grad_slice = grad_std.as_slice().expect("contiguous prior gradient");
         let linear = exact_dot_f64(grad_slice, dx_slice);
         let quad = 0.5 * exact_dot_f64(dx_slice, hdx_slice);
@@ -1185,7 +1187,13 @@ mod tests {
         assert!((&g2 - &g2_ref).iter().all(|v| v.abs() < 1e-15));
 
         // Verify exact lower adiabatic energy and Hellmann-Feynman gradient across wells and seam.
-        for pt in [[-1.0, 0.0], [-0.2, 0.1], [0.0, 0.0], [0.3, -0.2], [1.2, 0.05]] {
+        for pt in [
+            [-1.0, 0.0],
+            [-0.2, 0.1],
+            [0.0, 0.0],
+            [0.3, -0.2],
+            [1.2, 0.05],
+        ] {
             let ((v1, _), (v2, _)) = prior.eval_diabatic(&pt).unwrap();
             let (e_low, g_low) = prior.adiabatic_lower(&pt).unwrap();
             let expected_e = 0.5 * (v1 + v2) - (0.5 * (v1 - v2)).hypot(delta);

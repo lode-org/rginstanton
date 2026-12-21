@@ -97,7 +97,11 @@ fn legendre_p_and_deriv(n: usize, x: f64) -> (f64, f64) {
     let nf = n as f64;
     let one_m_x2 = (1.0 - x) * (1.0 + x);
     let deriv = if one_m_x2.abs() < 1e-14 {
-        let sign = if x < 0.0 && n % 2 == 0 { -1.0 } else { 1.0 };
+        let sign = if x < 0.0 && n.is_multiple_of(2) {
+            -1.0
+        } else {
+            1.0
+        };
         0.5 * nf * (nf + 1.0) * sign
     } else {
         nf * (p_prev - x * p_curr) / one_m_x2
@@ -1153,14 +1157,9 @@ mod tests {
             TurningQuadratureRule::GaussLegendre,
             TurningQuadratureRule::GaussJacobi,
         ] {
-            let q = desingularized_turning_quadrature_with_rule(
-                -s_e,
-                s_e,
-                e_eck,
-                96,
-                rule,
-                |s| v_top / (s / a).cosh().powi(2),
-            )
+            let q = desingularized_turning_quadrature_with_rule(-s_e, s_e, e_eck, 96, rule, |s| {
+                v_top / (s / a).cosh().powi(2)
+            })
             .expect("eckart rule quadrature");
             assert!((q.one_way_action - ref_q.one_way_action).abs() / ref_q.one_way_action < 1e-12);
             assert!((q.half_period - ref_q.half_period).abs() / ref_q.half_period < 1e-12);

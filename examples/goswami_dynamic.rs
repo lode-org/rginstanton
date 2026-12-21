@@ -36,7 +36,9 @@ fn h_integral_turning(
 
 fn main() {
     let opts = LaplaceQuadOptions::default();
-    println!("barrier\talpha\trho\tln_flux_kemble\tln_flux_static\tln_flux_dyn\tk_hat\trrmse\ttier");
+    println!(
+        "barrier\talpha\trho\tln_flux_kemble\tln_flux_static\tln_flux_dyn\tk_hat\trrmse\ttier"
+    );
 
     // 1. Symmetric Eckart barrier V(s) = sech²(s), opacity alpha = 12
     //    (exact constant W_2(E) = W_{2,‡} = -π² / (8 α); dynamic == static identically)
@@ -112,10 +114,8 @@ fn main() {
         };
         for &rho in &[0.6, 1.0, 1.5, 2.0, 3.0] {
             let beta = rho * beta_c;
-            let res = goswami_thermal_factor(
-                beta, 1.0e-3, 3.5, 1.0, w2_top, w0_of, w2_of, &opts,
-            )
-            .expect("Gaussian thermal goswami");
+            let res = goswami_thermal_factor(beta, 1.0e-3, 3.5, 1.0, w2_top, w0_of, w2_of, &opts)
+                .expect("Gaussian thermal goswami");
             assert!(effective_w2_dynamic(w2_of(0.2), w2_top).is_finite());
             println!(
                 "gaussian\t{:.1}\t{:.2}\t{:.8}\t{:.8}\t{:.8}\t{:.4}\t{:.5}\t{}",
