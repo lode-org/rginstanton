@@ -12,7 +12,12 @@ Along a turning bracket =[s_L, s_R]= with =V(s_L) = V(s_R) = E=,
 ~desingularized_turning_quadrature~ cancels the =1 / sqrt(V - E)= singularity
 analytically via =s(theta) = (s_L + s_R)/2 - (s_R - s_L) cos(theta) / 2= to
 evaluate =W(E)=, =tau_half(E)=, =I_3(E)=, and =I_5(E)= with geometric
-convergence. ~goswami_factor~ and ~goswami_factor_two_moment~ form the
+convergence and exact IEEE-754 summation via =rgsafemath-core=.
+Use ~desingularized_turning_quadrature_with_rule~ to select an explicit
+~TurningQuadratureRule~ (=TrigonometricMidpoint=, =GaussLegendre=, or
+=GaussJacobi=); enabling the optional =gjp-native= Cargo feature delegates
+Gauss–Legendre and Gauss–Jacobi nodes and weights to =gauss-jacobi-quad=.
+~goswami_factor~ and ~goswami_factor_two_moment~ form the
 dimensionless shape invariants =eta_shape= and =eta2_shape= to construct the
 uniform Kemble–Dunham transmission =P(E) = 1 / (1 + exp(sigma_eff(E)))= and
 regularized endpoint tails (~deep_tunnelling_endpoint_tail~).

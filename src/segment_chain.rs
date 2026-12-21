@@ -19,7 +19,11 @@
 //! real Gaussian integral: [`SegmentChain::log_fixed_endpoint_kernel`]
 //! refuses it.
 
+use std::borrow::Cow;
+
 use ndarray::{Array1, Array2, ArrayView1, s};
+use rgsafemath_core::ndarray_ext::{gemm_dot2_nd, gemv_dot2_nd};
+use rgsafemath_core::{blue_norm2, exact_dot_f64, exact_sum_f64};
 
 use crate::error::SaddleError;
 use crate::exact_eigh;
@@ -56,11 +60,11 @@ struct Pivot {
 
 impl Pivot {
     fn solve(&self, rhs: &Array2<f64>) -> Array2<f64> {
-        let mut modal = self.eigenvectors.t().dot(rhs);
+        let mut modal = gemm_dot2_nd(self.eigenvectors.t(), rhs.view());
         for (mut row, value) in modal.rows_mut().into_iter().zip(self.eigenvalues.iter()) {
             row /= *value;
         }
-        self.eigenvectors.dot(&modal)
+        gemm_dot2_nd(self.eigenvectors.view(), modal.view())
     }
 }
 
@@ -93,8 +97,8 @@ impl SegmentChain {
             ));
         };
         let dimension = first.a.nrows();
-        let mut log_det_l = 0.0;
-        let mut duration = 0.0;
+        let mut log_det_l_terms = Vec::with_capacity(segments.len());
+        let mut duration_terms = Vec::with_capacity(segments.len());
         for segment in segments {
             require_symmetric(segment.a.view(), "segment endpoint block")?;
             require_symmetric(
@@ -117,13 +121,16 @@ impl SegmentChain {
                     "segment normalization or duration is not usable".into(),
                 ));
             }
-            log_det_l += segment.log_det_l;
-            duration += segment.duration;
+            log_det_l_terms.push(segment.log_det_l);
+            duration_terms.push(segment.duration);
         }
+        let log_det_l = exact_sum_f64(&log_det_l_terms);
+        let duration = exact_sum_f64(&duration_terms);
         let mut pivots: Vec<Pivot> = Vec::with_capacity(segments.len().saturating_sub(1));
         let mut off_diagonal = Vec::new();
         let mut inertia = Inertia::default();
-        let mut log_abs_det_k = 0.0;
+        let mut log_abs_det_k_terms =
+            Vec::with_capacity(dimension * segments.len().saturating_sub(1));
         for i in 0..segments.len() - 1 {
             let mut pivot = segments[i].right_endpoint() + &segments[i + 1].a;
             let mut scale = magnitude(segments[i].right_endpoint())
@@ -131,7 +138,8 @@ impl SegmentChain {
                 + magnitude(&segments[i].l)
                 + magnitude(&segments[i + 1].l);
             if let Some(previous) = pivots.last() {
-                let correction = segments[i].l.t().dot(&previous.solve(&segments[i].l));
+                let solved = previous.solve(&segments[i].l);
+                let correction = gemm_dot2_nd(segments[i].l.t(), solved.view());
                 scale += magnitude(&correction);
                 pivot -= &correction;
             }
@@ -158,7 +166,7 @@ impl SegmentChain {
                 } else {
                     inertia.positive += 1;
                 }
-                log_abs_det_k += value.abs().ln();
+                log_abs_det_k_terms.push(value.abs().ln());
             }
             pivots.push(Pivot {
                 eigenvectors,
@@ -168,6 +176,7 @@ impl SegmentChain {
                 off_diagonal.push(-&segments[i + 1].l);
             }
         }
+        let log_abs_det_k = exact_sum_f64(&log_abs_det_k_terms);
         if !(duration.is_finite() && log_det_l.is_finite() && log_abs_det_k.is_finite()) {
             return Err(SaddleError::NonFinite("composed determinant"));
         }
@@ -239,16 +248,19 @@ impl SegmentChain {
         let mut result = rhs.to_owned();
         for i in 1..self.pivots.len() {
             let previous = column(result.slice(s![(i - 1) * d..i * d]).to_owned());
-            let update = self.off_diagonal[i - 1]
-                .t()
-                .dot(&self.pivots[i - 1].solve(&previous));
+            let solved = self.pivots[i - 1].solve(&previous);
+            let update = gemm_dot2_nd(self.off_diagonal[i - 1].t(), solved.view());
             let mut block = result.slice_mut(s![i * d..(i + 1) * d]);
             block -= &update.column(0);
         }
         for i in (0..self.pivots.len()).rev() {
             let mut block = result.slice(s![i * d..(i + 1) * d]).to_owned();
             if i + 1 < self.pivots.len() {
-                block -= &self.off_diagonal[i].dot(&result.slice(s![(i + 1) * d..(i + 2) * d]));
+                let coupled = gemv_dot2_nd(
+                    self.off_diagonal[i].view(),
+                    result.slice(s![(i + 1) * d..(i + 2) * d]),
+                );
+                block -= &coupled;
             }
             let solved = self.pivots[i].solve(&column(block));
             result
@@ -273,8 +285,10 @@ impl SegmentChain {
         diagonal[count - 1] = last.solve(&identity);
         for i in (0..count - 1).rev() {
             let inverse_pivot = self.pivots[i].solve(&identity);
-            let response = inverse_pivot.dot(&self.off_diagonal[i]);
-            let block = &inverse_pivot + &response.dot(&diagonal[i + 1]).dot(&response.t());
+            let response = gemm_dot2_nd(inverse_pivot.view(), self.off_diagonal[i].view());
+            let propagated = gemm_dot2_nd(response.view(), diagonal[i + 1].view());
+            let coupled = gemm_dot2_nd(propagated.view(), response.t());
+            let block = &inverse_pivot + &coupled;
             diagonal[i] = (&block + &block.t()) * 0.5;
         }
         diagonal
@@ -291,20 +305,33 @@ impl SegmentChain {
                 "restriction needs a normal over the interior nodes".into(),
             ));
         }
-        if normal.iter().any(|v| !v.is_finite())
-            || (normal.dot(&normal) - 1.0).abs() > 128.0 * f64::EPSILON * n as f64
-        {
+        let normal_buf: Cow<'_, [f64]> = match normal.as_slice() {
+            Some(slice) => Cow::Borrowed(slice),
+            None => Cow::Owned(normal.iter().copied().collect()),
+        };
+        if normal_buf.iter().any(|v| !v.is_finite()) {
+            return Err(SaddleError::Invalid(
+                "restriction requires a Euclidean-unit nodal normal".into(),
+            ));
+        }
+        let norm = blue_norm2(&normal_buf);
+        if !norm.is_finite() || (norm - 1.0).abs() > 128.0 * f64::EPSILON * n as f64 {
             return Err(SaddleError::Invalid(
                 "restriction requires a Euclidean-unit nodal normal".into(),
             ));
         }
         let inverse = self.solve(normal)?;
-        let mut quadratic = 0.0;
-        let mut absolute = 0.0;
-        for (a, b) in normal.iter().zip(inverse.iter()) {
-            quadratic += a * b;
-            absolute += (a * b).abs();
-        }
+        let inverse_buf: Cow<'_, [f64]> = match inverse.as_slice() {
+            Some(slice) => Cow::Borrowed(slice),
+            None => Cow::Owned(inverse.iter().copied().collect()),
+        };
+        let quadratic = exact_dot_f64(&normal_buf, &inverse_buf);
+        let abs_terms: Vec<f64> = normal_buf
+            .iter()
+            .zip(inverse_buf.iter())
+            .map(|(&a, &b)| (a * b).abs())
+            .collect();
+        let absolute = exact_sum_f64(&abs_terms);
         if !quadratic.is_finite() {
             return Err(SaddleError::NonFinite("restriction quadratic"));
         }

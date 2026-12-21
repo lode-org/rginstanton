@@ -12,6 +12,7 @@
 
 use crate::error::SaddleError;
 use crate::lineb::LinebPath;
+use rgsafemath_core::{exact_sum_f64, log_sinh_positive, log1mexp};
 
 /// Exact two-moment Abel–Dunham sextic perturbation ratio canceling `(17 a_4² + 20 a_6)`:
 /// `W_2(ε) / W_{2,Eckart} = (3/2) a_4 + (5/16)(17 a_4² + 20 a_6) ε + O(ε²)` while
@@ -58,17 +59,170 @@ pub struct TurningQuadrature {
     pub moment_i5: f64,
 }
 
+/// Quadrature rule for desingularized turning-point Abel–WKB moment integration.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TurningQuadratureRule {
+    /// Midpoint trigonometric substitution `s(ϑ) = ½(s_L + s_R) − ½(s_R − s_L) cos ϑ`
+    /// (equivalently Chebyshev–Jacobi `α = β = −½` with exact `π / N` weights).
+    #[default]
+    TrigonometricMidpoint,
+    /// Desingularized Gauss–Legendre rule (`α = β = 0`) on `ϑ ∈ [0, π]`.
+    /// Uses `gauss_jacobi_quad::gauss_jacobi` (`libgjp_cinterp`) under
+    /// `--features gjp-native` and Newton-refined pure-Rust Gauss–Legendre
+    /// nodes and weights otherwise.
+    GaussLegendre,
+    /// Gauss–Jacobi rule with `α = β = −½` on `u ∈ (-1, 1)`, matching the
+    /// `(1 − u²)^{-1/2}` turning-point singularity analytically.
+    /// Uses `gauss_jacobi_quad::gauss_jacobi` under `--features gjp-native`
+    /// and exact closed-form Chebyshev–Jacobi nodes and weights otherwise.
+    GaussJacobi,
+}
+
+#[cfg(not(feature = "gjp-native"))]
+fn legendre_p_and_deriv(n: usize, x: f64) -> (f64, f64) {
+    if n == 0 {
+        return (1.0, 0.0);
+    }
+    if n == 1 {
+        return (x, 1.0);
+    }
+    let mut p_prev = 1.0_f64;
+    let mut p_curr = x;
+    for k in 2..=n {
+        let kf = k as f64;
+        let p_next = ((2.0 * kf - 1.0) * x * p_curr - (kf - 1.0) * p_prev) / kf;
+        p_prev = p_curr;
+        p_curr = p_next;
+    }
+    let nf = n as f64;
+    let one_m_x2 = (1.0 - x) * (1.0 + x);
+    let deriv = if one_m_x2.abs() < 1e-14 {
+        let sign = if x < 0.0 && n % 2 == 0 { -1.0 } else { 1.0 };
+        0.5 * nf * (nf + 1.0) * sign
+    } else {
+        nf * (p_prev - x * p_curr) / one_m_x2
+    };
+    (p_curr, deriv)
+}
+
+#[cfg(feature = "gjp-native")]
+fn gauss_legendre_nodes_weights(n: usize) -> Result<(Vec<f64>, Vec<f64>), SaddleError> {
+    let (nodes, weights) =
+        gauss_jacobi_quad::gauss_jacobi(n, 0.0, 0.0, gauss_jacobi_quad::Method::Auto).map_err(
+            |err| SaddleError::Solver(format!("gauss-jacobi-quad Gauss-Legendre failed: {err}")),
+        )?;
+    let w_sum = exact_sum_f64(&weights);
+    if !w_sum.is_finite() || (w_sum - 2.0).abs() > 1e-12 {
+        return Err(SaddleError::Solver(format!(
+            "Gauss-Legendre weight sum mismatch: got {w_sum:.16e}, expected 2.0"
+        )));
+    }
+    Ok((nodes, weights))
+}
+
+#[cfg(not(feature = "gjp-native"))]
+fn gauss_legendre_nodes_weights(n: usize) -> Result<(Vec<f64>, Vec<f64>), SaddleError> {
+    let mut nodes = vec![0.0_f64; n];
+    let mut weights = vec![0.0_f64; n];
+    let m = n.div_ceil(2);
+    let nf = n as f64;
+    for i in 0..m {
+        let theta = std::f64::consts::PI * (i as f64 + 0.75) / (nf + 0.5);
+        let sin_t = theta.sin();
+        let mut x = -(1.0
+            - (nf - 1.0) / (8.0 * nf * nf * nf)
+            - (39.0 - 28.0 / (sin_t * sin_t)) / (384.0 * nf.powi(4)))
+            * theta.cos();
+        if i == m - 1 && n % 2 == 1 {
+            x = 0.0;
+        }
+        for _ in 0..16 {
+            let (p, dp) = legendre_p_and_deriv(n, x);
+            let dx = p / dp;
+            x -= dx;
+            if dx.abs() <= 4.0 * f64::EPSILON * (1.0 + x.abs()) {
+                break;
+            }
+        }
+        let (_, dp) = legendre_p_and_deriv(n, x);
+        let w = 2.0 / ((1.0 - x) * (1.0 + x) * dp * dp);
+        nodes[i] = x;
+        weights[i] = w;
+        nodes[n - 1 - i] = -x;
+        weights[n - 1 - i] = w;
+    }
+    if n % 2 == 1 {
+        nodes[m - 1] = 0.0;
+    }
+    let w_sum = exact_sum_f64(&weights);
+    if !w_sum.is_finite() || (w_sum - 2.0).abs() > 1e-12 {
+        return Err(SaddleError::Solver(format!(
+            "Gauss-Legendre weight sum mismatch: got {w_sum:.16e}, expected 2.0"
+        )));
+    }
+    Ok((nodes, weights))
+}
+
+#[cfg(feature = "gjp-native")]
+fn gauss_jacobi_chebyshev_nodes_weights(n: usize) -> Result<(Vec<f64>, Vec<f64>), SaddleError> {
+    let (nodes, weights) =
+        gauss_jacobi_quad::gauss_jacobi(n, -0.5, -0.5, gauss_jacobi_quad::Method::Auto).map_err(
+            |err| SaddleError::Solver(format!("gauss-jacobi-quad Gauss-Jacobi failed: {err}")),
+        )?;
+    let w_sum = exact_sum_f64(&weights);
+    if !w_sum.is_finite() || (w_sum - std::f64::consts::PI).abs() > 1e-12 {
+        return Err(SaddleError::Solver(format!(
+            "Gauss-Jacobi weight sum mismatch: got {w_sum:.16e}, expected pi"
+        )));
+    }
+    Ok((nodes, weights))
+}
+
+#[cfg(not(feature = "gjp-native"))]
+fn gauss_jacobi_chebyshev_nodes_weights(n: usize) -> Result<(Vec<f64>, Vec<f64>), SaddleError> {
+    let dtheta = std::f64::consts::PI / n as f64;
+    let mut nodes = Vec::with_capacity(n);
+    let mut weights = Vec::with_capacity(n);
+    for j in 0..n {
+        let theta = (j as f64 + 0.5) * dtheta;
+        nodes.push(-theta.cos());
+        weights.push(dtheta);
+    }
+    Ok((nodes, weights))
+}
+
 /// Evaluate `W(E)`, `τ_half(E)`, `I_3(E)`, and `I_5(E)` across a turning bracket `[s_left, s_right]`
 /// (`V(s_left) = V(s_right) = E`) using the midpoint trigonometric substitution
 /// `s(ϑ) = ½(s_L + s_R) − ½(s_R − s_L) cos ϑ`, `ds = ½(s_R − s_L) sin ϑ dϑ`,
 /// which analytically cancels the `1/√(V − E) ∝ 1/sin ϑ` turning-point singularity
-/// and yields geometric (`O(e^{−2ρ M})`) midpoint-rule convergence for all moments
-/// at zero extra potential evaluations.
+/// and yields geometric (`O(e^{−2ρ M})`) convergence for all moments at zero extra
+/// potential evaluations, with exact IEEE-754 summation via [`rgsafemath_core::exact_sum_f64`].
 pub fn desingularized_turning_quadrature(
     s_left: f64,
     s_right: f64,
     energy: f64,
     samples: usize,
+    potential: impl Fn(f64) -> f64,
+) -> Result<TurningQuadrature, SaddleError> {
+    desingularized_turning_quadrature_with_rule(
+        s_left,
+        s_right,
+        energy,
+        samples,
+        TurningQuadratureRule::TrigonometricMidpoint,
+        potential,
+    )
+}
+
+/// Evaluate `W(E)`, `τ_half(E)`, `I_3(E)`, and `I_5(E)` across a turning bracket
+/// `[s_left, s_right]` with an explicit [`TurningQuadratureRule`], accumulating
+/// all four Abel–WKB moments with [`rgsafemath_core::exact_sum_f64`].
+pub fn desingularized_turning_quadrature_with_rule(
+    s_left: f64,
+    s_right: f64,
+    energy: f64,
+    samples: usize,
+    rule: TurningQuadratureRule,
     potential: impl Fn(f64) -> f64,
 ) -> Result<TurningQuadrature, SaddleError> {
     if !(s_left.is_finite() && s_right.is_finite() && s_right > s_left && energy.is_finite()) {
@@ -83,15 +237,12 @@ pub fn desingularized_turning_quadrature(
     }
     let mid = 0.5 * (s_left + s_right);
     let half_span = 0.5 * (s_right - s_left);
-    let dtheta = std::f64::consts::PI / samples as f64;
-    let mut w_sum = 0.0;
-    let mut tau_sum = 0.0;
-    let mut i3_sum = 0.0;
-    let mut i5_sum = 0.0;
-    for j in 0..samples {
-        let theta = (j as f64 + 0.5) * dtheta;
-        let s = mid - half_span * theta.cos();
-        let ds_dtheta = half_span * theta.sin();
+    let mut w_terms = Vec::with_capacity(samples);
+    let mut tau_terms = Vec::with_capacity(samples);
+    let mut i3_terms = Vec::with_capacity(samples);
+    let mut i5_terms = Vec::with_capacity(samples);
+
+    let mut push_sample = |s: f64, ds: f64| -> Result<(), SaddleError> {
         let v = potential(s);
         if !v.is_finite() {
             return Err(SaddleError::NonFinite("turning quadrature potential"));
@@ -104,14 +255,77 @@ pub fn desingularized_turning_quadrature(
         }
         let sigma2 = 2.0 * gap;
         let sigma = sigma2.sqrt();
-        let ds = ds_dtheta * dtheta;
         let w_j = sigma * ds;
         let i3_j = w_j * sigma2;
-        w_sum += w_j;
-        tau_sum += ds / sigma;
-        i3_sum += i3_j;
-        i5_sum += i3_j * sigma2;
+        w_terms.push(w_j);
+        tau_terms.push(ds / sigma);
+        i3_terms.push(i3_j);
+        i5_terms.push(i3_j * sigma2);
+        Ok(())
+    };
+
+    match rule {
+        TurningQuadratureRule::TrigonometricMidpoint => {
+            let dtheta = std::f64::consts::PI / samples as f64;
+            for j in 0..samples {
+                let theta = (j as f64 + 0.5) * dtheta;
+                let s = mid - half_span * theta.cos();
+                let ds = half_span * theta.sin() * dtheta;
+                push_sample(s, ds)?;
+            }
+        }
+        TurningQuadratureRule::GaussLegendre => {
+            // Composite Gauss–Legendre on ϑ ∈ [0, π] with panel degree capped at 16:
+            // a single high-order panel clusters endpoints as 1 - |ξ| = O(n⁻²), which
+            // composes with 1 - cos(ϑ) = O(ϑ²) into O(n⁻⁴) turning-point clustering and
+            // amplifies 1-ULP turning-point rounding by O(n² ε_mach) in ds/√(V - E).
+            const MAX_GL_PANEL_ORDER: usize = 16;
+            let n_panels = samples.div_ceil(MAX_GL_PANEL_ORDER);
+            let deg = samples.div_ceil(n_panels).max(4);
+            let (nodes, weights) = gauss_legendre_nodes_weights(deg)?;
+            let dtheta = std::f64::consts::PI / n_panels as f64;
+            let th_half = 0.5 * dtheta;
+            for panel in 0..n_panels {
+                let th_mid = (panel as f64 + 0.5) * dtheta;
+                for (&xi, &w) in nodes.iter().zip(weights.iter()) {
+                    if !(xi.is_finite() && w.is_finite() && xi > -1.0 && xi < 1.0 && w > 0.0) {
+                        return Err(SaddleError::Solver(
+                            "invalid Gauss-Legendre node or weight inside (-1, 1)".into(),
+                        ));
+                    }
+                    let theta = th_mid + th_half * xi;
+                    let s = if theta <= std::f64::consts::FRAC_PI_2 {
+                        let sh = (0.5 * theta).sin();
+                        s_left + 2.0 * half_span * sh * sh
+                    } else {
+                        let sh = (0.5 * (std::f64::consts::PI - theta)).sin();
+                        s_right - 2.0 * half_span * sh * sh
+                    };
+                    let ds = half_span * theta.sin() * (th_half * w);
+                    push_sample(s, ds)?;
+                }
+            }
+        }
+        TurningQuadratureRule::GaussJacobi => {
+            let (nodes, weights) = gauss_jacobi_chebyshev_nodes_weights(samples)?;
+            for (&x, &w) in nodes.iter().zip(weights.iter()) {
+                if !(x.is_finite() && w.is_finite() && x > -1.0 && x < 1.0 && w > 0.0) {
+                    return Err(SaddleError::Solver(
+                        "invalid Gauss-Jacobi node or weight inside (-1, 1)".into(),
+                    ));
+                }
+                let s = mid + half_span * x;
+                let sin_theta = ((1.0 - x) * (1.0 + x)).sqrt();
+                let ds = half_span * sin_theta * w;
+                push_sample(s, ds)?;
+            }
+        }
     }
+
+    let w_sum = exact_sum_f64(&w_terms);
+    let tau_sum = exact_sum_f64(&tau_terms);
+    let i3_sum = exact_sum_f64(&i3_terms);
+    let i5_sum = exact_sum_f64(&i5_terms);
     Ok(TurningQuadrature {
         one_way_action: w_sum,
         bounce_action: 2.0 * w_sum,
@@ -159,23 +373,27 @@ fn deep_tunnelling_endpoint_tail_moments(
     let g1 = g1_sq.sqrt();
     let x = two_kappa_dv / g1_sq;
     let (f_tau, f_w, f_i3) = if x < 0.25 {
-        let mut s_tau = 0.0;
-        let mut s_w = 0.0;
-        let mut s_i3 = 0.0;
+        let mut tau_terms = Vec::with_capacity(32);
+        let mut w_terms = Vec::with_capacity(32);
+        let mut i3_terms = Vec::with_capacity(32);
         let mut xk = 1.0;
         for k in 0..32 {
             let m1 = (2 * k + 1) as f64;
             let m3 = (2 * k + 3) as f64;
             let m5 = (2 * k + 5) as f64;
-            s_tau += xk / m1;
-            s_w += 2.0 * xk / (m1 * m3);
-            s_i3 += 6.0 * xk / (m1 * m3 * m5);
+            tau_terms.push(xk / m1);
+            w_terms.push(2.0 * xk / (m1 * m3));
+            i3_terms.push(6.0 * xk / (m1 * m3 * m5));
             xk *= x;
             if xk < 1e-18 {
                 break;
             }
         }
-        (s_tau, s_w, s_i3)
+        (
+            exact_sum_f64(&tau_terms),
+            exact_sum_f64(&w_terms),
+            exact_sum_f64(&i3_terms),
+        )
     } else {
         let sx = x.sqrt();
         let omx = g0_sq / g1_sq;
@@ -383,9 +601,9 @@ pub fn goswami_factor(input: &GoswamiInput) -> Result<GoswamiFactor, SaddleError
         ));
     }
 
-    let mut dw_tail_total = 0.0;
-    let mut dtau_tail_total = 0.0;
-    let mut di3_tail_total = 0.0;
+    let mut dw_tails = [0.0; 2];
+    let mut dtau_tails = [0.0; 2];
+    let mut di3_tails = [0.0; 2];
     for end in 0..2 {
         if input.endpoint_gaps[end] > 0.0 {
             let (dw, dt, di3) = deep_tunnelling_endpoint_tail_moments(
@@ -394,16 +612,17 @@ pub fn goswami_factor(input: &GoswamiInput) -> Result<GoswamiFactor, SaddleError
                 input.endpoint_curvatures[end],
                 input.floor_gradient,
             )?;
-            dw_tail_total += dw;
-            dtau_tail_total += dt;
-            di3_tail_total += di3;
+            dw_tails[end] = dw;
+            dtau_tails[end] = dt;
+            di3_tails[end] = di3;
         }
     }
 
-    let one_way_action_corr = input.one_way_action + dw_tail_total;
+    let dw_tail_total = exact_sum_f64(&dw_tails);
+    let one_way_action_corr = exact_sum_f64(&[input.one_way_action, dw_tails[0], dw_tails[1]]);
     let bounce_action_raw = 2.0 * input.one_way_action;
     let bounce_action_corrected = 2.0 * one_way_action_corr;
-    let half_period_corrected = input.half_period + dtau_tail_total;
+    let half_period_corrected = exact_sum_f64(&[input.half_period, dtau_tails[0], dtau_tails[1]]);
     let delta_e_top = input.barrier_energy - input.energy;
     let delta_e_reactant = input.energy - input.reactant_energy;
     let eps = (delta_e_top / delta_v_barrier).clamp(f64::EPSILON, 1.0);
@@ -421,7 +640,9 @@ pub fn goswami_factor(input: &GoswamiInput) -> Result<GoswamiFactor, SaddleError
 
     let r = (delta_e_reactant / delta_v_barrier).clamp(0.0, 1.0).sqrt();
     let alpha_e = 2.0 * delta_e_reactant * half_period_corrected / input.hbar;
-    let b0 = 0.5 * bounce_action_corrected / input.hbar + alpha_e;
+    let s0_raw_over_hbar = bounce_action_raw / input.hbar;
+    let s0_corr_over_hbar = bounce_action_corrected / input.hbar;
+    let b0 = 0.5 * s0_corr_over_hbar + alpha_e;
     let d1 = 1.0 - 2.0 * eta_shape;
     let zero_tol = f64::EPSILON.powf(0.75);
     let zeta = if 1.0 + r > zero_tol {
@@ -436,7 +657,7 @@ pub fn goswami_factor(input: &GoswamiInput) -> Result<GoswamiFactor, SaddleError
                 "goswami_factor requires finite positive moment_i3 and action".into(),
             ));
         }
-        let i3_corr = i3 + di3_tail_total;
+        let i3_corr = exact_sum_f64(&[i3, di3_tails[0], di3_tails[1]]);
         let eta2 = i3_corr / (3.0 * delta_e_top * one_way_action_corr);
         if !(eta2.is_finite() && eta2 > SHAPE_CONVEXITY_MIN && eta2 < SHAPE_CONVEXITY_MAX) {
             return Err(SaddleError::Invalid(format!(
@@ -472,13 +693,24 @@ pub fn goswami_factor(input: &GoswamiInput) -> Result<GoswamiFactor, SaddleError
     };
 
     let delta_sigma_dunham = if alpha_e > zero_tol && anharmonic_weight > 0.0 {
-        let one_minus_exp = -(-2.0 * alpha_e).exp_m1();
-        if one_minus_exp > 0.0 {
+        let log_sinh_alpha = log_sinh_positive(alpha_e);
+        if log_sinh_alpha.is_finite() {
             let disc = 4.0 * b0 * b0 - std::f64::consts::PI * std::f64::consts::PI;
             let eckart_shift = if disc >= 0.0 {
                 let d_eff = disc.sqrt();
+                let d_minus_2b0 =
+                    -(std::f64::consts::PI * std::f64::consts::PI) / (d_eff + 2.0 * b0);
                 let cosh_tail = 2.0 * (-d_eff).exp().ln_1p();
-                d_eff + cosh_tail - 2.0 * b0 - 2.0 * one_minus_exp.ln()
+                let sinh_tail = if alpha_e <= 16.0 {
+                    exact_sum_f64(&[
+                        2.0 * alpha_e,
+                        -2.0 * log_sinh_alpha,
+                        -2.0 * std::f64::consts::LN_2,
+                    ])
+                } else {
+                    -2.0 * log1mexp(2.0 * alpha_e)
+                };
+                exact_sum_f64(&[d_minus_2b0, cosh_tail, sinh_tail])
             } else {
                 // Thin-barrier analytic continuation: cosh(½ √(4 b_0² − π²))
                 // becomes cos(½ √(π² − 4 b_0²)) when 4 b_0² < π².
@@ -488,7 +720,7 @@ pub fn goswami_factor(input: &GoswamiInput) -> Result<GoswamiFactor, SaddleError
                         "thin-barrier Eckart continuation encountered non-positive cosine".into(),
                     ));
                 }
-                2.0 * c.ln() + 2.0 * std::f64::consts::LN_2 - 2.0 * b0 - 2.0 * one_minus_exp.ln()
+                exact_sum_f64(&[2.0 * c.ln(), -2.0 * log_sinh_alpha, -s0_corr_over_hbar])
             };
             anharmonic_weight * eckart_shift
         } else {
@@ -498,20 +730,18 @@ pub fn goswami_factor(input: &GoswamiInput) -> Result<GoswamiFactor, SaddleError
         0.0
     };
 
-    let s0_raw_over_hbar = bounce_action_raw / input.hbar;
-    let s0_corr_over_hbar = bounce_action_corrected / input.hbar;
-    let sigma_eff = s0_corr_over_hbar + delta_sigma_dunham;
+    let sigma_eff = exact_sum_f64(&[s0_corr_over_hbar, delta_sigma_dunham]);
     let tail_over_hbar = (2.0 * dw_tail_total) / input.hbar;
 
     let (log_one_plus_exp, log_g) = if sigma_eff >= 0.0 {
         let tail = (-sigma_eff).exp().ln_1p();
         (
-            sigma_eff + tail,
-            -(tail_over_hbar + delta_sigma_dunham) - tail,
+            exact_sum_f64(&[sigma_eff, tail]),
+            exact_sum_f64(&[-tail_over_hbar, -delta_sigma_dunham, -tail]),
         )
     } else {
         let lp = sigma_eff.exp().ln_1p();
-        (lp, s0_raw_over_hbar - lp)
+        (lp, exact_sum_f64(&[s0_raw_over_hbar, -lp]))
     };
     let g = log_g.exp();
     let transmission = (-log_one_plus_exp).exp();
@@ -867,5 +1097,79 @@ mod tests {
         assert!((res.log_flux_dynamic - res.log_flux_static).abs() < 1e-12);
         assert!(res.log_flux_dynamic > res.log_flux_kemble);
         assert!(res.dynamic.psis_k_hat < 0.7);
+    }
+
+    #[test]
+    fn turning_quadrature_rules_agree_on_parabolic_and_eckart_moments() {
+        let v_top = 1.0_f64;
+        let v_react = 0.0_f64;
+        let omega_b = 2.0_f64;
+        let e_para = 0.6_f64;
+        let delta_e = v_top - e_para;
+        let s_turn = (2.0 * delta_e).sqrt() / omega_b;
+        let exact_tau = std::f64::consts::PI / omega_b;
+        let exact_w = std::f64::consts::PI * delta_e / omega_b;
+        let exact_i3 = 1.5 * std::f64::consts::PI * delta_e * delta_e / omega_b;
+        let exact_i5 = 2.5 * std::f64::consts::PI * delta_e.powi(3) / omega_b;
+
+        for &samples in &[33usize, 64] {
+            for rule in [
+                TurningQuadratureRule::TrigonometricMidpoint,
+                TurningQuadratureRule::GaussLegendre,
+                TurningQuadratureRule::GaussJacobi,
+            ] {
+                let q = desingularized_turning_quadrature_with_rule(
+                    -s_turn,
+                    s_turn,
+                    e_para,
+                    samples,
+                    rule,
+                    |s| v_top - 0.5 * omega_b * omega_b * s * s,
+                )
+                .expect("parabolic quadrature");
+                assert!((q.half_period - exact_tau).abs() < 1e-13);
+                assert!((q.one_way_action - exact_w).abs() < 1e-13);
+                assert!((q.bounce_action - 2.0 * exact_w).abs() < 1e-13);
+                assert!((q.moment_i3 - exact_i3).abs() < 1e-13);
+                assert!((q.moment_i5 - exact_i5).abs() < 1e-13);
+            }
+        }
+
+        // Symmetric Eckart barrier cross-check across all three rules.
+        let a = 1.5_f64;
+        let e_eck = 0.35_f64;
+        let s_e = a * (v_top / e_eck).sqrt().acosh();
+        let ref_q = desingularized_turning_quadrature_with_rule(
+            -s_e,
+            s_e,
+            e_eck,
+            96,
+            TurningQuadratureRule::TrigonometricMidpoint,
+            |s| v_top / (s / a).cosh().powi(2),
+        )
+        .expect("reference eckart quadrature");
+
+        for rule in [
+            TurningQuadratureRule::GaussLegendre,
+            TurningQuadratureRule::GaussJacobi,
+        ] {
+            let q = desingularized_turning_quadrature_with_rule(
+                -s_e,
+                s_e,
+                e_eck,
+                96,
+                rule,
+                |s| v_top / (s / a).cosh().powi(2),
+            )
+            .expect("eckart rule quadrature");
+            assert!((q.one_way_action - ref_q.one_way_action).abs() / ref_q.one_way_action < 1e-12);
+            assert!((q.half_period - ref_q.half_period).abs() / ref_q.half_period < 1e-12);
+            assert!((q.moment_i3 - ref_q.moment_i3).abs() / ref_q.moment_i3 < 1e-12);
+            assert!((q.moment_i5 - ref_q.moment_i5).abs() / ref_q.moment_i5 < 1e-12);
+            let gf = goswami_factor_two_moment(e_eck, v_top, v_react, &q, 0.25)
+                .expect("eckart goswami factor");
+            assert!(gf.eckart_null_residual.abs() < 1e-11);
+            assert!((gf.anharmonic_weight - 1.0).abs() < 1e-6);
+        }
     }
 }

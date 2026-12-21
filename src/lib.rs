@@ -26,8 +26,9 @@ pub use arc_tail::{ArcTailAction, ArcTailEvaluation};
 pub use gaussian_segment::{GaussianSegment, exact_segment};
 pub use goswami::{
     GoswamiFactor, GoswamiInput, OrbitFamily, ThermalGoswamiResult, TurningQuadrature,
-    deep_tunnelling_endpoint_tail, desingularized_turning_quadrature, effective_w2_dynamic,
-    goswami_factor, goswami_factor_two_moment, goswami_thermal_factor,
+    TurningQuadratureRule, deep_tunnelling_endpoint_tail, desingularized_turning_quadrature,
+    desingularized_turning_quadrature_with_rule, effective_w2_dynamic, goswami_factor,
+    goswami_factor_two_moment, goswami_thermal_factor,
 };
 pub use harmonic_reference::{
     HarmonicLinkEvaluation, HarmonicReference, PotentialEvaluation, ReferenceDiscretization,
