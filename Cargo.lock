@@ -357,6 +357,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3e44f110d1777dc6559a51e7d45083945ded4f1bf3305494350f693b6d20b9c8"
 
 [[package]]
+name = "gauss-jacobi-quad"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fa488acc76f648389a5ab17567940afbf5222f4c562569e7df3f522fca638eb5"
+dependencies = [
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "gemm"
 version = "0.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -999,16 +1008,18 @@ checksum = "03251193000f4bd3b042892be858ee50e8b3719f2b08e5833ac4353724632430"
 
 [[package]]
 name = "rginstanton"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "cc",
  "faer",
+ "gauss-jacobi-quad",
  "ndarray",
  "pkg-config",
  "rayon",
  "rgmin 1.1.1",
  "rgpot-core",
  "rgsaddle",
+ "rgsafemath-core",
  "serde_json",
 ]
 
@@ -1072,6 +1083,15 @@ dependencies = [
  "rgmin 0.9.0",
  "thiserror 2.0.21",
  "zerocopy",
+]
+
+[[package]]
+name = "rgsafemath-core"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "adaa1cf73a31e31035582646a96f2a1d1d6a71975c2aca62eb8f4d606b1bae0c"
+dependencies = [
+ "ndarray",
 ]
 
 [[package]]

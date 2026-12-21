@@ -2,6 +2,8 @@
 //! active-learning LI-NEB bands and curvature queries.
 use crate::{PointSurface, SaddleError};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
+use rgsafemath_core::ndarray_ext::gemv_dot2_nd;
+use rgsafemath_core::{exact_dot_f64, exact_sum_f64};
 use std::collections::HashSet;
 use std::ffi::{CStr, c_char, c_void};
 use std::sync::{
@@ -90,10 +92,120 @@ impl QuadraticPrior {
 
     pub fn eval(&self, x: ArrayView1<'_, f64>) -> (f64, Array1<f64>) {
         let dx = &x - &self.reference;
-        let hdx = self.hessian.dot(&dx);
-        let e = self.energy + self.gradient.dot(&dx) + 0.5 * dx.dot(&hdx);
+        let hdx = gemv_dot2_nd(self.hessian.view(), dx.view());
+        let dx_std = dx.as_standard_layout();
+        let hdx_std = hdx.as_standard_layout();
+        let grad_std = self.gradient.as_standard_layout();
+        let dx_slice = dx_std.as_slice().expect("contiguous displacement");
+        let hdx_slice = hdx_std
+            .as_slice()
+            .expect("contiguous Hessian-vector product");
+        let grad_slice = grad_std.as_slice().expect("contiguous prior gradient");
+        let linear = exact_dot_f64(grad_slice, dx_slice);
+        let quad = 0.5 * exact_dot_f64(dx_slice, hdx_slice);
+        let e = exact_sum_f64(&[self.energy, linear, quad]);
         let g = &self.gradient + &hdx;
         (e, g)
+    }
+}
+
+/// Coupled two-state quadratic diabatic prior (`V_1`, `V_2`, constant coupling `delta`)
+/// for empirical-valence-bond / avoided-crossing GP residual priors.
+///
+/// The diabatic Hamiltonian is
+/// `H(x) = [[V_1(x), delta], [delta, V_2(x)]]`,
+/// whose lower adiabatic surface is
+/// `E_-(x) = (V_1(x) + V_2(x))/2 - sqrt(((V_1(x) - V_2(x))/2)^2 + delta^2)`.
+#[derive(Debug, Clone)]
+pub struct TwoStateQuadraticPrior {
+    pub reactant: QuadraticPrior,
+    pub product: QuadraticPrior,
+    pub delta: f64,
+}
+
+impl TwoStateQuadraticPrior {
+    /// Construct a validated two-state quadratic diabatic prior.
+    pub fn new(
+        reactant: QuadraticPrior,
+        product: QuadraticPrior,
+        delta: f64,
+    ) -> Result<Self, SaddleError> {
+        if reactant.reference.len() != product.reference.len() {
+            return Err(SaddleError::Shape(
+                "two-state quadratic prior reactant and product dimensions differ".into(),
+            ));
+        }
+        if !delta.is_finite() {
+            return Err(SaddleError::Invalid(
+                "two-state quadratic prior coupling delta must be finite".into(),
+            ));
+        }
+        Ok(Self {
+            reactant,
+            product,
+            delta,
+        })
+    }
+
+    /// Evaluate both diabatic states `((V_1(x), grad V_1(x)), (V_2(x), grad V_2(x)))`.
+    pub fn eval_diabatic(
+        &self,
+        x: &[f64],
+    ) -> Result<((f64, Array1<f64>), (f64, Array1<f64>)), SaddleError> {
+        let dof = self.reactant.reference.len();
+        if x.len() != dof || self.product.reference.len() != dof {
+            return Err(SaddleError::Shape(
+                "two-state quadratic prior input dimension mismatch".into(),
+            ));
+        }
+        if !self.delta.is_finite() || !x.iter().all(|v| v.is_finite()) {
+            return Err(SaddleError::Invalid(
+                "two-state quadratic prior requires finite coordinates and coupling".into(),
+            ));
+        }
+        let xv = ArrayView1::from(x);
+        Ok((self.reactant.eval(xv), self.product.eval(xv)))
+    }
+
+    /// Evaluate the lower adiabatic surface `(E_-(x), grad E_-(x))` of the
+    /// coupled two-state diabatic matrix without catastrophic cancellation.
+    pub fn adiabatic_lower(&self, x: &[f64]) -> Result<(f64, Array1<f64>), SaddleError> {
+        let ((v1, g1), (v2, g2)) = self.eval_diabatic(x)?;
+        let diff = v1 - v2;
+        let d = if diff.is_finite() {
+            0.5 * diff
+        } else {
+            0.5 * v1 - 0.5 * v2
+        };
+        let abs_d = d.abs();
+        let r = d.hypot(self.delta);
+        let v_min = v1.min(v2);
+        let (shift, w1, w2) = if r == 0.0 {
+            (0.0, 0.5, 0.5)
+        } else {
+            let u = abs_d / r;
+            let s = self.delta / r;
+            let one_plus_u = 1.0 + u;
+            let shift = self.delta * (s / one_plus_u);
+            let w_large = 0.5 * one_plus_u;
+            let w_small = 0.5 * s * (s / one_plus_u);
+            if d >= 0.0 {
+                (shift, w_small, w_large)
+            } else {
+                (shift, w_large, w_small)
+            }
+        };
+        let energy = exact_sum_f64(&[v_min, -shift]);
+        let mut grad = Array1::zeros(x.len());
+        for i in 0..x.len() {
+            grad[i] = exact_sum_f64(&[w1 * g1[i], w2 * g2[i]]);
+        }
+        if !energy.is_finite() || !grad.iter().all(|v| v.is_finite()) {
+            return Err(SaddleError::NonFinite(
+                "two-state quadratic prior adiabatic evaluation",
+            ));
+        }
+        Ok((energy, grad))
     }
 }
 
@@ -1006,5 +1118,159 @@ impl SearchSettings {
             trust_radius: opt_pos_f64("gpridge.bandExtensions.trustRadius")?,
             active_frozen_radius: opt_pos_f64("gpridge.bandExtensions.activeFrozenRadius")?,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ndarray::array;
+
+    #[test]
+    fn quadratic_prior_eval_matches_compensated_taylor_expansion() {
+        let qp = QuadraticPrior::new(
+            array![1.0, -0.5, 0.25],
+            -2.5,
+            array![0.3, -0.4, 0.2],
+            array![[2.0, 0.5, -0.1], [0.5, 3.0, 0.2], [-0.1, 0.2, 1.5]],
+        )
+        .expect("valid quadratic prior");
+        let x = array![1.4, -0.2, -0.15];
+        let (e, g) = qp.eval(x.view());
+        // A quadratic has zero third derivative, so a larger central-difference
+        // step eliminates floating-point cancellation in (e(x+h) - e(x-h)) / 2h.
+        let h = 1e-4;
+        for i in 0..x.len() {
+            let mut xp = x.clone();
+            let mut xm = x.clone();
+            xp[i] += h;
+            xm[i] -= h;
+            let (ep, _) = qp.eval(xp.view());
+            let (em, _) = qp.eval(xm.view());
+            let fd = (ep - em) / (2.0 * h);
+            assert!(
+                (g[i] - fd).abs() < 1e-10,
+                "component {i}: analytic={} fd={fd}",
+                g[i]
+            );
+        }
+        assert!(e.is_finite());
+    }
+
+    #[test]
+    fn two_state_quadratic_prior_diabatic_and_adiabatic_lower_match_finite_differences() {
+        let reactant = QuadraticPrior::new(
+            array![-1.0, 0.0],
+            0.0,
+            array![0.0, 0.0],
+            array![[2.0, 0.2], [0.2, 1.5]],
+        )
+        .unwrap();
+        let product = QuadraticPrior::new(
+            array![1.0, 0.1],
+            -0.3,
+            array![0.0, 0.0],
+            array![[1.8, -0.15], [-0.15, 2.2]],
+        )
+        .unwrap();
+        let delta = 0.4;
+        let prior = TwoStateQuadraticPrior::new(reactant, product, delta).unwrap();
+
+        // Check diabatic outputs match underlying states.
+        let probe = [0.25, -0.35];
+        let ((v1, g1), (v2, g2)) = prior.eval_diabatic(&probe).unwrap();
+        let (e1_ref, g1_ref) = prior.reactant.eval(ArrayView1::from(probe.as_slice()));
+        let (e2_ref, g2_ref) = prior.product.eval(ArrayView1::from(probe.as_slice()));
+        assert!((v1 - e1_ref).abs() < 1e-15);
+        assert!((v2 - e2_ref).abs() < 1e-15);
+        assert!((&g1 - &g1_ref).iter().all(|v| v.abs() < 1e-15));
+        assert!((&g2 - &g2_ref).iter().all(|v| v.abs() < 1e-15));
+
+        // Verify exact lower adiabatic energy and Hellmann-Feynman gradient across wells and seam.
+        for pt in [
+            [-1.0, 0.0],
+            [-0.2, 0.1],
+            [0.0, 0.0],
+            [0.3, -0.2],
+            [1.2, 0.05],
+        ] {
+            let ((v1, _), (v2, _)) = prior.eval_diabatic(&pt).unwrap();
+            let (e_low, g_low) = prior.adiabatic_lower(&pt).unwrap();
+            let expected_e = 0.5 * (v1 + v2) - (0.5 * (v1 - v2)).hypot(delta);
+            assert!(
+                (e_low - expected_e).abs() < 1e-14,
+                "pt={pt:?}: got {e_low}, expected {expected_e}"
+            );
+            assert!(e_low < v1 && e_low < v2);
+
+            let h = 1e-6;
+            for i in 0..pt.len() {
+                let mut pp = pt;
+                let mut pm = pt;
+                pp[i] += h;
+                pm[i] -= h;
+                let (ep, _) = prior.adiabatic_lower(&pp).unwrap();
+                let (em, _) = prior.adiabatic_lower(&pm).unwrap();
+                let fd = (ep - em) / (2.0 * h);
+                assert!(
+                    (g_low[i] - fd).abs() < 1e-9,
+                    "pt={pt:?} coord {i}: analytic={} fd={fd}",
+                    g_low[i]
+                );
+            }
+        }
+
+        // Symmetric seam crossing: at x = [0.0, 0.0] with identical symmetric wells,
+        // E_- = V_1 - |delta| and grad E_- = 0.5 * (grad V_1 + grad V_2).
+        let sym_r = QuadraticPrior::new(array![-1.0], 0.0, array![0.0], array![[2.0]]).unwrap();
+        let sym_p = QuadraticPrior::new(array![1.0], 0.0, array![0.0], array![[2.0]]).unwrap();
+        let sym_prior = TwoStateQuadraticPrior::new(sym_r, sym_p, 0.35).unwrap();
+        let (e_cross, g_cross) = sym_prior.adiabatic_lower(&[0.0]).unwrap();
+        assert!((e_cross - (1.0 - 0.35)).abs() < 1e-15);
+        assert!(g_cross[0].abs() < 1e-15);
+
+        // Zero coupling limit recovers min(V_1, V_2) and the active state's gradient.
+        let uncoupled =
+            TwoStateQuadraticPrior::new(sym_prior.reactant.clone(), sym_prior.product.clone(), 0.0)
+                .unwrap();
+        let (e_left, g_left) = uncoupled.adiabatic_lower(&[-0.5]).unwrap();
+        assert!((e_left - 0.25).abs() < 1e-15);
+        assert!((g_left[0] - 1.0).abs() < 1e-15);
+        let (e_seam, g_seam) = uncoupled.adiabatic_lower(&[0.0]).unwrap();
+        assert!((e_seam - 1.0).abs() < 1e-15);
+        assert!(g_seam[0].abs() < 1e-15);
+
+        // Tiny coupling at the reactant well bottom retains full precision without cancellation.
+        let tiny_delta = 1e-8;
+        let weak = TwoStateQuadraticPrior::new(
+            sym_prior.reactant.clone(),
+            sym_prior.product.clone(),
+            tiny_delta,
+        )
+        .unwrap();
+        let (e_well, g_well) = weak.adiabatic_lower(&[-1.0]).unwrap();
+        let ((v1_well, g1_well), (v2_well, g2_well)) = weak.eval_diabatic(&[-1.0]).unwrap();
+        let expected_shift = tiny_delta * tiny_delta / (v2_well - v1_well);
+        assert!(((v1_well - e_well) - expected_shift).abs() / expected_shift < 1e-12);
+        let expected_grad =
+            tiny_delta * tiny_delta * (g2_well[0] - g1_well[0]) / (v2_well - v1_well).powi(2);
+        assert!((g_well[0] - expected_grad).abs() / expected_grad.abs() < 1e-12);
+    }
+
+    #[test]
+    fn two_state_quadratic_prior_rejects_mismatched_shapes_and_nonfinite_inputs() {
+        let p1 = QuadraticPrior::new(array![0.0], 0.0, array![0.0], array![[1.0]]).unwrap();
+        let p2 = QuadraticPrior::new(
+            array![0.0, 0.0],
+            0.0,
+            array![0.0, 0.0],
+            array![[1.0, 0.0], [0.0, 1.0]],
+        )
+        .unwrap();
+        assert!(TwoStateQuadraticPrior::new(p1.clone(), p2, 0.1).is_err());
+        assert!(TwoStateQuadraticPrior::new(p1.clone(), p1.clone(), f64::NAN).is_err());
+        let valid = TwoStateQuadraticPrior::new(p1.clone(), p1, 0.1).unwrap();
+        assert!(valid.eval_diabatic(&[0.0, 1.0]).is_err());
+        assert!(valid.adiabatic_lower(&[f64::INFINITY]).is_err());
     }
 }

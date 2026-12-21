@@ -1,6 +1,6 @@
 [package]
 name = "rginstanton"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT"
@@ -22,6 +22,7 @@ par = ["dep:rayon", "rgmin/par"]
 
 rgpot = ["dep:rgpot-core"]
 gpridge = ["dep:cc", "dep:pkg-config", "dep:serde_json"]
+gjp-native = ["dep:gauss-jacobi-quad"]
 
 [build-dependencies]
 cc = { version = "1", optional = true }
@@ -33,7 +34,8 @@ rgpot-core = { version = "3.8", default-features = false, features = ["engine"],
 rgsaddle = { version = "0.8", default-features = false }
 rgmin = { version = "=1.1.1", git = "https://github.com/OmniPotentRPC/rgmin", tag = "v1.1.1" }
 ndarray = "0.17"
-rgsafemath-core = "0.10.0"
+rgsafemath-core = { version = "0.10.1", features = ["ndarray"] }
+gauss-jacobi-quad = { version = "0.5.1", optional = true }
 rayon = { version = "1", optional = true }
 faer = { version = "0.24.4", optional = true, default-features = false, features = ["std", "linalg"] }
 

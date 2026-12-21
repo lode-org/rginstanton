@@ -189,6 +189,12 @@ analogously for =FivePointD5= and =SevenPointD7=), while reusing caller-supplied
 base gradients when available and falling back to full Cartesian stencils on
 non-molecular or rank-deficient geometries.
 
+For multi-well or avoided-crossing surfaces, =TwoStateQuadraticPrior= combines
+reactant and product =QuadraticPrior= states with constant diabatic coupling
+$\delta$ and evaluates the lower adiabatic surface and its Hellmann–Feynman
+gradient via =adiabatic_lower= without catastrophic cancellation (using
+compensated =rgsafemath-core= inner products and sums).
+
 * Key configuration reference
 
 | Key (=resolved_fields_json=) | Type | Role |
