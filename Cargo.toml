@@ -34,8 +34,8 @@ rgpot-core = { version = "3.8", default-features = false, features = ["engine"],
 rgsaddle = { version = "0.8", default-features = false }
 rgmin = { version = "=1.1.1", git = "https://github.com/OmniPotentRPC/rgmin", tag = "v1.1.1" }
 ndarray = "0.17"
-rgsafemath-core = { version = "0.10.0", features = ["ndarray"] }
-gauss-jacobi-quad = { git = "https://github.com/HaoZeke/GaussJacobiQuad", rev = "8475e4f5fad020edc599a10631150a09d631e683", optional = true }
+rgsafemath-core = { version = "0.10.1", features = ["ndarray"] }
+gauss-jacobi-quad = { version = "0.5.1", optional = true }
 rayon = { version = "1", optional = true }
 faer = { version = "0.24.4", optional = true, default-features = false, features = ["std", "linalg"] }
 
