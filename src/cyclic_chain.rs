@@ -110,6 +110,29 @@ fn orthogonality(matrix: ArrayView2<'_, f64>) -> (Array2<f64>, f64) {
     (gram - Array2::<f64>::eye(matrix.ncols()), size)
 }
 
+/// The constraint columns over `total` nodal coordinates, jointly
+/// orthonormal to `1e-10`; no columns without `normals`.
+pub(crate) fn require_normals(
+    normals: Option<ArrayView2<'_, f64>>,
+    total: usize,
+) -> Result<Array2<f64>, SaddleError> {
+    let Some(normals) = normals else {
+        return Ok(Array2::zeros((total, 0)));
+    };
+    let (rows, k) = normals.dim();
+    if rows != total || k == 0 || k > total {
+        return Err(SaddleError::Shape(format!(
+            "constraints are {rows} by {k} on {total} nodal coordinates"
+        )));
+    }
+    if exceeds(frobenius(orthogonality(normals).0.view()), 1e-10) {
+        return Err(SaddleError::Invalid(
+            "constraints must be jointly orthonormal over the nodes".into(),
+        ));
+    }
+    Ok(normals.to_owned())
+}
+
 impl<'a> CyclicChain<'a> {
     /// Factor the loop of `segments` in path order. `twist` is orthogonal in
     /// the metric of the nodes; without one the loop is periodic. `normals`
@@ -141,24 +164,7 @@ impl<'a> CyclicChain<'a> {
                 Ok(t.to_owned())
             })
             .transpose()?;
-        let normals = match normals {
-            None => Array2::zeros((total, 0)),
-            Some(n) => {
-                let k = n.ncols();
-                if n.nrows() != total || k == 0 || k > total {
-                    return Err(SaddleError::Shape(format!(
-                        "constraints are {} by {k} on {total} nodal coordinates",
-                        n.nrows()
-                    )));
-                }
-                if exceeds(frobenius(orthogonality(n).0.view()), 1e-10) {
-                    return Err(SaddleError::Invalid(
-                        "constraints must be jointly orthonormal over the nodes".into(),
-                    ));
-                }
-                n.to_owned()
-            }
-        };
+        let normals = require_normals(normals, total)?;
         let k = normals.ncols();
         let turned = |block: &Array2<f64>| match &twist {
             Some(t) => gemm_dot2_nd(block.view(), t.view()),

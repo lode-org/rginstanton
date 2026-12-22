@@ -97,6 +97,35 @@ pub(crate) fn require_symmetric(
     Ok(())
 }
 
+/// Normal modes of a positive harmonic well.
+#[derive(Debug, Clone)]
+pub(crate) struct NormalModes {
+    /// One orthonormal mode in each column, by increasing frequency.
+    pub(crate) vectors: Array2<f64>,
+    pub(crate) frequencies: Array1<f64>,
+}
+
+impl NormalModes {
+    /// The modes of `curvature`, which must be finite, symmetric and
+    /// positive definite. `what` names it in an error.
+    pub(crate) fn new(
+        curvature: ArrayView2<'_, f64>,
+        what: &'static str,
+    ) -> Result<Self, SaddleError> {
+        require_symmetric(curvature, what)?;
+        let (values, vectors) = exact_eigh(curvature)?;
+        if values.iter().any(|&v| !v.is_finite() || v <= 0.0) {
+            return Err(SaddleError::Invalid(format!(
+                "{what} is not positive definite"
+            )));
+        }
+        Ok(Self {
+            vectors,
+            frequencies: values.mapv(f64::sqrt),
+        })
+    }
+}
+
 /// `vectors diag(values) vectors^T`.
 pub(crate) fn from_modes(vectors: &Array2<f64>, values: &Array1<f64>) -> Array2<f64> {
     let scaled = vectors * &values.view().insert_axis(ndarray::Axis(0));

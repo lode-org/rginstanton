@@ -23,8 +23,7 @@ use ndarray::{Array1, Array2, ArrayView2};
 
 use crate::cyclic_chain::CyclicChain;
 use crate::error::SaddleError;
-use crate::exact_eigh;
-use crate::gaussian_segment::{GaussianSegment, exact_segment, require_symmetric, symmetrized};
+use crate::gaussian_segment::{GaussianSegment, NormalModes, exact_segment, symmetrized};
 use crate::harmonic_reference::{HarmonicReference, PotentialEvaluation};
 
 /// How the potential enters the links of the arc.
@@ -89,8 +88,7 @@ pub struct ArcTailAction {
     period: f64,
     reduced_planck: f64,
     weights: Vec<f64>,
-    modes: Array2<f64>,
-    frequencies: Array1<f64>,
+    modes: NormalModes,
 }
 
 impl ArcTailAction {
@@ -127,20 +125,12 @@ impl ArcTailAction {
                 "arc time weights must sum to one".into(),
             ));
         }
-        require_symmetric(well, "well curvature")?;
-        let (values, modes) = exact_eigh(well)?;
-        if values.iter().any(|&v| !v.is_finite() || v <= 0.0) {
-            return Err(SaddleError::Invalid(
-                "positive well curvature required".into(),
-            ));
-        }
         Ok(Self {
             well: well.to_owned(),
             period,
             reduced_planck,
             weights: arc_weights,
-            modes,
-            frequencies: values.mapv(f64::sqrt),
+            modes: NormalModes::new(well, "well curvature")?,
         })
     }
 
@@ -394,14 +384,15 @@ impl ArcTailAction {
         }
         let tail = self.period - arc_duration;
         let kernel = exact_segment(self.well.view(), tail)?;
-        let difference = self.modes.t().dot(&(&q[n - 1] - &q[0]));
-        let sum = self.modes.t().dot(&(&q[n - 1] + &q[0]));
+        let modes = &self.modes.vectors;
+        let difference = modes.t().dot(&(&q[n - 1] - &q[0]));
+        let sum = modes.t().dot(&(&q[n - 1] + &q[0]));
         let mut left = Array1::<f64>::zeros(d);
         let mut right = Array1::<f64>::zeros(d);
         let mut left_time = Array1::<f64>::zeros(d);
         let mut right_time = Array1::<f64>::zeros(d);
         for k in 0..d {
-            let w = self.frequencies[k];
+            let w = self.modes.frequencies[k];
             let x = w * tail;
             let e = (-x).exp();
             let one = -(-x).exp_m1();
@@ -419,10 +410,10 @@ impl ArcTailAction {
             left_time[k] = -0.25 * w * w * (-csch2 * a + sech2 * b);
             right_time[k] = -0.25 * w * w * (csch2 * a + sech2 * b);
         }
-        out.gradient[n - 1] += &self.modes.dot(&left);
-        out.gradient[0] += &self.modes.dot(&right);
-        out.duration_cross_gradient[n - 1] += &self.modes.dot(&left_time);
-        out.duration_cross_gradient[0] += &self.modes.dot(&right_time);
+        out.gradient[n - 1] += &modes.dot(&left);
+        out.gradient[0] += &modes.dot(&right);
+        out.duration_cross_gradient[n - 1] += &modes.dot(&left_time);
+        out.duration_cross_gradient[0] += &modes.dot(&right_time);
         out.log_kernel_normalization += 0.5 * (kernel.log_det_l - d as f64 * log_scale);
         if let Some(hessians) = hessians {
             out.fluctuation_segments
@@ -476,14 +467,13 @@ impl ArcTailAction {
             let inverse = chain.solve(Array2::eye(n).view())?.values;
             Ok(symmetrized(inverse.view()))
         };
-        self.frequencies.iter().map(green).collect()
+        self.modes.frequencies.iter().map(green).collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gaussian_segment::exact_segment;
     use ndarray::array;
 
     fn close(a: f64, b: f64, rel: f64) -> bool {
@@ -723,7 +713,7 @@ mod tests {
             .unwrap()
             .fluctuation_segments;
         let chain = CyclicChain::new(&loop_links, None, None).unwrap();
-        let (_, modes) = exact_eigh(well().view()).unwrap();
+        let modes = &action.modes.vectors;
         let green = action.reference_modal_green(arc).unwrap();
         assert_eq!(green.len(), 2);
         for (k, green) in green.iter().enumerate() {
