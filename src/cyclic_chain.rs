@@ -1,0 +1,769 @@
+//! Fluctuation operator of a closed chain of Gaussian segments.
+//!
+//! A loop of `N` links has `N` nodes: the last link ends on the first node
+//! again, up to an orthogonal `twist`, `q_N = T q_0`. Its second variation is
+//! block tridiagonal plus corner blocks. [`CyclicChain`] eliminates nodes
+//! `1 .. N - 1` as the open chain of [`SegmentChain`] and keeps what is left
+//! on node `0`, together with any linear constraints on the nodes, as one
+//! small symmetric border. The cost is linear in `N`, as in the block
+//! elimination of a ring polymer by Winter and Richardson (J. Chem. Theory
+//! Comput. 15, 2816 (2019), doi:10.1021/acs.jctc.8b01267); the border adds
+//! the constraints and the signs of the spectrum.
+//!
+//! By Haynsworth's additivity (Linear Algebra Appl. 1, 73 (1968),
+//! doi:10.1016/0024-3795(68)90050-5) the inertia of the loop is that of the
+//! open chain plus that of the border. Every constraint contributes one
+//! positive and one negative direction to the border, and
+//! [`CyclicDeterminant::inertia`] has them removed.
+//!
+//! # Examples
+//!
+//! The loop of one oscillator is its partition function, whatever the mesh:
+//!
+//! ```
+//! use ndarray::array;
+//! use rginstanton::{CyclicChain, SaddleError, exact_segment};
+//!
+//! let links = [0.3, 0.9, 0.5]
+//!     .iter()
+//!     .map(|&h| exact_segment(array![[4.0]].view(), h))
+//!     .collect::<Result<Vec<_>, _>>()?;
+//! let chain = CyclicChain::new(&links, None, None)?;
+//! let trace = chain.determinant().log_density(1.0)?;
+//! let half_phase: f64 = 0.5 * 2.0 * 1.7;
+//! assert!((trace + (2.0 * half_phase.sinh()).ln()).abs() < 1e-13);
+//! # Ok::<(), SaddleError>(())
+//! ```
+
+use ndarray::{Array1, Array2, ArrayView2, s};
+use rgsafemath_core::exact_sum_f64;
+use rgsafemath_core::ndarray_ext::gemm_dot2_nd;
+
+use crate::error::SaddleError;
+use crate::exact_eigh;
+use crate::gaussian_segment::{GaussianSegment, exceeds, frobenius, symmetrized};
+use crate::segment_chain::{Inertia, Pivot, SegmentChain, magnitude, require_reduced_planck};
+
+/// Determinant of a closed chain on the complement of its constraints.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CyclicDeterminant {
+    /// `log |det K| - sum_i log det L_i`; absent when an eigenvalue of the
+    /// border is zero within its arithmetic error.
+    pub log_abs_det: Option<f64>,
+    /// Signs of the restricted spectrum. `zero` counts unresolved border
+    /// eigenvalues, which need not be physical zero modes.
+    pub inertia: Inertia,
+    /// Dimension of the restricted operator.
+    pub dimension: usize,
+    /// Number of constraints.
+    pub codimension: usize,
+    pub duration: f64,
+}
+
+impl CyclicDeterminant {
+    /// Logarithm of the Gaussian integral over the loop, per unit volume of
+    /// the constrained coordinates:
+    /// `-log |det| / 2 - k log(2 pi hbar) / 2` for `k` constraints. Without
+    /// constraints this is the trace of the propagator.
+    pub fn log_density(&self, reduced_planck: f64) -> Result<f64, SaddleError> {
+        require_reduced_planck(reduced_planck)?;
+        match self.log_abs_det {
+            Some(log_abs_det) if self.inertia.is_positive() => Ok(-0.5 * log_abs_det
+                - 0.5
+                    * self.codimension as f64
+                    * (2.0 * std::f64::consts::PI * reduced_planck).ln()),
+            _ => Err(SaddleError::Invalid(
+                "the closed Gaussian is not resolved and positive".into(),
+            )),
+        }
+    }
+}
+
+/// Response of a constrained loop to nodal sources.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CyclicSolution {
+    /// `X` with `K X + N Lambda = F` and `N^T X = 0`, one column per source.
+    pub values: Array2<f64>,
+    /// `Lambda`, one row per constraint.
+    pub multipliers: Array2<f64>,
+}
+
+/// The factored fluctuation operator of a closed chain of links.
+#[derive(Debug, Clone)]
+pub struct CyclicChain<'a> {
+    segments: &'a [GaussianSegment],
+    open: SegmentChain,
+    twist: Option<Array2<f64>>,
+    normals: Array2<f64>,
+    /// Coupling of the interior nodes to node 0 and to the constraints.
+    coupling: Array2<f64>,
+    /// The open chain's response to that coupling.
+    response: Array2<f64>,
+    border: Pivot,
+    determinant: CyclicDeterminant,
+}
+
+/// `m^T m - 1`, and the largest entry of `m^T m`.
+fn orthogonality(matrix: ArrayView2<'_, f64>) -> (Array2<f64>, f64) {
+    let gram = gemm_dot2_nd(matrix.t(), matrix);
+    let size = magnitude(&gram);
+    (gram - Array2::<f64>::eye(matrix.ncols()), size)
+}
+
+impl<'a> CyclicChain<'a> {
+    /// Factor the loop of `segments` in path order. `twist` is orthogonal in
+    /// the metric of the nodes; without one the loop is periodic. `normals`
+    /// holds one constraint per column over all nodes, jointly orthonormal
+    /// to `1e-10`.
+    pub fn new(
+        segments: &'a [GaussianSegment],
+        twist: Option<ArrayView2<'_, f64>>,
+        normals: Option<ArrayView2<'_, f64>>,
+    ) -> Result<Self, SaddleError> {
+        let open = SegmentChain::new(segments)?;
+        let d = open.block_dimension();
+        let interior = open.interior_dimension();
+        let total = interior + d;
+        let twist = twist
+            .map(|t| {
+                if t.dim() != (d, d) {
+                    return Err(SaddleError::Shape(format!("twist is not {d} by {d}")));
+                }
+                let (defect, size) = orthogonality(t);
+                if exceeds(
+                    magnitude(&defect),
+                    64.0 * f64::EPSILON * d as f64 * size.max(1.0),
+                ) {
+                    return Err(SaddleError::Invalid(
+                        "twist must be orthogonal in the mass metric".into(),
+                    ));
+                }
+                Ok(t.to_owned())
+            })
+            .transpose()?;
+        let normals = match normals {
+            None => Array2::zeros((total, 0)),
+            Some(n) => {
+                let k = n.ncols();
+                if n.nrows() != total || k == 0 || k > total {
+                    return Err(SaddleError::Shape(format!(
+                        "constraints are {} by {k} on {total} nodal coordinates",
+                        n.nrows()
+                    )));
+                }
+                if exceeds(frobenius(orthogonality(n).0.view()), 1e-10) {
+                    return Err(SaddleError::Invalid(
+                        "constraints must be jointly orthonormal over the nodes".into(),
+                    ));
+                }
+                n.to_owned()
+            }
+        };
+        let k = normals.ncols();
+        let turned = |block: &Array2<f64>| match &twist {
+            Some(t) => gemm_dot2_nd(block.view(), t.view()),
+            None => block.clone(),
+        };
+        let (first, last) = (&segments[0], &segments[segments.len() - 1]);
+        let mut closing = turned(last.right_endpoint());
+        if let Some(t) = &twist {
+            closing = gemm_dot2_nd(t.t(), closing.view());
+        }
+        closing += &first.a;
+        let mut border = Array2::<f64>::zeros((d + k, d + k));
+        border.slice_mut(s![..d, ..d]).assign(&closing);
+        border
+            .slice_mut(s![..d, d..])
+            .assign(&normals.slice(s![..d, ..]));
+        border
+            .slice_mut(s![d.., ..d])
+            .assign(&normals.slice(s![..d, ..]).t());
+        let mut coupling = Array2::<f64>::zeros((interior, d + k));
+        let mut response = coupling.clone();
+        let outgoing = turned(&last.l);
+        let correction = if interior == 0 {
+            // Both ends of the only link are node 0.
+            let mut own = Array2::<f64>::zeros((d + k, d + k));
+            own.slice_mut(s![..d, ..d])
+                .assign(&(&outgoing + &outgoing.t()));
+            own
+        } else {
+            let mut head = coupling.slice_mut(s![..d, ..d]);
+            head -= &first.l.t();
+            let mut foot = coupling.slice_mut(s![interior - d.., ..d]);
+            foot -= &outgoing;
+            coupling
+                .slice_mut(s![.., d..])
+                .assign(&normals.slice(s![d.., ..]));
+            response = open.solve_columns(coupling.view())?;
+            gemm_dot2_nd(coupling.t(), response.view())
+        };
+        let reduced = if k == 0 { d } else { total + k };
+        let tolerance =
+            64.0 * f64::EPSILON * reduced as f64 * (magnitude(&border) + magnitude(&correction));
+        border -= &correction;
+        let asymmetry = magnitude(&(&border - &border.t()));
+        if exceeds(asymmetry, tolerance) {
+            return Err(SaddleError::Solver(format!(
+                "closed-chain border asymmetry {asymmetry:e} exceeds its roundoff {tolerance:e}"
+            )));
+        }
+        let (eigenvalues, eigenvectors) = exact_eigh(symmetrized(border.view()).view())?;
+        let mut inertia = open.inertia();
+        let mut logarithms = vec![open.log_abs_d()];
+        for &value in &eigenvalues {
+            if !value.is_finite() {
+                return Err(SaddleError::NonFinite("closed-chain border spectrum"));
+            }
+            if value.abs() <= tolerance {
+                inertia.zero += 1;
+                continue;
+            }
+            if value > 0.0 {
+                inertia.positive += 1;
+            } else {
+                inertia.negative += 1;
+            }
+            logarithms.push(value.abs().ln());
+        }
+        if inertia.positive < k || inertia.negative < k {
+            return Err(SaddleError::Solver(
+                "the closed-chain border does not resolve its constraints".into(),
+            ));
+        }
+        inertia.positive -= k;
+        inertia.negative -= k;
+        let determinant = CyclicDeterminant {
+            log_abs_det: (inertia.zero == 0).then(|| exact_sum_f64(&logarithms)),
+            inertia,
+            dimension: total - k,
+            codimension: k,
+            duration: open.duration(),
+        };
+        Ok(Self {
+            segments,
+            open,
+            twist,
+            normals,
+            coupling,
+            response,
+            border: Pivot {
+                eigenvectors,
+                eigenvalues,
+            },
+            determinant,
+        })
+    }
+
+    pub fn determinant(&self) -> &CyclicDeterminant {
+        &self.determinant
+    }
+
+    /// `K x` over all nodes, without the constraints.
+    pub fn apply(&self, x: ArrayView2<'_, f64>) -> Result<Array2<f64>, SaddleError> {
+        let d = self.open.block_dimension();
+        let total = self.normals.nrows();
+        if x.nrows() != total {
+            return Err(SaddleError::Shape(format!(
+                "nodal block has {} rows, the loop {total}",
+                x.nrows()
+            )));
+        }
+        let mut out = Array2::<f64>::zeros(x.dim());
+        if out.is_empty() {
+            return Ok(out);
+        }
+        for (j, link) in self.segments.iter().enumerate() {
+            let closes = j + 1 == self.segments.len();
+            let next = if closes { 0 } else { j + 1 };
+            let left = x.slice(s![j * d..(j + 1) * d, ..]);
+            let right = x.slice(s![next * d..(next + 1) * d, ..]);
+            let right = match &self.twist {
+                Some(t) if closes => gemm_dot2_nd(t.view(), right),
+                _ => right.to_owned(),
+            };
+            let at_left =
+                gemm_dot2_nd(link.a.view(), left) - gemm_dot2_nd(link.l.view(), right.view());
+            let mut at_right = gemm_dot2_nd(link.right_endpoint().view(), right.view())
+                - gemm_dot2_nd(link.l.t(), left);
+            if let (Some(t), true) = (&self.twist, closes) {
+                at_right = gemm_dot2_nd(t.t(), at_right.view());
+            }
+            let mut block = out.slice_mut(s![j * d..(j + 1) * d, ..]);
+            block += &at_left;
+            let mut block = out.slice_mut(s![next * d..(next + 1) * d, ..]);
+            block += &at_right;
+        }
+        Ok(out)
+    }
+
+    /// The response to `sources`, one per column, on the constraint planes.
+    /// The equation and the constraints are checked against the links before
+    /// the result is returned.
+    pub fn solve(&self, sources: ArrayView2<'_, f64>) -> Result<CyclicSolution, SaddleError> {
+        self.respond(sources).map(|(solution, _)| solution)
+    }
+
+    /// The solution and the size of the terms it was assembled from.
+    fn respond(&self, sources: ArrayView2<'_, f64>) -> Result<(CyclicSolution, f64), SaddleError> {
+        let d = self.open.block_dimension();
+        let (total, k) = self.normals.dim();
+        if sources.nrows() != total || sources.ncols() == 0 {
+            return Err(SaddleError::Shape(format!(
+                "nodal sources are {} by {}, the loop has {total} coordinates",
+                sources.nrows(),
+                sources.ncols()
+            )));
+        }
+        if sources.iter().any(|v| !v.is_finite()) {
+            return Err(SaddleError::NonFinite("nodal sources"));
+        }
+        if self.determinant.inertia.zero > 0 {
+            return Err(SaddleError::Solver(
+                "the restricted closed chain is singular or unresolved".into(),
+            ));
+        }
+        let mut right = Array2::<f64>::zeros((d + k, sources.ncols()));
+        right
+            .slice_mut(s![..d, ..])
+            .assign(&sources.slice(s![..d, ..]));
+        let mut interior = self.open.solve_columns(sources.slice(s![d.., ..]))?;
+        let mut size = frobenius(interior.view());
+        if !interior.is_empty() {
+            right -= &gemm_dot2_nd(self.coupling.t(), interior.view());
+        }
+        let solved = self.border.solve(&right);
+        size += frobenius(solved.view()) * (1.0 + frobenius(self.response.view()));
+        if !interior.is_empty() {
+            interior -= &gemm_dot2_nd(self.response.view(), solved.view());
+        }
+        let mut values = Array2::<f64>::zeros(sources.dim());
+        values
+            .slice_mut(s![..d, ..])
+            .assign(&solved.slice(s![..d, ..]));
+        values.slice_mut(s![d.., ..]).assign(&interior);
+        size += frobenius(values.view());
+        let multipliers = solved.slice(s![d.., ..]).to_owned();
+        let mut equation = self.apply(values.view())? - sources;
+        let mut constraint = 0.0;
+        if k > 0 {
+            equation += &gemm_dot2_nd(self.normals.view(), multipliers.view());
+            constraint = frobenius(gemm_dot2_nd(self.normals.t(), values.view()).view());
+        }
+        let equation = frobenius(equation.view()) / frobenius(sources).max(1.0);
+        let constraint = constraint / frobenius(values.view()).max(1.0);
+        if exceeds(equation, 1e-8) || exceeds(constraint, 1e-10) {
+            return Err(SaddleError::Solver(format!(
+                "closed-chain response misses its equations by {equation:e} and its constraints by {constraint:e}"
+            )));
+        }
+        Ok((
+            CyclicSolution {
+                values,
+                multipliers,
+            },
+            size,
+        ))
+    }
+
+    /// `F^T K^{-1} F` on the constraint planes for linear observables `F`,
+    /// one per column. An indefinite loop keeps its signs: the result is the
+    /// response of the determinant, not a covariance.
+    pub fn inverse_projection(
+        &self,
+        features: ArrayView2<'_, f64>,
+    ) -> Result<Array2<f64>, SaddleError> {
+        let (solution, size) = self.respond(features)?;
+        let projected = gemm_dot2_nd(features.t(), solution.values.view());
+        let tolerance = 64.0 * f64::EPSILON * features.nrows() as f64 * frobenius(features) * size;
+        let asymmetry = frobenius((&projected - &projected.t()).view());
+        if exceeds(asymmetry, tolerance) {
+            return Err(SaddleError::Solver(format!(
+                "closed-chain response asymmetry {asymmetry:e} exceeds its roundoff {tolerance:e}"
+            )));
+        }
+        Ok(symmetrized(projected.view()))
+    }
+
+    /// Covariance of the linear observables `features` under the Gaussian of
+    /// a positive loop, `hbar F^T K^{-1} F`.
+    pub fn covariance(
+        &self,
+        features: ArrayView2<'_, f64>,
+        reduced_planck: f64,
+    ) -> Result<Array2<f64>, SaddleError> {
+        self.determinant.log_density(reduced_planck)?;
+        Ok(self.inverse_projection(features)? * reduced_planck)
+    }
+
+    /// The diagonal blocks of `K^{-1}` on the constraint planes, one per
+    /// node.
+    pub fn inverse_diagonal_blocks(&self) -> Result<Vec<Array2<f64>>, SaddleError> {
+        if self.determinant.inertia.zero > 0 {
+            return Err(SaddleError::Solver(
+                "the restricted closed chain is singular or unresolved".into(),
+            ));
+        }
+        let d = self.open.block_dimension();
+        let size = self.border.eigenvalues.len();
+        let inverse = self.border.solve(&Array2::eye(size));
+        let mut blocks = vec![symmetrized(inverse.slice(s![..d, ..d]))];
+        for (j, own) in self.open.inverse_diagonal_blocks().iter().enumerate() {
+            let local = self.response.slice(s![j * d..(j + 1) * d, ..]);
+            let carried = gemm_dot2_nd(local, inverse.view());
+            let block = own + &gemm_dot2_nd(carried.view(), local.t());
+            blocks.push(symmetrized(block.view()));
+        }
+        Ok(blocks)
+    }
+}
+
+/// How a Gaussian rate responds to the Hessian of one node.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CurvatureInfluence {
+    /// Derivative of the logarithm of the rate in each Hessian entry.
+    pub gradient: Array2<f64>,
+    /// The same on the complement of the measured directions.
+    pub unmeasured: Array2<f64>,
+    /// Unit direction whose rank-one curvature changes the rate most; zero
+    /// when the measured directions leave nothing.
+    pub direction: Array1<f64>,
+    /// Largest eigenvalue of [`Self::unmeasured`] by magnitude.
+    pub largest: f64,
+    /// Frobenius norm of [`Self::unmeasured`].
+    pub frobenius: f64,
+}
+
+/// Which curvature of a node is worth measuring next.
+///
+/// The Hessian `H` of a node enters the operator as `weight * H`, so a rate
+/// proportional to `|det K|^(-1/2)` changes by
+/// `d log k = -tr(G weight dH) / 2` with `G` the node's diagonal block of the
+/// inverse ([`CyclicChain::inverse_diagonal_blocks`]). `measured` holds the
+/// directions whose curvature is known, one orthonormal column each. The
+/// result ranks directions; it bounds nothing about the unknown curvature.
+pub fn nodal_curvature_influence(
+    inverse: ArrayView2<'_, f64>,
+    weight: f64,
+    measured: ArrayView2<'_, f64>,
+) -> Result<CurvatureInfluence, SaddleError> {
+    let d = inverse.nrows();
+    if d == 0 || inverse.ncols() != d {
+        return Err(SaddleError::Shape(format!(
+            "nodal inverse is {d} by {}",
+            inverse.ncols()
+        )));
+    }
+    let skew = frobenius((&inverse - &inverse.t()).view());
+    if exceeds(skew, 1e-10 * frobenius(inverse).max(1.0)) {
+        return Err(SaddleError::Invalid(
+            "nodal inverse is not finite and symmetric".into(),
+        ));
+    }
+    if !(weight > 0.0 && weight.is_finite()) {
+        return Err(SaddleError::Invalid(
+            "nodal time weight must be positive and finite".into(),
+        ));
+    }
+    let known = measured.ncols();
+    if measured.nrows() != d || known > d {
+        return Err(SaddleError::Shape(format!(
+            "measured directions are {} by {known} in dimension {d}",
+            measured.nrows()
+        )));
+    }
+    let gradient = symmetrized(inverse) * (-0.5 * weight);
+    let mut projector = Array2::<f64>::eye(d);
+    if known > 0 {
+        if exceeds(frobenius(orthogonality(measured).0.view()), 1e-10) {
+            return Err(SaddleError::Invalid(
+                "measured directions must be orthonormal".into(),
+            ));
+        }
+        projector -= &gemm_dot2_nd(measured, measured.t());
+    }
+    let mut out = CurvatureInfluence {
+        gradient,
+        unmeasured: Array2::zeros((d, d)),
+        direction: Array1::zeros(d),
+        largest: 0.0,
+        frobenius: 0.0,
+    };
+    if known == d {
+        return Ok(out);
+    }
+    let half = gemm_dot2_nd(projector.view(), out.gradient.view());
+    out.unmeasured = symmetrized(gemm_dot2_nd(half.view(), projector.view()).view());
+    out.frobenius = frobenius(out.unmeasured.view());
+    let (values, vectors) = exact_eigh(out.unmeasured.view())?;
+    let mut selected = 0;
+    for (j, value) in values.iter().enumerate() {
+        if value.abs() > out.largest {
+            out.largest = value.abs();
+            selected = j;
+        }
+    }
+    if out.largest > 0.0 {
+        let direction = projector.dot(&vectors.column(selected));
+        let norm = direction.dot(&direction).sqrt();
+        if norm == 0.0 {
+            return Err(SaddleError::Solver(
+                "the unmeasured direction is unresolved".into(),
+            ));
+        }
+        out.direction = direction / norm;
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gaussian_segment::exact_segment;
+    use ndarray::array;
+
+    fn close(a: f64, b: f64, rel: f64) -> bool {
+        (a - b).abs() <= rel * a.abs().max(b.abs()).max(1e-300)
+    }
+
+    fn links(hessians: &[Array2<f64>], durations: &[f64]) -> Vec<GaussianSegment> {
+        hessians
+            .iter()
+            .zip(durations)
+            .map(|(h, &t)| exact_segment(h.view(), t).unwrap())
+            .collect()
+    }
+
+    fn uneven() -> Vec<GaussianSegment> {
+        links(
+            &[
+                array![[2.0, 0.3], [0.3, 5.0]],
+                array![[1.0, -0.2], [-0.2, 4.0]],
+                array![[-0.6, 0.1], [0.1, 6.0]],
+                array![[1.5, 0.4], [0.4, 3.0]],
+            ],
+            &[0.3, 0.5, 0.2, 0.4],
+        )
+    }
+
+    fn rotation(angle: f64) -> Array2<f64> {
+        let (s, c) = angle.sin_cos();
+        array![[c, -s], [s, c]]
+    }
+
+    /// Two orthonormal constraints over the eight coordinates of `uneven`.
+    fn planes() -> Array2<f64> {
+        let mut out = Array2::<f64>::zeros((8, 2));
+        for i in 0..8 {
+            out[(i, 0)] = 1.0 / 8.0_f64.sqrt();
+            out[(i, 1)] = if i < 4 { 1.0 } else { -1.0 } / 8.0_f64.sqrt();
+        }
+        out
+    }
+
+    /// The operator as a dense matrix, from its action on the unit vectors.
+    fn dense(chain: &CyclicChain<'_>) -> Array2<f64> {
+        chain
+            .apply(Array2::eye(chain.normals.nrows()).view())
+            .unwrap()
+    }
+
+    /// `[[K, N], [N^T, 0]]`.
+    fn bordered(k: &Array2<f64>, n: &Array2<f64>) -> Array2<f64> {
+        let (total, count) = n.dim();
+        let mut out = Array2::<f64>::zeros((total + count, total + count));
+        out.slice_mut(s![..total, ..total]).assign(k);
+        out.slice_mut(s![..total, total..]).assign(n);
+        out.slice_mut(s![total.., ..total]).assign(&n.t());
+        out
+    }
+
+    #[test]
+    fn a_loop_of_exact_links_is_the_partition_function_on_any_mesh() {
+        // Tr exp(-T H) = 1 / (2 sinh(w T / 2)) per mode, and an unstable mode
+        // gives 4 sin^2(w T / 2) with one more negative direction at every
+        // full period it passes.
+        let hessian = array![[2.0, 0.3], [0.3, 5.0]];
+        let durations = [0.3, 0.5, 0.2, 0.4, 0.1];
+        let segments = links(&vec![hessian.clone(); 5], &durations);
+        let chain = CyclicChain::new(&segments, None, None).unwrap();
+        let (values, _) = exact_eigh(hessian.view()).unwrap();
+        let expected: f64 = values
+            .iter()
+            .map(|v| 2.0 * (2.0 * (0.5 * 1.5 * v.sqrt()).sinh()).ln())
+            .sum();
+        let found = chain.determinant();
+        assert!(close(found.log_abs_det.unwrap(), expected, 1e-13));
+        assert_eq!(found.inertia.positive, 10);
+        assert!(close(
+            found.log_density(0.7).unwrap(),
+            -0.5 * expected,
+            1e-13
+        ));
+        for (count, negative) in [(6, 1), (7, 3), (12, 3), (13, 5)] {
+            let segments = links(&vec![array![[-1.0]]; count], &vec![1.0; count]);
+            let chain = CyclicChain::new(&segments, None, None).unwrap();
+            let found = chain.determinant();
+            let half = 0.5 * count as f64;
+            assert!(close(
+                found.log_abs_det.unwrap(),
+                2.0 * (2.0 * half.sin().abs()).ln(),
+                1e-10
+            ));
+            assert_eq!(found.inertia.negative, negative, "{count} links");
+            assert!(found.log_density(1.0).is_err());
+        }
+    }
+
+    #[test]
+    fn a_rotated_closure_is_the_trace_with_a_rotation() {
+        // Tr R(a) exp(-T H) = 1 / (2 cosh(w T) - 2 cos(a)) for an isotropic
+        // oscillator in the plane.
+        let (w, t, angle) = (1.3_f64, 1.5, 0.9_f64);
+        let hessian = Array2::<f64>::eye(2) * (w * w);
+        for durations in [vec![1.5], vec![0.6, 0.9], vec![0.3, 0.5, 0.2, 0.5]] {
+            let segments = links(&vec![hessian.clone(); durations.len()], &durations);
+            let chain = CyclicChain::new(&segments, Some(rotation(angle).view()), None).unwrap();
+            let expected = -(2.0 * (w * t).cosh() - 2.0 * angle.cos()).ln();
+            assert!(close(
+                chain.determinant().log_density(1.0).unwrap(),
+                expected,
+                1e-13
+            ));
+        }
+    }
+
+    #[test]
+    fn a_free_loop_is_resolved_once_its_centre_is_fixed() {
+        // The cycle Laplacian over h has nonzero eigenvalues whose product is
+        // N^2 / h^(N-1), so the normalised restricted determinant is N T.
+        let (count, h) = (7usize, 0.2);
+        let segments = links(&vec![array![[0.0]]; count], &vec![h; count]);
+        let open = CyclicChain::new(&segments, None, None).unwrap();
+        assert_eq!(open.determinant().inertia.zero, 1);
+        assert_eq!(open.determinant().log_abs_det, None);
+        assert!(open.solve(Array2::ones((count, 1)).view()).is_err());
+        assert!(open.inverse_diagonal_blocks().is_err());
+        let centre = Array2::from_elem((count, 1), 1.0 / (count as f64).sqrt());
+        let fixed = CyclicChain::new(&segments, None, Some(centre.view())).unwrap();
+        let found = fixed.determinant();
+        let total = count as f64 * h;
+        assert!(close(
+            found.log_abs_det.unwrap(),
+            (count as f64 * total).ln(),
+            1e-13
+        ));
+        assert_eq!(found.inertia.positive, count - 1);
+        assert_eq!((found.dimension, found.codimension), (count - 1, 1));
+        // The centre takes its Gaussian width out of the density.
+        let scale = 2.0 * std::f64::consts::PI * 0.4;
+        assert!(close(
+            found.log_density(0.4).unwrap(),
+            -0.5 * (count as f64 * total * scale).ln(),
+            1e-13
+        ));
+    }
+
+    #[test]
+    fn constraints_and_twist_agree_with_the_dense_bordered_matrix() {
+        let segments = uneven();
+        let n = planes();
+        for twist in [None, Some(rotation(0.7))] {
+            let view = twist.as_ref().map(|t| t.view());
+            let chain = CyclicChain::new(&segments, view, Some(n.view())).unwrap();
+            let k = dense(&chain);
+            assert!((&k - &k.t()).iter().all(|v| v.abs() < 1e-13));
+            let (values, vectors) = exact_eigh(bordered(&k, &n).view()).unwrap();
+            let found = chain.determinant();
+            let log_det_l: f64 = segments.iter().map(|link| link.log_det_l).sum();
+            let expected: f64 = values.iter().map(|v| v.abs().ln()).sum::<f64>() - log_det_l;
+            assert!(close(found.log_abs_det.unwrap(), expected, 1e-12));
+            assert_eq!(
+                found.inertia.negative + 2,
+                values.iter().filter(|v| **v < 0.0).count()
+            );
+            assert_eq!(
+                found.inertia.positive + 2,
+                values.iter().filter(|v| **v > 0.0).count()
+            );
+            let scaled = &vectors / &values.view().insert_axis(ndarray::Axis(0));
+            let inverse = scaled.dot(&vectors.t());
+            let sources = Array2::from_shape_fn((8, 3), |(i, j)| ((i + 2 * j) as f64).sin());
+            let solution = chain.solve(sources.view()).unwrap();
+            let whole = inverse.slice(s![.., ..8]).dot(&sources);
+            assert!(
+                (&solution.values - &whole.slice(s![..8, ..]))
+                    .iter()
+                    .all(|v| v.abs() < 1e-12)
+            );
+            assert!(
+                (&solution.multipliers - &whole.slice(s![8.., ..]))
+                    .iter()
+                    .all(|v| v.abs() < 1e-12)
+            );
+            let projected = chain.inverse_projection(sources.view()).unwrap();
+            assert!(
+                (&projected - &sources.t().dot(&whole.slice(s![..8, ..])))
+                    .iter()
+                    .all(|v| v.abs() < 1e-12)
+            );
+            for (j, block) in chain.inverse_diagonal_blocks().unwrap().iter().enumerate() {
+                let exact = inverse.slice(s![2 * j..2 * j + 2, 2 * j..2 * j + 2]);
+                assert!((block - &exact).iter().all(|v| v.abs() < 1e-12));
+            }
+        }
+    }
+
+    #[test]
+    fn the_influence_is_the_derivative_of_the_logarithm_of_the_rate() {
+        let segments = uneven();
+        let n = planes();
+        let chain = CyclicChain::new(&segments, None, Some(n.view())).unwrap();
+        let blocks = chain.inverse_diagonal_blocks().unwrap();
+        let measured = array![[0.6], [0.8]];
+        let (node, weight, step) = (2, 0.3, 1e-5);
+        let found =
+            nodal_curvature_influence(blocks[node].view(), weight, measured.view()).unwrap();
+        let log_rate = |row: usize, column: usize, change: f64| {
+            let mut changed = segments.clone();
+            changed[node].right_a = Some(changed[node].right_endpoint().clone());
+            changed[node].a[(row, column)] += 0.5 * weight * change;
+            changed[node].a[(column, row)] += 0.5 * weight * change;
+            let chain = CyclicChain::new(&changed, None, Some(n.view())).unwrap();
+            -0.5 * chain.determinant().log_abs_det.unwrap()
+        };
+        for (row, column) in [(0, 0), (0, 1), (1, 1)] {
+            let slope = (log_rate(row, column, step) - log_rate(row, column, -step)) / (2.0 * step);
+            assert!(close(found.gradient[(row, column)], slope, 1e-8));
+        }
+        // One direction is left, so it carries the whole response.
+        assert!(found.direction.dot(&measured.column(0)).abs() < 1e-15);
+        let along = found.direction.dot(&found.gradient.dot(&found.direction));
+        assert!(close(found.largest, along.abs(), 1e-13));
+        assert!(close(found.frobenius, found.largest, 1e-13));
+        let nothing =
+            nodal_curvature_influence(blocks[node].view(), weight, Array2::eye(2).view()).unwrap();
+        assert_eq!(nothing.largest, 0.0);
+        assert!(nothing.direction.iter().all(|v| *v == 0.0));
+    }
+
+    #[test]
+    fn unusable_closures_are_refused() {
+        let segments = uneven();
+        assert!(CyclicChain::new(&[], None, None).is_err());
+        let sheared = array![[1.0, 0.1], [0.0, 1.0]];
+        assert!(CyclicChain::new(&segments, Some(sheared.view()), None).is_err());
+        assert!(CyclicChain::new(&segments, Some(Array2::eye(3).view()), None).is_err());
+        let mut uneven_planes = planes();
+        uneven_planes[(0, 0)] += 1e-3;
+        assert!(CyclicChain::new(&segments, None, Some(uneven_planes.view())).is_err());
+        assert!(CyclicChain::new(&segments, None, Some(Array2::eye(3).view())).is_err());
+        let chain = CyclicChain::new(&segments, None, Some(planes().view())).unwrap();
+        assert!(chain.solve(Array2::zeros((3, 1)).view()).is_err());
+        assert!(chain.apply(Array2::zeros((3, 1)).view()).is_err());
+        let skewed = array![[1.0, 0.1], [0.0, 1.0]];
+        let none = Array2::<f64>::zeros((2, 0));
+        assert!(nodal_curvature_influence(skewed.view(), 1.0, none.view()).is_err());
+        assert!(nodal_curvature_influence(Array2::eye(2).view(), 0.0, none.view()).is_err());
+    }
+}
