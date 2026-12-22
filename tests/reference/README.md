@@ -57,6 +57,7 @@ matrix it belongs to (by the entry itself for the soft modes).
 | `ArcTailOptimizer` | 69 | 8.8e-13 |
 | `FixedTimeArc` | 819 | 6.4e-16 |
 | `ReflectionEvenBand` | 22 | 0 |
+| `HarmonicPathCorrection` | 60 | 3.8e-15 |
 | `JacobiAction` | 10 | 0 |
 | `HarmonicTurningTail` | 28 | 7.2e-15 |
 | `scaledBesselI0`, `softModePartition` | 25 | 1.7e-15 |

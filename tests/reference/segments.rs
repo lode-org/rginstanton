@@ -1,12 +1,11 @@
 //! Links, open and closed chains and their constraints.
 use ndarray::{Array1, Array2, s};
 use rginstanton::{
-    CyclicChain, GaussianSegment, HarmonicReference, Inertia, PotentialEvaluation,
-    ReferenceDiscretization, SegmentChain, exact_segment, frequency_fitted_kinetic,
-    nodal_curvature_influence,
+    CyclicChain, GaussianSegment, HarmonicReference, PotentialEvaluation, ReferenceDiscretization,
+    SegmentChain, exact_segment, frequency_fitted_kinetic, nodal_curvature_influence,
 };
 
-use crate::read::{Reference, Unit};
+use crate::read::{Reference, Unit, check_inertia};
 
 fn values() -> Reference {
     Reference::parse(include_str!("segments.txt"))
@@ -18,12 +17,6 @@ fn check_link(unit: &mut Unit<'_>, key: &str, link: &GaussianSegment) {
     unit.check(&format!("{key}.l"), &link.l);
     unit.number(&format!("{key}.log_det_l"), link.log_det_l);
     unit.number(&format!("{key}.duration"), link.duration);
-}
-
-fn check_inertia(values: &Reference, key: &str, found: Inertia) {
-    let found = [found.positive, found.negative, found.zero].map(|n| n as f64);
-    let expected = values.vector(&format!("{key}.inertia"));
-    assert_eq!(found.as_slice(), expected.as_slice().unwrap(), "{key}");
 }
 
 fn links(values: &Reference, chain: &str) -> Vec<GaussianSegment> {

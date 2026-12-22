@@ -2,6 +2,7 @@
 use std::collections::BTreeMap;
 
 use ndarray::{Array1, Array2};
+use rginstanton::Inertia;
 
 /// What one reference program wrote, by key.
 pub struct Reference(BTreeMap<&'static str, Array2<f64>>);
@@ -48,6 +49,13 @@ impl Reference {
             .map(|r| r.to_owned())
             .collect()
     }
+}
+
+/// Whether `found` has the signs of the value `KEY.inertia`.
+pub fn check_inertia(values: &Reference, key: &str, found: Inertia) {
+    let found = [found.positive, found.negative, found.zero].map(|n| n as f64);
+    let expected = values.vector(&format!("{key}.inertia"));
+    assert_eq!(found.as_slice(), expected.as_slice().unwrap(), "{key}");
 }
 
 /// Compares one unit with its reference values and reports the largest

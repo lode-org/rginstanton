@@ -2,13 +2,13 @@
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array};
 use rginstanton::{
     ArcConstraints, ArcDuration, ArcForceGradient, ArcQuadrature, ArcSearch, ArcSearchOptions,
-    ArcSurface, ArcTailAction, ArcTailEvaluation, GaussianSegment, HarmonicTurningTail,
-    HessianDifferences, PointSurface, PotentialEvaluation, SaddleError, arc_newton_step,
-    average_reflection, index_one_kernel, linear_potential_action, optimize_arc,
-    reference_force_gradient_quadratic, reflect_outgoing,
+    ArcSurface, ArcTailAction, ArcTailEvaluation, GaussianSegment, HarmonicLoop,
+    HarmonicPathCorrection, HarmonicTurningTail, HessianDifferences, PointCurvature, PointSurface,
+    PotentialEvaluation, SaddleError, arc_newton_step, average_reflection, index_one_kernel,
+    linear_potential_action, optimize_arc, reference_force_gradient_quadratic, reflect_outgoing,
 };
 
-use crate::read::{Reference, Unit};
+use crate::read::{Reference, Unit, check_inertia};
 
 fn values() -> Reference {
     Reference::parse(include_str!("arcs.txt"))
@@ -385,6 +385,57 @@ fn searches_at_fixed_times() {
                 |_| (),
             );
             check_search(&mut unit, &format!("{key}.{name}"), &found.unwrap(), 1e-10);
+        }
+    }
+}
+
+#[test]
+fn path_corrections() {
+    let values = values();
+    let mut unit = Unit::new("HarmonicPathCorrection", &values, 1e-12);
+    let modes = values.matrix("correction.modes");
+    let squares = values.vector("correction.frequencies").mapv(|w| w * w);
+    let well = (&modes * &squares).dot(&modes.t());
+    let reference = HarmonicLoop::new(
+        well.view(),
+        values.number("correction.period"),
+        values.vector("correction.times").to_vec(),
+    );
+    let reference = reference.unwrap();
+    let normal = values.matrix("correction.normal");
+    for name in ["stable", "saddle"] {
+        for (planes, normals) in [("free", None), ("constrained", Some(normal.view()))] {
+            let at = format!("correction.{name}.{planes}");
+            let key = |what: &str| format!("{at}.{what}");
+            let mut changes: Vec<_> = values
+                .rows("correction.updates")
+                .iter()
+                .map(|row| PointCurvature {
+                    node: row[0] as usize,
+                    direction: array![row[1], row[2]],
+                    strength: row[3],
+                })
+                .collect();
+            changes[1].strength = values.number(&key("strength"));
+            let found = HarmonicPathCorrection::new(&reference, &changes, normals).unwrap();
+            unit.number(
+                &key("log_ratio"),
+                found.log_abs_determinant_ratio().unwrap(),
+            );
+            check_inertia(&values, &at, found.inertia());
+            for node in [0, 2] {
+                unit.check(
+                    &key(&format!("response.{node}")),
+                    &found.inverse_diagonal_block(node).unwrap(),
+                );
+            }
+            if values.has(&key("section")) {
+                let section = found.stable_section_normal().unwrap();
+                unit.direction(&key("section"), &section);
+            } else {
+                let covariance = found.covariance(2, values.number("hbar")).unwrap();
+                unit.check(&key("covariance"), &covariance);
+            }
         }
     }
 }

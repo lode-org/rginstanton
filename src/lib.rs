@@ -21,6 +21,7 @@ pub mod harmonic_tail;
 pub mod line_neb;
 pub mod lineb;
 pub mod mass_metric;
+pub mod path_correction;
 pub mod segment_chain;
 mod sparse_hessian;
 pub mod spectral_determinant;
@@ -57,6 +58,7 @@ pub use harmonic_tail::{HarmonicTail, HarmonicTurningTail};
 pub use line_neb::*;
 pub use lineb::*;
 pub use mass_metric::{MassMetric, MetricCovector, MetricPoint, MetricTangent};
+pub use path_correction::{HarmonicLoop, HarmonicPathCorrection, PointCurvature};
 pub use rgmin::laplace_quad::{DynamicTier, LaplaceQuadEstimate, LaplaceQuadOptions};
 #[cfg(test)]
 pub(crate) use rgsaddle::{IrcConfig, IrcDirection, IrcKind, IrcSession};

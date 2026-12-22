@@ -146,6 +146,10 @@ impl ArcTailAction {
         &self.weights
     }
 
+    pub(crate) fn modes(&self) -> &NormalModes {
+        &self.modes
+    }
+
     pub(crate) fn require_arc(&self, arc_duration: f64) -> Result<(), SaddleError> {
         if arc_duration > 0.0 && arc_duration < self.period && arc_duration.is_finite() {
             Ok(())
