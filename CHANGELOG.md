@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Require `rgsaddle` `2.0.0` and `rgmin` `1.6.2` from crates.io in place of `rgsaddle` `0.8` and the `rgmin` `v1.1.1` Git tag, so that one build with either crate resolves a single version of each.
+
+### Fixed
+
+- `fixed_energy_mep_seed` follows a valley that bends. When the energy along a line rises again above the next level, the search turns to the force at the last point before the rise; it used to double its step past the lowest point of the line and could leave the valley until the surface returned a non-finite value.
+
 ## [0.6.0] - 2026-12-20
 
 ### Added

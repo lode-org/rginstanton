@@ -469,6 +469,69 @@ fn energy_sliced_seed_follows_the_double_well_mep() {
     }
 }
 
+/// `V(x, y) = (x^2 - 1)^2 + k (y - x^2)^2`: the double well with its valley
+/// bent onto the parabola `y = x^2` and a stiffness `k` across it.
+struct BentValley;
+
+impl BentValley {
+    const STIFFNESS: f64 = 50.0;
+}
+
+impl BandSurface for BentValley {
+    fn eval(
+        &self,
+        positions: ArrayView2<'_, f64>,
+        energies: &mut Array1<f64>,
+        gradients: &mut Array2<f64>,
+    ) -> Result<(), SaddleError> {
+        for (i, row) in positions.outer_iter().enumerate() {
+            let (x, y) = (row[0], row[1]);
+            let well = x * x - 1.0;
+            let off = y - x * x;
+            energies[i] = well * well + Self::STIFFNESS * off * off;
+            gradients[(i, 0)] = 4.0 * x * well - 4.0 * Self::STIFFNESS * x * off;
+            gradients[(i, 1)] = 2.0 * Self::STIFFNESS * off;
+        }
+        Ok(())
+    }
+}
+
+/// The force beside the floor of a stiff valley points across it, and the
+/// line along that force has its lowest point above the next energy level.
+#[test]
+fn the_seed_follows_a_valley_that_bends() {
+    let (top, target, images) = (1.0, 0.25, 10);
+    let path = fixed_energy_mep_seed(
+        &BentValley,
+        array![0.0, 0.0].view(),
+        array![1.0, 0.0].view(),
+        array![1.0, 1.0].view(),
+        FixedEnergySeed::default()
+            .with_saddle_energy(top)
+            .with_target_energy(target)
+            .with_images(images)
+            .with_max_evaluations(20_000),
+    )
+    .unwrap();
+    let mut energies = Array1::zeros(images);
+    let mut gradients = Array2::zeros((images, 2));
+    BentValley
+        .eval(path.view(), &mut energies, &mut gradients)
+        .unwrap();
+    let rounding = 64.0 * f64::EPSILON;
+    // On the level set `(x^2 - 1)^2 <= target`: an image beside the floor
+    // holds part of the target across the valley and lies closer to the well.
+    let nearest = 1.0 - (target + rounding).sqrt();
+    for (endpoint, sign) in [(0, -1.0), (images - 1, 1.0)] {
+        assert!((energies[endpoint] - target).abs() <= rounding);
+        let x = path[(endpoint, 0)];
+        assert!(sign * x > 0.0);
+        assert!((nearest..1.0).contains(&(x * x)), "x^2 = {}", x * x);
+    }
+    // No image is higher than the saddle, so the band stays in the valley.
+    assert!(energies.iter().all(|energy| *energy <= top));
+}
+
 #[test]
 fn fixed_energy_double_well_path_converges() {
     let n_images = 9;

@@ -1242,14 +1242,15 @@ fn charge(budget: &mut usize) -> Result<(), SaddleError> {
 const SCALE_DROP_FRACTION: f64 = 0.1;
 
 /// Distance along `direction` from `start_q` at which the energy has fallen
-/// to `level`.
+/// to `level`, or at which it rises again when that comes first.
 ///
 /// The distance is the length scale of a branch: it is measured on the
 /// surface, so it has the unit of the coordinates and does not depend on
-/// where the path sits. The search brackets a crossing from a trial of 1
-/// by doubling or halving, then bisects to a relative width of
-/// `sqrt(f64::EPSILON)`. The level is a small fraction of the first energy
-/// drop, so the crossing lies close to the saddle.
+/// where the path sits. The search brackets it from a trial of 1 by doubling
+/// or halving, then bisects to a relative width of `sqrt(f64::EPSILON)`. The
+/// level is a small fraction of the first energy drop, so the crossing lies
+/// close to the saddle. In a valley that bends away from the mode the line
+/// can turn up before it reaches the level.
 fn level_distance(
     surface: &impl BandSurface,
     start_q: ArrayView1<'_, f64>,
@@ -1258,15 +1259,30 @@ fn level_distance(
     level: f64,
     budget: &mut usize,
 ) -> Result<f64, SaddleError> {
-    let mut energy_at = |distance: f64| -> Result<f64, SaddleError> {
+    let mut reached = |distance: f64| -> Result<bool, SaddleError> {
         let trial_q = start_q.to_owned() + distance * &direction;
-        let trial = metric.unweight_point(MetricPoint::new(trial_q.view()))?;
-        charge(budget)?;
-        Ok(one_surface(surface, trial.view())?.0)
+        let (energy, force) = energy_and_force(surface, trial_q.view(), metric, budget)?;
+        Ok(energy <= level || force.dot(&direction) < 0.0)
     };
     let mut lower;
     let mut upper = 1.0;
-    if energy_at(upper)? > level {
+    if reached(upper)? {
+        loop {
+            let trial = 0.5 * upper;
+            if trial < f64::MIN_POSITIVE {
+                return Err(SaddleError::Invalid(
+                    "MEP length scale found no energy above the first level at the saddle, \
+                     or none that falls along the mode"
+                        .into(),
+                ));
+            }
+            if !reached(trial)? {
+                lower = trial;
+                break;
+            }
+            upper = trial;
+        }
+    } else {
         loop {
             lower = upper;
             upper += upper;
@@ -1275,36 +1291,43 @@ fn level_distance(
                     "MEP length scale did not reach the first energy level".into(),
                 ));
             }
-            if energy_at(upper)? <= level {
+            if reached(upper)? {
                 break;
             }
-        }
-    } else {
-        loop {
-            let trial = 0.5 * upper;
-            if trial < f64::MIN_POSITIVE {
-                return Err(SaddleError::Invalid(
-                    "MEP length scale found no energy above the first level at the saddle".into(),
-                ));
-            }
-            if energy_at(trial)? > level {
-                lower = trial;
-                break;
-            }
-            upper = trial;
         }
     }
     while upper - lower > f64::EPSILON.sqrt() * upper {
         let middle = lower + 0.5 * (upper - lower);
-        if energy_at(middle)? > level {
-            lower = middle;
-        } else {
+        if reached(middle)? {
             upper = middle;
+        } else {
+            lower = middle;
         }
     }
     Ok(upper)
 }
 
+/// Energy and mass-scaled force at `q`, charged as one surface call.
+fn energy_and_force(
+    surface: &impl BandSurface,
+    q: ArrayView1<'_, f64>,
+    metric: &MassMetric,
+    budget: &mut usize,
+) -> Result<(f64, Array1<f64>), SaddleError> {
+    let position = metric.unweight_point(MetricPoint::new(q))?;
+    charge(budget)?;
+    let (energy, gradient) = one_surface(surface, position.view())?;
+    let force = metric.weight_covector(MetricCovector::new((-gradient).view()))?;
+    Ok((energy, force))
+}
+
+/// Descend from `q` along the mass-scaled force to the energy `target`.
+///
+/// Each line starts along the force at its first point and doubles its step
+/// until the energy is at the target or rises again. In a curved valley the
+/// lowest point of a line can lie above the target. The descent then goes on
+/// along the force at the last point before the rise, so no step runs out of
+/// the valley. The crossing is bisected to the last bit.
 fn energy_slice(
     surface: &impl BandSurface,
     q: ArrayView1<'_, f64>,
@@ -1313,59 +1336,62 @@ fn energy_slice(
     spacing: f64,
     budget: &mut usize,
 ) -> Result<Array1<f64>, SaddleError> {
-    let position = metric.unweight_point(MetricPoint::new(q))?;
-    charge(budget)?;
-    let (energy, gradient) = one_surface(surface, position.view())?;
-    if energy <= target {
-        return Ok(q.to_owned());
-    }
-    let mut negated = gradient.clone();
-    for value in negated.iter_mut() {
-        *value = -*value;
-    }
-    let force_q = metric.weight_covector(MetricCovector::new(negated.view()))?;
-    let force_norm = force_q.dot(&force_q).sqrt();
-    if force_norm <= 0.0 || force_norm.is_nan() {
-        return Err(SaddleError::Invalid(
-            "MEP energy slice reached a stationary point above its target".into(),
-        ));
-    }
-    let direction = force_q / force_norm;
-    let mut lower = 0.0;
-    // Linear in the spacing of the images already placed, so a change of
-    // length unit scales the bracket with the path and a translation of
-    // the path leaves it unchanged.
-    let mut upper = opening_step(spacing)?;
-    loop {
-        let trial_q = q.to_owned() + upper * &direction;
-        let trial = metric.unweight_point(MetricPoint::new(trial_q.view()))?;
-        charge(budget)?;
-        if one_surface(surface, trial.view())?.0 <= target {
-            break;
-        }
-        lower = upper;
-        upper += upper;
-        if !upper.is_finite() {
+    let mut at = |q: ArrayView1<'_, f64>| energy_and_force(surface, q, metric, budget);
+    let mut start = q.to_owned();
+    let (mut energy, mut force) = at(start.view())?;
+    while energy > target {
+        let norm = force.dot(&force).sqrt();
+        if norm <= 0.0 || norm.is_nan() {
             return Err(SaddleError::Invalid(
-                "MEP energy slice did not cross its target energy".into(),
+                "MEP energy slice reached a stationary point above its target".into(),
             ));
         }
-    }
-    loop {
-        let middle = lower + 0.5 * (upper - lower);
-        if middle == lower || middle == upper {
-            break;
+        let direction = &force / norm;
+        let mut lower = 0.0;
+        // Linear in the spacing of the images already placed, so a change of
+        // length unit scales the bracket with the path and a translation of
+        // the path leaves it unchanged.
+        let mut upper = opening_step(spacing)?;
+        let crossed = loop {
+            let (trial_energy, trial_force) = at((&start + upper * &direction).view())?;
+            if trial_energy <= target {
+                break true;
+            }
+            if trial_force.dot(&direction) < 0.0 {
+                break false;
+            }
+            (energy, force) = (trial_energy, trial_force);
+            lower = upper;
+            upper += upper;
+            if !upper.is_finite() {
+                return Err(SaddleError::Invalid(
+                    "MEP energy slice did not cross its target energy".into(),
+                ));
+            }
+        };
+        if !crossed {
+            if lower == 0.0 {
+                return Err(SaddleError::Invalid(
+                    "MEP energy slice reached a stationary point above its target".into(),
+                ));
+            }
+            start = start + lower * direction;
+            continue;
         }
-        let trial_q = q.to_owned() + middle * &direction;
-        let trial = metric.unweight_point(MetricPoint::new(trial_q.view()))?;
-        charge(budget)?;
-        if one_surface(surface, trial.view())?.0 > target {
-            lower = middle;
-        } else {
-            upper = middle;
+        loop {
+            let middle = lower + 0.5 * (upper - lower);
+            if middle == lower || middle == upper {
+                break;
+            }
+            if at((&start + middle * &direction).view())?.0 > target {
+                lower = middle;
+            } else {
+                upper = middle;
+            }
         }
+        return Ok(start + lower * direction);
     }
-    Ok(q.to_owned() + lower * direction)
+    Ok(start)
 }
 
 /// Scalar controls for [`fixed_energy_mep_seed`].
@@ -1410,30 +1436,34 @@ with_setters!(FixedEnergySeed {
 /// Energy-sliced steepest-descent seed from an index-one saddle.
 ///
 /// Each branch follows the mass-scaled force from the unstable mode and
-/// locates equal energy drops by bracketing, then both branches are resampled
-/// to [`FixedEnergySeed::images`] equal arc-length positions. The requested
-/// image count sets the energy resolution. [`FixedEnergySeed::max_evaluations`]
-/// is the surface-call budget for every slice on both branches.
+/// locates equal energy drops by bracketing. When the energy along a line
+/// rises again above the next level, the branch turns to the force at the
+/// last point before the rise, so it stays in a valley that bends. Both
+/// branches are then resampled to [`FixedEnergySeed::images`] equal
+/// arc-length positions. The requested image count sets the energy
+/// resolution. [`FixedEnergySeed::max_evaluations`] is the surface-call
+/// budget for every slice on both branches.
 ///
 /// The opening displacement off the saddle, and the first trial step of
 /// each energy slice, is `sqrt(f64::EPSILON)` times a distance along the
 /// path. The opening displacement uses the distance from the saddle, along
 /// the mode of that branch, at which the energy has fallen by a tenth of the
-/// first energy drop. A slice uses the distance between the last two images
-/// already placed on its branch. Both are measured on the surface in
-/// mass-scaled coordinates, so a translation of the saddle and the surface
-/// together leaves the seed unchanged, and a uniform change of length unit
-/// scales the step with the coordinates. The factor is dimensionless. The
-/// seed is fixed for a given saddle, mode, masses, and [`FixedEnergySeed`].
+/// first energy drop or rises again. A slice uses the distance between the
+/// last two images already placed on its branch. Both are measured on the
+/// surface in mass-scaled coordinates, so a translation of the saddle and
+/// the surface together leaves the seed unchanged, and a uniform change of
+/// length unit scales the step with the coordinates. The factor is
+/// dimensionless. The seed is fixed for a given saddle, mode, masses, and
+/// [`FixedEnergySeed`].
 ///
 /// # Errors
 ///
 /// [`SaddleError::Invalid`] when the input is inconsistent, when the energy
-/// along the mode never falls to the length-scale level, when a slice
-/// meets a stationary point or never crosses its level, and, with a
-/// message that starts `work budget exhausted`, when the budget is used
-/// up. [`SaddleError::NonFinite`] when the surface returns a non-finite
-/// value, and the errors of [`BandSurface::eval`].
+/// does not fall along the mode, when a slice meets a stationary point or
+/// never crosses its level, and, with a message that starts `work budget
+/// exhausted`, when the budget is used up. [`SaddleError::NonFinite`] when
+/// the surface returns a non-finite value, and the errors of
+/// [`BandSurface::eval`].
 pub fn fixed_energy_mep_seed(
     surface: &impl BandSurface,
     saddle: ArrayView1<'_, f64>,
