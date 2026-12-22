@@ -287,8 +287,11 @@ void freeDuration()
     }
 }
 
+// The rate of one bounce. The momenta at the nodes are those of the links of
+// the action, so the arc links of a primitive arc have one speed.
 void bounce(const std::string &name, const PositiveArcAction &action,
-            double planck, const ArcTailSearchResult &result, const Seed &start,
+            bool primitive, double planck, const ArcTailSearchResult &result,
+            const Seed &start,
             const std::vector<HarmonicPointCurvature> &updates)
 {
     const auto n = result.path.size();
@@ -306,8 +309,10 @@ void bounce(const std::string &name, const PositiveArcAction &action,
             j + 1 == n ? action.period() - result.arcDuration
                        : result.arcDuration * action.arcWeights()[j];
         const auto link = gaussian::exactSegment(M::Ones(1, 1), h);
-        const double a = link.A(0, 0), l = link.L(0, 0),
-                     left = result.path[j][0], right = result.path[next][0];
+        const bool free = primitive && next != 0;
+        const double a = free ? 1 / h : link.A(0, 0),
+                     l = free ? 1 / h : link.L(0, 0), left = result.path[j][0],
+                     right = result.path[next][0];
         velocity[Eigen::Index(j)] += .5 * (l * right - a * left);
         velocity[Eigen::Index(next)] += .5 * (a * right - l * left);
     }
@@ -384,12 +389,12 @@ void fixedTime()
             }
             return out;
         };
-        bounce(name + ".residual", residual, planck, plain, start,
+        bounce(name + ".residual", residual, false, planck, plain, start,
                updates(plain, false));
-        bounce(name + ".positive", positive, planck, primitive, start,
+        bounce(name + ".positive", positive, true, planck, primitive, start,
                updates(primitive, false));
-        bounce(name + ".force_gradient", residual, planck, corrected, start,
-               updates(corrected, true));
+        bounce(name + ".force_gradient", residual, false, planck, corrected,
+               start, updates(corrected, true));
     }
 }
 

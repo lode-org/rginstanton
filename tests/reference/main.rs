@@ -4,5 +4,6 @@
 //! closely each unit agrees with them.
 mod arcs;
 mod determinants;
+mod rates;
 mod read;
 mod segments;

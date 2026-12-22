@@ -346,6 +346,35 @@ fn searches_with_a_free_duration() {
     }
 }
 
+/// The loop of `d` coordinates at fixed times, and a search on it from a path
+/// of the reference values.
+fn fixed_search(
+    values: &Reference,
+    d: usize,
+    path: &str,
+    options: &ArcSearchOptions,
+) -> (ArcTailAction, ArcSearch) {
+    let path = values.rows(&format!("fixed.{d}.{path}"));
+    let normal = values.matrix(&format!("fixed.{d}.normal"));
+    let action = ArcTailAction::new(
+        well(d).view(),
+        values.number("fixed.period"),
+        values.number("fixed.hbar"),
+        vec![1.0 / (path.len() - 1) as f64; path.len() - 1],
+    );
+    let action = action.unwrap();
+    let found = optimize_arc(
+        &action,
+        &path,
+        values.number("fixed.duration"),
+        &ArcConstraints::new(normal, array![0.0]).unwrap(),
+        &Surface { products: true },
+        options,
+        |_| (),
+    );
+    (action, found.unwrap())
+}
+
 #[test]
 fn searches_at_fixed_times() {
     let values = values();
@@ -353,39 +382,53 @@ fn searches_at_fixed_times() {
     let options = ArcSearchOptions::fixed_duration().with_force_tolerance(1e-10);
     let positive = options.with_quadrature(ArcQuadrature::Positive);
     for d in [1, 2] {
-        let key = format!("fixed.{d}");
-        let start = values.rows(&format!("{key}.seed"));
-        let broad = values.rows(&format!("{key}.broad_seed"));
-        let normal = values.matrix(&format!("{key}.normal"));
-        let phase = ArcConstraints::new(normal, array![0.0]).unwrap();
-        let shares = vec![1.0 / (start.len() - 1) as f64; start.len() - 1];
-        let action = ArcTailAction::new(
-            well(d).view(),
-            values.number("fixed.period"),
-            values.number("fixed.hbar"),
-            shares,
-        );
-        let action = action.unwrap();
+        let (start, broad) = ("seed", "broad_seed");
         for (name, path, options) in [
-            ("residual", &start, options),
-            ("positive", &start, positive),
-            ("contracted", &broad, options),
-            ("trust", &broad, options.with_maximum_displacement(0.05)),
-            ("index_one", &broad, options.with_index_one(true)),
-            ("reflected", &start, positive.with_reflection_even(true)),
-            ("force_gradient", &start, options.with_force_gradient(true)),
+            ("residual", start, options),
+            ("positive", start, positive),
+            ("contracted", broad, options),
+            ("trust", broad, options.with_maximum_displacement(0.05)),
+            ("index_one", broad, options.with_index_one(true)),
+            ("reflected", start, positive.with_reflection_even(true)),
+            ("force_gradient", start, options.with_force_gradient(true)),
         ] {
-            let found = optimize_arc(
-                &action,
-                path,
-                values.number("fixed.duration"),
-                &phase,
-                &Surface { products: true },
-                &options,
-                |_| (),
-            );
-            check_search(&mut unit, &format!("{key}.{name}"), &found.unwrap(), 1e-10);
+            let (_, found) = fixed_search(&values, d, path, &options);
+            check_search(&mut unit, &format!("fixed.{d}.{name}"), &found, 1e-10);
         }
+    }
+}
+
+/// The C++ program takes the mean momentum of a node for its velocity, also
+/// with the force-gradient correction.
+#[test]
+fn rates_of_a_bounce() {
+    let values = values();
+    let mut unit = Unit::new("rate of a FixedTimeArc", &values, 1e-10);
+    let options = ArcSearchOptions::fixed_duration().with_force_tolerance(1e-10);
+    let normal = values.vector("fixed.1.normal");
+    for (name, options) in [
+        ("residual", options),
+        ("positive", options.with_quadrature(ArcQuadrature::Positive)),
+        ("force_gradient", options.with_force_gradient(true)),
+    ] {
+        let (action, found) = fixed_search(&values, 1, "seed", &options);
+        let state = found.state;
+        let hessians: Vec<_> = state.path.iter().map(curvature).collect();
+        // The Hessian falls by 3 r along r = -3 q^2 / 2.
+        let third = state.path.iter().map(|q| array![[4.5 * q[0] * q[0]]]);
+        let third: Vec<_> = third.collect();
+        let third = state.force_gradient.is_some().then_some(third.as_slice());
+        let rate = state.rate(&action, &hessians, third, Some(normal.view()));
+        let rate = rate.unwrap();
+        let key = |what: &str| format!("fixed.1.{name}.{what}");
+        unit.number(&key("log_ratio"), rate.log_determinant_ratio);
+        check_inertia(&values, &format!("fixed.1.{name}"), rate.inertia);
+        let velocity = action.nodal_velocity(options.quadrature, &state.path, state.arc_duration);
+        let velocity = velocity.unwrap();
+        unit.check(&key("velocity"), &velocity);
+        let mean = normal.dot(&velocity).abs();
+        let log_rate = rate.log_rate + (mean / rate.phase_speed).ln();
+        unit.number(&key("log_rate"), log_rate);
     }
 }
 

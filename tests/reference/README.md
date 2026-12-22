@@ -58,6 +58,10 @@ matrix it belongs to (by the entry itself for the soft modes).
 | `FixedTimeArc` | 819 | 6.4e-16 |
 | `ReflectionEvenBand` | 22 | 0 |
 | `HarmonicPathCorrection` | 60 | 3.8e-15 |
+| rate of a `FixedTimeArc` | 105 | 6.7e-15 |
+| `SaddleFamilyRate` | 9 | 1.5e-15 |
+| `ConstrainedFamilyRate` | 7 | 3.0e-14 |
+| `ConstrainedQuantumProfile` | 6 | 9.6e-16 |
 | `JacobiAction` | 10 | 0 |
 | `HarmonicTurningTail` | 28 | 7.2e-15 |
 | `scaledBesselI0`, `softModePartition` | 25 | 1.7e-15 |
