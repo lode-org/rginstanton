@@ -49,6 +49,14 @@ matrix it belongs to (by the entry itself for the soft modes).
 | `ArcTailAction` | 84 | 4.5e-16 |
 | `PositiveArcAction` | 84 | 3.8e-16 |
 | `PositiveArcAction::referenceModalGreen` | 50 | 4.4e-16 |
+| `ArcTailForceGradient`, products | 105 | 4.2e-16 |
+| `ArcTailForceGradient`, differences | 21 | 3.7e-17 |
+| `referenceForceGradientQuadratic` | 8 | 1.5e-16 |
+| `ArcTailNewton`, both durations | 58 | 1.0e-14 |
+| `IndexTargetedArc` | 4 | 0 |
+| `ArcTailOptimizer` | 69 | 8.8e-13 |
+| `FixedTimeArc` | 819 | 6.4e-16 |
+| `ReflectionEvenBand` | 22 | 0 |
 | `JacobiAction` | 10 | 0 |
 | `HarmonicTurningTail` | 28 | 7.2e-15 |
 | `scaledBesselI0`, `softModePartition` | 25 | 1.7e-15 |

@@ -1,8 +1,11 @@
 //! Arcs closed by one harmonic link: their actions, searches and rates.
-use ndarray::{Array1, Array2, array};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array};
 use rginstanton::{
-    ArcQuadrature, ArcTailAction, ArcTailEvaluation, HarmonicTurningTail, PotentialEvaluation,
-    linear_potential_action,
+    ArcConstraints, ArcDuration, ArcForceGradient, ArcQuadrature, ArcSearch, ArcSearchOptions,
+    ArcSurface, ArcTailAction, ArcTailEvaluation, GaussianSegment, HarmonicTurningTail,
+    HessianDifferences, PointSurface, PotentialEvaluation, SaddleError, arc_newton_step,
+    average_reflection, index_one_kernel, linear_potential_action, optimize_arc,
+    reference_force_gradient_quadratic, reflect_outgoing,
 };
 
 use crate::read::{Reference, Unit};
@@ -45,6 +48,34 @@ fn curvature(p: &Array1<f64>) -> Array2<f64> {
     let y = p[1];
     let coupled = 0.04 * x * y;
     well(2) + array![[-3.0 * x + 0.02 * y * y, coupled], [coupled, 0.02 * x * x]]
+}
+
+/// The potential as the searches see it, with or without Hessian-vector
+/// products.
+struct Surface {
+    products: bool,
+}
+
+impl PointSurface for Surface {
+    fn eval(&self, q: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let value = potential(&q.to_owned());
+        Ok((value.energy, value.gradient))
+    }
+
+    fn hessian_vector(
+        &self,
+        q: ArrayView1<f64>,
+        v: ArrayView1<f64>,
+    ) -> Result<Option<Array1<f64>>, SaddleError> {
+        Ok(self.products.then(|| curvature(&q.to_owned()).dot(&v)))
+    }
+}
+
+impl ArcSurface for Surface {
+    fn search_hessians(&self, q: ArrayView2<f64>) -> Result<Vec<Array2<f64>>, SaddleError> {
+        let rows = q.rows().into_iter();
+        Ok(rows.map(|q| curvature(&q.to_owned())).collect())
+    }
 }
 
 /// The arc of the evaluation tests with its potential along the path.
@@ -111,6 +142,265 @@ fn arc_actions() {
         );
         check_evaluation(&mut unit, key, &found.unwrap());
     }
+}
+
+#[test]
+fn newton_steps() {
+    let values = values();
+    let arc = arc(&values);
+    let mut unit = Unit::new("ArcTailNewton", &values, 1e-12);
+    let mut normals = Array2::zeros((10, 2));
+    normals[(0, 0)] = 1.0;
+    normals[(8, 1)] = 1.0;
+    let correction = values.vector("arc.correction");
+    for (key, quadrature) in [
+        ("arc.residual", ArcQuadrature::Residual),
+        ("arc.positive", ArcQuadrature::Positive),
+    ] {
+        let state = arc.action.evaluate_with(
+            quadrature,
+            &arc.path,
+            &arc.native,
+            arc.duration,
+            Some(&arc.hessians),
+        );
+        let state = state.unwrap();
+        for (step, duration) in [
+            ("newton", ArcDuration::Free),
+            ("fixed_newton", ArcDuration::Fixed),
+        ] {
+            let key = |what: &str| format!("{key}.{step}.{what}");
+            let found =
+                arc_newton_step(&state, normals.view(), correction.view(), duration).unwrap();
+            unit.check(&key("displacement"), found.displacement.iter().flatten());
+            unit.check(&key("multipliers"), &found.multipliers);
+            unit.number(&key("duration"), found.duration);
+            unit.number(&key("schur"), found.duration_schur.unwrap_or(0.0));
+        }
+        let change = state.quadratic_change(&values.rows("arc.displacement"));
+        unit.number(&format!("{key}.quadratic_change"), change.unwrap());
+    }
+}
+
+#[test]
+fn force_gradient_corrections() {
+    let values = values();
+    let arc = arc(&values);
+    let options = HessianDifferences::default();
+    let measure = |products| {
+        ArcForceGradient::measure(
+            &arc.action,
+            &arc.path,
+            &arc.native,
+            arc.duration,
+            &Surface { products },
+            &options,
+        )
+        .unwrap()
+    };
+    let check = |unit: &mut Unit<'_>, name: &str, found: &ArcForceGradient| {
+        let key = |what: &str| format!("arc.force_gradient.{name}.{what}");
+        unit.check(
+            &key("residual_gradients"),
+            found.residual_gradients.iter().flatten(),
+        );
+        unit.check(
+            &key("residual_responses"),
+            found.residual_responses.iter().flatten(),
+        );
+        unit.number(&key("requests"), found.hessian_actions as f64);
+    };
+    let exact = measure(true);
+    let mut unit = Unit::new("ArcTailForceGradient", &values, 1e-13);
+    check(&mut unit, "exact", &exact);
+    let third = |(p, r): (&Array1<f64>, &Array1<f64>)| {
+        let (x, y) = (p[0], p[1]);
+        array![[-3.0, 0.04 * y], [0.04 * y, 0.04 * x]] * r[0]
+            + array![[0.04 * y, 0.04 * x], [0.04 * x, 0.0]] * r[1]
+    };
+    let contractions: Vec<_> = arc
+        .path
+        .iter()
+        .zip(&exact.residual_gradients)
+        .map(third)
+        .collect();
+    let found = arc.action.evaluate_force_gradient(
+        &arc.path,
+        &arc.native,
+        arc.duration,
+        &exact,
+        Some(&arc.hessians),
+        Some(&contractions),
+    );
+    check_evaluation(&mut unit, "arc.force_gradient.value", &found.unwrap());
+    drop(unit);
+    let mut unit = Unit::new("referenceForceGradientQuadratic", &values, 1e-14);
+    let link =
+        reference_force_gradient_quadratic(curvature(&arc.path[2]).view(), well(2).view(), 0.4);
+    let link = link.unwrap();
+    unit.check("arc.force_gradient.quadratic.a", &link.a);
+    unit.check("arc.force_gradient.quadratic.l", &link.l);
+    drop(unit);
+    // A difference over 5e-5 magnifies the rounding of the gradients, 1e-16,
+    // to 4e-12.
+    let mut unit = Unit::new("ArcTailForceGradient, differences", &values, 1e-11);
+    check(&mut unit, "differences", &measure(false));
+}
+
+#[test]
+fn index_one_shifts() {
+    let values = values();
+    let mut unit = Unit::new("IndexTargetedArc", &values, 1e-15);
+    let normal = values.matrix("index_one.normal");
+    for name in ["unstable", "stable"] {
+        let links: Vec<_> = (0..3)
+            .map(|j| {
+                let part = |what: &str| values.matrix(&format!("index_one.{name}.link.{j}.{what}"));
+                GaussianSegment {
+                    a: part("a"),
+                    l: part("l"),
+                    log_det_l: 2.0 * 0.01_f64.ln(),
+                    duration: 1.0,
+                    minimum_caustic_distance: f64::INFINITY,
+                    right_a: Some(part("right_a")),
+                }
+            })
+            .collect();
+        let found = index_one_kernel(&links, normal.view()).unwrap();
+        unit.number(&format!("index_one.{name}.shift"), found.shift);
+        unit.number(
+            &format!("index_one.{name}.factorizations"),
+            found.factorizations as f64,
+        );
+    }
+}
+
+/// Everything a search returns. Its residuals are rounding errors in part,
+/// so they are compared in units of `force`, the tolerance of the search.
+fn check_search(unit: &mut Unit<'_>, key: &str, found: &ArcSearch, force: f64) {
+    let key = |what: &str| format!("{key}.{what}");
+    let state = &found.state;
+    unit.check(&key("path"), state.path.iter().flatten());
+    unit.number(&key("duration"), state.arc_duration);
+    unit.number(&key("action"), state.evaluation.action);
+    unit.number(
+        &key("log_normalization"),
+        state.evaluation.log_kernel_normalization,
+    );
+    let counts = &state.counts;
+    let counts = [
+        counts.evaluations,
+        counts.batches,
+        counts.search_hessians,
+        counts.hessian_actions,
+        counts.steps,
+    ];
+    unit.check(&key("counts"), &counts.map(|v| v as f64));
+    unit.number(&key("converged"), f64::from(u8::from(found.converged())));
+    let residuals = &state.residuals;
+    let residuals = [
+        residuals.force,
+        residuals.constrained_force,
+        residuals.energy,
+        residuals.constraint,
+    ];
+    let expected = unit.values().vector(&key("residuals"));
+    for (found, expected) in residuals.iter().zip(&expected) {
+        assert!((found - expected).abs() <= force, "{found:e} {expected:e}");
+    }
+}
+
+#[test]
+fn searches_with_a_free_duration() {
+    let values = values();
+    let mut unit = Unit::new("ArcTailOptimizer", &values, 1e-10);
+    let options = ArcSearchOptions::free_duration()
+        .with_full_stationarity(false)
+        .with_force_tolerance(2e-9)
+        .with_energy_tolerance(2e-11)
+        .with_maximum_step(0.2);
+    for d in [1, 2] {
+        let key = format!("free.{d}");
+        let start = values.rows(&format!("{key}.seed"));
+        let n = start.len();
+        let mut cuts = Array2::zeros((n * d, 2));
+        cuts[(0, 0)] = 1.0;
+        cuts[((n - 1) * d, 1)] = 1.0;
+        let target = Array1::from_elem(2, values.number("free.radius"));
+        let action = ArcTailAction::new(
+            well(d).view(),
+            values.number("free.period"),
+            values.number("hbar"),
+            vec![1.0 / (n - 1) as f64; n - 1],
+        );
+        let found = optimize_arc(
+            &action.unwrap(),
+            &start,
+            values.number("free.duration"),
+            &ArcConstraints::new(cuts, target).unwrap(),
+            &Surface { products: d == 2 },
+            &options,
+            |_| (),
+        );
+        check_search(&mut unit, &key, &found.unwrap(), 2e-9);
+    }
+}
+
+#[test]
+fn searches_at_fixed_times() {
+    let values = values();
+    let mut unit = Unit::new("FixedTimeArc", &values, 1e-10);
+    let options = ArcSearchOptions::fixed_duration().with_force_tolerance(1e-10);
+    let positive = options.with_quadrature(ArcQuadrature::Positive);
+    for d in [1, 2] {
+        let key = format!("fixed.{d}");
+        let start = values.rows(&format!("{key}.seed"));
+        let broad = values.rows(&format!("{key}.broad_seed"));
+        let normal = values.matrix(&format!("{key}.normal"));
+        let phase = ArcConstraints::new(normal, array![0.0]).unwrap();
+        let shares = vec![1.0 / (start.len() - 1) as f64; start.len() - 1];
+        let action = ArcTailAction::new(
+            well(d).view(),
+            values.number("fixed.period"),
+            values.number("fixed.hbar"),
+            shares,
+        );
+        let action = action.unwrap();
+        for (name, path, options) in [
+            ("residual", &start, options),
+            ("positive", &start, positive),
+            ("contracted", &broad, options),
+            ("trust", &broad, options.with_maximum_displacement(0.05)),
+            ("index_one", &broad, options.with_index_one(true)),
+            ("reflected", &start, positive.with_reflection_even(true)),
+            ("force_gradient", &start, options.with_force_gradient(true)),
+        ] {
+            let found = optimize_arc(
+                &action,
+                path,
+                values.number("fixed.duration"),
+                &phase,
+                &Surface { products: true },
+                &options,
+                |_| (),
+            );
+            check_search(&mut unit, &format!("{key}.{name}"), &found.unwrap(), 1e-10);
+        }
+    }
+}
+
+#[test]
+fn reflected_paths() {
+    let values = values();
+    let mut unit = Unit::new("ReflectionEvenBand", &values, 1e-15);
+    let mut path = values.rows("reflection.path");
+    let moved = reflect_outgoing(&mut path).unwrap();
+    unit.number("reflection.outgoing.correction", moved);
+    unit.check("reflection.outgoing.path", path.iter().flatten());
+    let mut path = values.rows("reflection.path");
+    let moved = average_reflection(&mut path).unwrap();
+    unit.number("reflection.averaged.correction", moved);
+    unit.check("reflection.averaged.path", path.iter().flatten());
 }
 
 #[test]

@@ -73,6 +73,10 @@ impl<'a> Unit<'a> {
         }
     }
 
+    pub fn values(&self) -> &'a Reference {
+        self.values
+    }
+
     /// Every entry of `actual` against the value `key`, in units of the
     /// value's largest entry.
     pub fn check<'v>(&mut self, key: &str, actual: impl IntoIterator<Item = &'v f64>) {
