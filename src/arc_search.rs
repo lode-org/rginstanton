@@ -9,7 +9,7 @@
 //! the loop in time; its force vanishes at the solution.
 //!
 //! Every accepted state is made of values of the surface alone. The Hessians
-//! of [`ArcSurface::search_hessians`] may come from a model, because they only
+//! of [`PathSurface::search_hessians`] may come from a model, because they only
 //! propose steps: a step is kept when the forces of the surface decrease. The
 //! force-gradient correction ([`ArcForceGradient`]) needs Hessian-vector
 //! products of the surface itself and never takes them from the search
@@ -23,7 +23,7 @@
 //! ```
 //! use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array};
 //! use rginstanton::{
-//!     ArcConstraints, ArcSearchOptions, ArcSurface, ArcTailAction, PointSurface, SaddleError,
+//!     ArcSearchOptions, ArcTailAction, PathConstraints, PathSurface, PointSurface, SaddleError,
 //!     optimize_arc,
 //! };
 //!
@@ -34,7 +34,7 @@
 //!         Ok((0.5 * q * q * (1.0 - q), array![q - 1.5 * q * q]))
 //!     }
 //! }
-//! impl ArcSurface for Cubic {
+//! impl PathSurface for Cubic {
 //!     fn search_hessians(&self, q: ArrayView2<f64>) -> Result<Vec<Array2<f64>>, SaddleError> {
 //!         Ok(q.iter().map(|q| array![[1.0 - 3.0 * q]]).collect())
 //!     }
@@ -51,33 +51,26 @@
 //! let shares = vec![1.0 / (nodes - 1) as f64; nodes - 1];
 //! let action = ArcTailAction::new(array![[1.0]].view(), 150.0, 0.05, shares)?;
 //! let options = ArcSearchOptions::fixed_duration().with_force_gradient(true);
-//! let phase = ArcConstraints::new(phase, array![0.0])?;
+//! let phase = PathConstraints::new(phase, array![0.0])?;
 //! let found = optimize_arc(&action, &start, arc, &phase, &Cubic, &options, |_| ())?;
 //! assert!(found.converged());
 //! assert!((found.state.evaluation.action - 8.0 / 15.0).abs() < 1e-3);
 //! # Ok::<(), SaddleError>(())
 //! ```
 
-use ndarray::{Array1, Array2, ArrayView2};
+use ndarray::{Array1, Array2};
 
-use crate::PointSurface;
-use crate::arc_newton::{ArcConstraints, ArcDuration, constrained_step, index_one_kernel};
+use crate::arc_newton::{ArcDuration, constrained_step, index_one_kernel};
 use crate::arc_tail::{ArcQuadrature, ArcTailAction, ArcTailEvaluation};
 use crate::cyclic_chain::CyclicChain;
 use crate::error::SaddleError;
-use crate::force_gradient::{ArcForceGradient, HessianDifferences, evaluate_points, stacked};
-use crate::gaussian_segment::{require_symmetric, symmetrized};
+use crate::force_gradient::{ArcForceGradient, HessianDifferences};
+use crate::gaussian_segment::symmetrized;
 use crate::harmonic_reference::PotentialEvaluation;
-
-/// A surface in the coordinates of an [`ArcTailAction`]: mass-weighted and
-/// relative to the centre of the well, with energies above its bottom.
-pub trait ArcSurface: PointSurface {
-    /// A Hessian for each row of `points`, used to propose steps. It may be
-    /// that of a model; the search converges on the values of the surface
-    /// whatever it is.
-    fn search_hessians(&self, points: ArrayView2<'_, f64>)
-    -> Result<Vec<Array2<f64>>, SaddleError>;
-}
+use crate::path_search::{
+    PathConstraints, PathSearchCounts, PathSearchStatus, PathSurface, evaluate_points, hessians_at,
+    largest_norm, norm,
+};
 
 /// Tolerances, step limits and variants of [`optimize_arc`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -233,20 +226,6 @@ pub struct ArcResiduals {
     pub constraint: f64,
 }
 
-/// Work done by a search.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ArcSearchCounts {
-    /// Points at which the surface was evaluated.
-    pub evaluations: usize,
-    /// Batches in which they were evaluated.
-    pub batches: usize,
-    pub search_hessians: usize,
-    /// Hessian-vector products of the surface, analytic or not.
-    pub hessian_actions: usize,
-    /// Accepted steps.
-    pub steps: usize,
-}
-
 /// One accepted loop of a search.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ArcState {
@@ -259,41 +238,20 @@ pub struct ArcState {
     pub force_gradient: Option<ArcForceGradient>,
     pub residuals: ArcResiduals,
     /// Work until this state was found.
-    pub counts: ArcSearchCounts,
-}
-
-/// Why a search ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ArcSearchStatus {
-    Converged,
-    IterationLimit,
-    /// No fraction of the last step lowered the residuals.
-    NoDescent,
-    /// The path reached `maximum_displacement`.
-    TrustBoundary,
-    /// The equations of a step could not be solved.
-    Unresolved(String),
+    pub counts: PathSearchCounts,
 }
 
 /// The last accepted loop of a search and the reason it is the last.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ArcSearch {
     pub state: ArcState,
-    pub status: ArcSearchStatus,
+    pub status: PathSearchStatus,
 }
 
 impl ArcSearch {
     pub fn converged(&self) -> bool {
-        self.status == ArcSearchStatus::Converged
+        self.status == PathSearchStatus::Converged
     }
-}
-
-fn norm(v: &Array1<f64>) -> f64 {
-    v.dot(v).sqrt()
-}
-
-fn largest_norm<'a>(points: impl IntoIterator<Item = &'a Array1<f64>>) -> f64 {
-    points.into_iter().map(norm).fold(0.0, f64::max)
 }
 
 /// The largest distance between corresponding points.
@@ -367,12 +325,12 @@ pub fn average_reflection(path: &mut [Array1<f64>]) -> Result<f64, SaddleError> 
 /// What the steps of one search share.
 struct Search<'a, S: ?Sized> {
     action: &'a ArcTailAction,
-    constraints: &'a ArcConstraints,
+    constraints: &'a PathConstraints,
     surface: &'a S,
     options: &'a ArcSearchOptions,
     /// The first path on the constraint planes.
     centre: Vec<Array1<f64>>,
-    counts: ArcSearchCounts,
+    counts: PathSearchCounts,
 }
 
 /// Find a stationary loop near `initial`, which has one node more than
@@ -381,11 +339,11 @@ struct Search<'a, S: ?Sized> {
 /// `observe` sees the first state and every accepted one, for a checkpoint
 /// or a log. A search that ends early returns its last state with the
 /// reason; an error is one of the surface or of the input.
-pub fn optimize_arc<S: ArcSurface + ?Sized>(
+pub fn optimize_arc<S: PathSurface + ?Sized>(
     action: &ArcTailAction,
     initial: &[Array1<f64>],
     arc_duration: f64,
-    constraints: &ArcConstraints,
+    constraints: &PathConstraints,
     surface: &S,
     options: &ArcSearchOptions,
     mut observe: impl FnMut(&ArcState),
@@ -410,7 +368,7 @@ pub fn optimize_arc<S: ArcSurface + ?Sized>(
         surface,
         options,
         centre: initial.to_vec(),
-        counts: ArcSearchCounts::default(),
+        counts: PathSearchCounts::default(),
     };
     if options.reflection_even {
         search.require_reflection()?;
@@ -420,7 +378,7 @@ pub fn optimize_arc<S: ArcSurface + ?Sized>(
     search.centre.clone_from(&path);
     let mut state = search.measure(path, arc_duration)?;
     observe(&state);
-    let mut status = ArcSearchStatus::IterationLimit;
+    let mut status = PathSearchStatus::IterationLimit;
     for _ in 0..options.maximum_iterations {
         if options.accepts(&state.residuals) {
             break;
@@ -435,13 +393,13 @@ pub fn optimize_arc<S: ArcSurface + ?Sized>(
         observe(&state);
     }
     if options.accepts(&state.residuals) {
-        status = ArcSearchStatus::Converged;
+        status = PathSearchStatus::Converged;
     }
     state.counts = search.counts;
     Ok(ArcSearch { state, status })
 }
 
-impl<S: ArcSurface + ?Sized> Search<'_, S> {
+impl<S: PathSurface + ?Sized> Search<'_, S> {
     /// Whether the first path, the shares and the constraints change into
     /// themselves when the loop is run backwards.
     fn require_reflection(&self) -> Result<(), SaddleError> {
@@ -566,19 +524,8 @@ impl<S: ArcSurface + ?Sized> Search<'_, S> {
     }
 
     fn search_hessians(&mut self, points: &[Array1<f64>]) -> Result<Vec<Array2<f64>>, SaddleError> {
-        let hessians = self.surface.search_hessians(stacked(points).view())?;
         self.counts.search_hessians += points.len();
-        if hessians.len() != points.len() {
-            return Err(SaddleError::Shape(format!(
-                "{} search Hessians for {} points",
-                hessians.len(),
-                points.len()
-            )));
-        }
-        for hessian in &hessians {
-            require_symmetric(hessian.view(), "search Hessian")?;
-        }
-        Ok(hessians)
+        hessians_at(self.surface, points)
     }
 
     /// The loop of `state` with the links of the search Hessians.
@@ -672,12 +619,12 @@ impl<S: ArcSurface + ?Sized> Search<'_, S> {
     fn advance(
         &mut self,
         state: &ArcState,
-    ) -> Result<Result<ArcState, ArcSearchStatus>, SaddleError> {
+    ) -> Result<Result<ArcState, PathSearchStatus>, SaddleError> {
         let options = self.options;
         if separation(&state.path, &self.centre)
             >= options.maximum_displacement * (1.0 - 64.0 * f64::EPSILON)
         {
-            return Ok(Err(ArcSearchStatus::TrustBoundary));
+            return Ok(Err(PathSearchStatus::TrustBoundary));
         }
         let quadratic = self.quadratic(state)?;
         let links = &quadratic.fluctuation_segments;
@@ -686,10 +633,10 @@ impl<S: ArcSurface + ?Sized> Search<'_, S> {
         let solve = |chain: &CyclicChain<'_>| {
             constrained_step(
                 chain,
-                &quadratic,
+                &quadratic.gradient,
+                options.duration.row(&quadratic),
                 normals,
                 correction.view(),
-                options.duration,
             )
         };
         let step = CyclicChain::new(links, None, Some(normals)).and_then(|chain| {
@@ -715,7 +662,7 @@ impl<S: ArcSurface + ?Sized> Search<'_, S> {
                 let next = self.measure(path, state.arc_duration)?;
                 return Ok(Ok(self.accept(next)));
             }
-            Err(error) => return Ok(Err(ArcSearchStatus::Unresolved(error.to_string()))),
+            Err(error) => return Ok(Err(PathSearchStatus::Unresolved(error.to_string()))),
         };
         let longest = largest_norm(&step.displacement);
         let mut scale = if longest > options.maximum_step {
@@ -746,15 +693,16 @@ impl<S: ArcSurface + ?Sized> Search<'_, S> {
             }
             scale *= 0.5;
         }
-        Ok(Err(ArcSearchStatus::NoDescent))
+        Ok(Err(PathSearchStatus::NoDescent))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::arc_newton::{blocks, flat};
-    use ndarray::{ArrayView1, Axis, array};
+    use crate::PointSurface;
+    use crate::path_search::{blocks, flat, stacked};
+    use ndarray::{ArrayView1, ArrayView2, Axis, array};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// `q^2 (1 - q) / 2`, alone or with a stiff harmonic mode. The search
@@ -812,7 +760,7 @@ mod tests {
         }
     }
 
-    impl ArcSurface for Cubic {
+    impl PathSurface for Cubic {
         fn search_hessians(
             &self,
             points: ArrayView2<'_, f64>,
@@ -844,7 +792,7 @@ mod tests {
     }
 
     /// The phase of the loop: orthogonal to the velocity of the bounce.
-    fn phase(nodes: usize, d: usize) -> ArcConstraints {
+    fn phase(nodes: usize, d: usize) -> PathConstraints {
         let mut normal = Array1::<f64>::zeros(nodes * d);
         for j in 0..nodes / 2 {
             let t = ARC * (j as f64 / (nodes - 1) as f64 - 0.5);
@@ -853,7 +801,7 @@ mod tests {
             normal[(nodes - 1 - j) * d] = -value;
         }
         let normal = &normal / normal.dot(&normal).sqrt();
-        ArcConstraints::new(normal.insert_axis(Axis(1)), array![0.0]).unwrap()
+        PathConstraints::new(normal.insert_axis(Axis(1)), array![0.0]).unwrap()
     }
 
     fn action(surface: &Cubic, nodes: usize) -> ArcTailAction {
@@ -987,7 +935,7 @@ mod tests {
         let mut normals = Array2::zeros((nodes, 2));
         normals[(0, 0)] = 1.0;
         normals[(nodes - 1, 1)] = 1.0;
-        let cuts = ArcConstraints::new(normals, array![radius, radius]).unwrap();
+        let cuts = PathConstraints::new(normals, array![radius, radius]).unwrap();
         optimize_arc(
             &action(surface, nodes),
             &seed(nodes, 1, 1.0),
@@ -1058,7 +1006,7 @@ mod tests {
             assert!(difference.abs() < 1e-13);
         }
         let nodes = 65;
-        let attempt = |path: &[Array1<f64>], constraints: &ArcConstraints| {
+        let attempt = |path: &[Array1<f64>], constraints: &PathConstraints| {
             optimize_arc(
                 &action(&surface, nodes),
                 path,
@@ -1074,9 +1022,9 @@ mod tests {
         assert!(attempt(&skewed, &phase(nodes, 2)).is_err());
         let even = flat(&seed(nodes, 2, 1.0));
         let even = (&even / even.dot(&even).sqrt()).insert_axis(Axis(1));
-        let even = ArcConstraints::new(even, array![0.0]).unwrap();
+        let even = PathConstraints::new(even, array![0.0]).unwrap();
         assert!(attempt(&seed(nodes, 2, 1.0), &even).is_err());
-        let off = ArcConstraints::new(phase(nodes, 2).normals().clone(), array![0.1]).unwrap();
+        let off = PathConstraints::new(phase(nodes, 2).normals().clone(), array![0.1]).unwrap();
         assert!(attempt(&seed(nodes, 2, 1.0), &off).is_err());
     }
 
@@ -1098,7 +1046,7 @@ mod tests {
     fn a_search_says_why_it_stopped() {
         let surface = Cubic::new(None);
         let limited = run(&surface, 65, 1.5, &tight().with_maximum_iterations(1));
-        assert_eq!(limited.status, ArcSearchStatus::IterationLimit);
+        assert_eq!(limited.status, PathSearchStatus::IterationLimit);
         assert_eq!(limited.state.counts.steps, 1);
         let radius = 0.05;
         let held = run(
@@ -1107,13 +1055,13 @@ mod tests {
             1.5,
             &tight().with_maximum_displacement(radius),
         );
-        assert_eq!(held.status, ArcSearchStatus::TrustBoundary);
+        assert_eq!(held.status, PathSearchStatus::TrustBoundary);
         let start = seed(65, 1, 1.5);
         let distance = separation(&held.state.path, &start);
         assert!((distance - radius).abs() < 1e-12, "{distance}");
         // A tolerance below the rounding of the forces cannot be met.
         let strict = run(&surface, 65, 1.0, &tight().with_force_tolerance(1e-18));
-        assert_eq!(strict.status, ArcSearchStatus::NoDescent);
+        assert_eq!(strict.status, PathSearchStatus::NoDescent);
         let done = run(&surface, 65, 1.0, &tight());
         let mut seen = Vec::new();
         let again = optimize_arc(

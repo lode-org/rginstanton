@@ -14,90 +14,13 @@
 //!
 //! [`CyclicChain`]: crate::CyclicChain
 
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, s};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 
 use crate::arc_tail::ArcTailEvaluation;
 use crate::cyclic_chain::CyclicChain;
 use crate::error::SaddleError;
-use crate::gaussian_segment::{GaussianSegment, exceeds, frobenius};
-
-/// Linear conditions `N^T q = target` on the nodes of a loop.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ArcConstraints {
-    normals: Array2<f64>,
-    target: Array1<f64>,
-}
-
-impl ArcConstraints {
-    /// `normals` has one column per condition over all coordinates, node by
-    /// node, orthonormal to `1e-10`.
-    pub fn new(normals: Array2<f64>, target: Array1<f64>) -> Result<Self, SaddleError> {
-        let count = normals.ncols();
-        if count == 0 || count > normals.nrows() || target.len() != count {
-            return Err(SaddleError::Shape(format!(
-                "{} targets for {count} constraints on {} coordinates",
-                target.len(),
-                normals.nrows()
-            )));
-        }
-        if normals.iter().chain(&target).any(|v| !v.is_finite()) {
-            return Err(SaddleError::NonFinite("arc constraints"));
-        }
-        let defect = normals.t().dot(&normals) - Array2::<f64>::eye(count);
-        if exceeds(frobenius(defect.view()), 1e-10) {
-            return Err(SaddleError::Invalid(
-                "arc constraints must be jointly orthonormal".into(),
-            ));
-        }
-        Ok(Self { normals, target })
-    }
-
-    pub fn normals(&self) -> &Array2<f64> {
-        &self.normals
-    }
-
-    pub fn target(&self) -> &Array1<f64> {
-        &self.target
-    }
-
-    /// `target - N^T q`: what a step still has to correct.
-    pub fn defect(&self, q: &[Array1<f64>]) -> Array1<f64> {
-        &self.target - &self.normals.t().dot(&flat(q))
-    }
-
-    /// Move `q` onto the planes along their normals.
-    pub fn enforce(&self, q: &mut [Array1<f64>]) {
-        let shifts = blocks(&self.normals.dot(&self.defect(q)), q.len());
-        for (point, shift) in q.iter_mut().zip(&shifts) {
-            *point += shift;
-        }
-    }
-
-    /// The point of the planes closest to the origin, node by node.
-    pub(crate) fn origin(&self, nodes: usize) -> Vec<Array1<f64>> {
-        blocks(&self.normals.dot(&self.target), nodes)
-    }
-
-    /// `v` without its components along the normals.
-    pub(crate) fn tangent(&self, v: &[Array1<f64>]) -> Vec<Array1<f64>> {
-        let v_flat = flat(v);
-        let along = self.normals.dot(&self.normals.t().dot(&v_flat));
-        blocks(&(v_flat - along), v.len())
-    }
-}
-
-/// The coordinates of all nodes in one vector.
-pub(crate) fn flat(q: &[Array1<f64>]) -> Array1<f64> {
-    q.iter().flatten().copied().collect()
-}
-
-/// The inverse of [`flat`].
-pub(crate) fn blocks(q: &Array1<f64>, nodes: usize) -> Vec<Array1<f64>> {
-    let d = q.len() / nodes;
-    (0..nodes)
-        .map(|j| q.slice(s![j * d..(j + 1) * d]).to_owned())
-        .collect()
-}
+use crate::gaussian_segment::{GaussianSegment, exceeds};
+use crate::path_search::{blocks, flat};
 
 /// Whether the arc duration is solved for together with the nodes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -132,26 +55,53 @@ pub fn arc_newton_step(
     duration: ArcDuration,
 ) -> Result<ArcNewtonStep, SaddleError> {
     let chain = CyclicChain::new(&state.fluctuation_segments, None, Some(normals))?;
-    constrained_step(&chain, state, normals, correction, duration)
+    constrained_step(
+        &chain,
+        &state.gradient,
+        duration.row(state),
+        normals,
+        correction,
+    )
 }
 
-/// [`arc_newton_step`] with the factored links of `state`, or with those of
-/// a shifted search matrix.
+/// The row of the arc duration in the equations of a step.
+pub(crate) struct DurationRow<'a> {
+    gradient: f64,
+    hessian: f64,
+    cross: &'a [Array1<f64>],
+}
+
+impl ArcDuration {
+    /// The row of `state`, when its duration is free.
+    pub(crate) fn row(self, state: &ArcTailEvaluation) -> Option<DurationRow<'_>> {
+        (self == Self::Free).then(|| DurationRow {
+            gradient: state.duration_gradient,
+            hessian: state.duration_hessian,
+            cross: &state.duration_cross_gradient,
+        })
+    }
+}
+
+/// The step on the planes `N^T dq = correction` to the stationary point of
+/// the quadratic with the factored matrix `chain` and the nodal `gradient`,
+/// together with the arc duration when it has a row.
 pub(crate) fn constrained_step(
     chain: &CyclicChain<'_>,
-    state: &ArcTailEvaluation,
+    gradient: &[Array1<f64>],
+    duration: Option<DurationRow<'_>>,
     normals: ArrayView2<'_, f64>,
     correction: ArrayView1<'_, f64>,
-    duration: ArcDuration,
 ) -> Result<ArcNewtonStep, SaddleError> {
-    let gradient = flat(&state.gradient);
-    let cross = flat(&state.duration_cross_gradient);
+    let nodes = gradient.len();
+    let gradient = flat(gradient);
     let total = normals.nrows();
-    if gradient.len() != total || cross.len() != total || correction.len() != normals.ncols() {
+    let crossed = duration.as_ref().map_or(total, |row| {
+        row.cross.iter().map(Array1::len).sum::<usize>()
+    });
+    if gradient.len() != total || crossed != total || correction.len() != normals.ncols() {
         return Err(SaddleError::Shape(format!(
-            "arc gradients of {} and {} coordinates and {} corrections for {} constraints on {total}",
+            "path gradients of {} and {crossed} coordinates and {} corrections for {} constraints on {total}",
             gradient.len(),
-            cross.len(),
             correction.len(),
             normals.ncols()
         )));
@@ -163,50 +113,51 @@ pub(crate) fn constrained_step(
     };
     let particular = normals.dot(&correction);
     let source = -&gradient - &apply(&particular)?;
-    let free = duration == ArcDuration::Free;
-    let mut sources = Array2::zeros((total, 1 + usize::from(free)));
+    let mut sources = Array2::zeros((total, 1 + usize::from(duration.is_some())));
     sources.column_mut(0).assign(&source);
-    if free {
-        sources.column_mut(1).assign(&cross);
+    if let Some(row) = &duration {
+        sources.column_mut(1).assign(&flat(row.cross));
     }
     let solved = chain.solve(sources.view())?;
     let mut step = &particular + &solved.values.column(0);
     let mut multipliers = solved.multipliers.column(0).to_owned();
     let mut change = 0.0;
     let mut duration_schur = None;
-    if free {
+    if let Some(row) = &duration {
+        let cross = sources.column(1);
         let contraction = cross.dot(&solved.values.column(1));
-        let schur = state.duration_hessian - contraction;
-        let roundoff = 128.0 * f64::EPSILON * (state.duration_hessian.abs() + contraction.abs());
+        let schur = row.hessian - contraction;
+        let roundoff = 128.0 * f64::EPSILON * (row.hessian.abs() + contraction.abs());
         if !schur.is_finite() || schur.abs() <= roundoff {
             return Err(SaddleError::Solver(
                 "the arc duration has no resolved curvature once the nodes relax".into(),
             ));
         }
-        change = (-state.duration_gradient - cross.dot(&step)) / schur;
+        change = (-row.gradient - cross.dot(&step)) / schur;
         step.scaled_add(-change, &solved.values.column(1));
         multipliers.scaled_add(-change, &solved.multipliers.column(1));
         duration_schur = Some(schur);
     }
-    let along_nodes = apply(&step)? + &cross * change + normals.dot(&multipliers) + &gradient;
+    let mut along_nodes = apply(&step)? + normals.dot(&multipliers) + &gradient;
     let mut size = gradient.dot(&gradient);
-    let mut residual = along_nodes.dot(&along_nodes);
-    if free {
-        let along_duration =
-            cross.dot(&step) + state.duration_hessian * change + state.duration_gradient;
-        size += state.duration_gradient.powi(2);
-        residual += along_duration.powi(2);
+    let mut along_duration = 0.0;
+    if let Some(row) = &duration {
+        let cross = sources.column(1);
+        along_nodes.scaled_add(change, &cross);
+        along_duration = cross.dot(&step) + row.hessian * change + row.gradient;
+        size += row.gradient.powi(2);
     }
+    let residual = along_nodes.dot(&along_nodes) + along_duration.powi(2);
     let equation = residual.sqrt() / size.sqrt().max(1.0);
     let defect = normals.t().dot(&step) - correction;
     let defect = defect.dot(&defect).sqrt();
     if exceeds(equation, 1e-8) || exceeds(defect, 1e-10) {
         return Err(SaddleError::Solver(format!(
-            "the arc step misses its equations by {equation:e} and its constraints by {defect:e}"
+            "the path step misses its equations by {equation:e} and its constraints by {defect:e}"
         )));
     }
     Ok(ArcNewtonStep {
-        displacement: blocks(&step, state.gradient.len()),
+        displacement: blocks(&step, nodes),
         multipliers,
         duration: change,
         duration_schur,
@@ -356,7 +307,8 @@ mod tests {
     use crate::arc_tail::ArcTailAction;
     use crate::exact_eigh;
     use crate::harmonic_reference::PotentialEvaluation;
-    use ndarray::array;
+    use crate::path_search::PathConstraints;
+    use ndarray::{array, s};
 
     fn well() -> Array2<f64> {
         array![[2.0, 0.3], [0.3, 5.0]]
@@ -391,12 +343,12 @@ mod tests {
     }
 
     /// Two orthonormal conditions, the first on the end nodes.
-    fn constraints(target: Array1<f64>) -> ArcConstraints {
+    fn constraints(target: Array1<f64>) -> PathConstraints {
         let mut normals = Array2::zeros((8, 2));
         normals[(0, 0)] = 0.6;
         normals[(6, 0)] = 0.8;
         normals[(3, 1)] = 1.0;
-        ArcConstraints::new(normals, target).unwrap()
+        PathConstraints::new(normals, target).unwrap()
     }
 
     /// The bordered matrix of the step, written out: nodes, then the
@@ -453,35 +405,6 @@ mod tests {
                 let ratio = with * without * (log_with - log_without).exp();
                 assert!((schur / ratio - 1.0).abs() < 1e-11, "{schur} {ratio}");
             }
-        }
-    }
-
-    #[test]
-    fn the_constraint_planes_are_met_and_split_off() {
-        let (mut q, state) = state();
-        let planes = constraints(array![0.1, 0.15]);
-        planes.enforce(&mut q);
-        assert!(planes.defect(&q).iter().all(|v| v.abs() < 1e-15));
-        let origin = planes.origin(4);
-        assert!(planes.defect(&origin).iter().all(|v| v.abs() < 1e-15));
-        assert!((flat(&origin).dot(&flat(&origin)) - 0.01 - 0.0225).abs() < 1e-15);
-        let tangent = flat(&planes.tangent(&state.gradient));
-        assert!(
-            planes
-                .normals()
-                .t()
-                .dot(&tangent)
-                .iter()
-                .all(|v| v.abs() < 1e-14)
-        );
-        assert!((tangent.dot(&(flat(&state.gradient) - &tangent))).abs() < 1e-13);
-        for (normals, target) in [
-            (Array2::zeros((8, 0)), array![]),
-            (Array2::zeros((8, 1)), array![0.0]),
-            (Array2::eye(8), array![0.0]),
-            (Array2::from_elem((1, 1), f64::NAN), array![0.0]),
-        ] {
-            assert!(ArcConstraints::new(normals, target).is_err());
         }
     }
 

@@ -34,6 +34,7 @@ use crate::arc_tail::{ArcTailAction, ArcTailEvaluation};
 use crate::error::SaddleError;
 use crate::gaussian_segment::{GaussianSegment, exact_segment, require_symmetric};
 use crate::harmonic_reference::PotentialEvaluation;
+use crate::path_search::evaluate_points;
 
 /// What the correction adds to the potential at one node.
 #[derive(Debug, Clone, PartialEq)]
@@ -146,44 +147,6 @@ pub struct ArcForceGradient {
     /// Estimated error of the largest corrected force; zero for the products
     /// of the surface itself.
     pub force_error: f64,
-}
-
-pub(crate) fn stacked(points: &[Array1<f64>]) -> Array2<f64> {
-    let columns = points.first().map_or(0, Array1::len);
-    let mut out = Array2::zeros((points.len(), columns));
-    for (mut row, point) in out.rows_mut().into_iter().zip(points) {
-        row.assign(point);
-    }
-    out
-}
-
-/// The surface at every point, with the dimensions checked.
-pub(crate) fn evaluate_points<S: PointSurface + ?Sized>(
-    surface: &S,
-    points: &[Array1<f64>],
-) -> Result<Vec<PotentialEvaluation>, SaddleError> {
-    let values = surface.eval_batch(stacked(points).view())?;
-    if values.len() != points.len()
-        || values
-            .iter()
-            .zip(points)
-            .any(|((_, gradient), point)| gradient.len() != point.len())
-    {
-        return Err(SaddleError::Shape(format!(
-            "the surface does not return one gradient for each of {} points",
-            points.len()
-        )));
-    }
-    if values
-        .iter()
-        .any(|(energy, gradient)| !energy.is_finite() || gradient.iter().any(|v| !v.is_finite()))
-    {
-        return Err(SaddleError::NonFinite("surface along an arc"));
-    }
-    Ok(values
-        .into_iter()
-        .map(|(energy, gradient)| PotentialEvaluation { energy, gradient })
-        .collect())
 }
 
 impl ArcForceGradient {

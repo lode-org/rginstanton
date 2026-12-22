@@ -25,18 +25,19 @@ pub mod lineb;
 pub mod loop_rate;
 pub mod mass_metric;
 pub mod path_correction;
+pub mod path_search;
 pub mod segment_chain;
 mod sparse_hessian;
 pub mod spectral_determinant;
 pub use arc_newton::{
-    ArcConstraints, ArcDuration, ArcNewtonStep, IndexOneKernel, arc_newton_step, index_one_kernel,
+    ArcDuration, ArcNewtonStep, IndexOneKernel, arc_newton_step, index_one_kernel,
 };
 pub use arc_path::{
     ArcPath, FixedEnergyTrajectory, PathFrame, PathGeometry, TrajectoryPoint, arc_at_time,
 };
 pub use arc_search::{
-    ArcResiduals, ArcSearch, ArcSearchCounts, ArcSearchOptions, ArcSearchStatus, ArcState,
-    ArcSurface, average_reflection, optimize_arc, reflect_outgoing,
+    ArcResiduals, ArcSearch, ArcSearchOptions, ArcState, average_reflection, optimize_arc,
+    reflect_outgoing,
 };
 pub use arc_tail::{ArcQuadrature, ArcTailAction, ArcTailEvaluation};
 #[cfg(feature = "faer")]
@@ -68,6 +69,7 @@ pub use loop_rate::{
 };
 pub use mass_metric::{MassMetric, MetricCovector, MetricPoint, MetricTangent};
 pub use path_correction::{HarmonicLoop, HarmonicPathCorrection, PointCurvature};
+pub use path_search::{PathConstraints, PathSearchCounts, PathSearchStatus, PathSurface};
 pub use rgmin::laplace_quad::{DynamicTier, LaplaceQuadEstimate, LaplaceQuadOptions};
 #[cfg(test)]
 pub(crate) use rgsaddle::{IrcConfig, IrcDirection, IrcKind, IrcSession};

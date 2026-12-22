@@ -1,9 +1,9 @@
 //! Arcs closed by one harmonic link: their actions, searches and rates.
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array};
 use rginstanton::{
-    ArcConstraints, ArcDuration, ArcForceGradient, ArcQuadrature, ArcSearch, ArcSearchOptions,
-    ArcSurface, ArcTailAction, ArcTailEvaluation, GaussianSegment, HarmonicLoop,
-    HarmonicPathCorrection, HarmonicTurningTail, HessianDifferences, PointCurvature, PointSurface,
+    ArcDuration, ArcForceGradient, ArcQuadrature, ArcSearch, ArcSearchOptions, ArcTailAction,
+    ArcTailEvaluation, GaussianSegment, HarmonicLoop, HarmonicPathCorrection, HarmonicTurningTail,
+    HessianDifferences, PathConstraints, PathSurface, PointCurvature, PointSurface,
     PotentialEvaluation, SaddleError, arc_newton_step, average_reflection, index_one_kernel,
     linear_potential_action, optimize_arc, reference_force_gradient_quadratic, reflect_outgoing,
 };
@@ -71,7 +71,7 @@ impl PointSurface for Surface {
     }
 }
 
-impl ArcSurface for Surface {
+impl PathSurface for Surface {
     fn search_hessians(&self, q: ArrayView2<f64>) -> Result<Vec<Array2<f64>>, SaddleError> {
         let rows = q.rows().into_iter();
         Ok(rows.map(|q| curvature(&q.to_owned())).collect())
@@ -337,7 +337,7 @@ fn searches_with_a_free_duration() {
             &action.unwrap(),
             &start,
             values.number("free.duration"),
-            &ArcConstraints::new(cuts, target).unwrap(),
+            &PathConstraints::new(cuts, target).unwrap(),
             &Surface { products: d == 2 },
             &options,
             |_| (),
@@ -367,7 +367,7 @@ fn fixed_search(
         &action,
         &path,
         values.number("fixed.duration"),
-        &ArcConstraints::new(normal, array![0.0]).unwrap(),
+        &PathConstraints::new(normal, array![0.0]).unwrap(),
         &Surface { products: true },
         options,
         |_| (),

@@ -439,9 +439,9 @@ impl ArcState {
 mod tests {
     use super::*;
     use crate::PointSurface;
-    use crate::arc_newton::ArcConstraints;
-    use crate::arc_search::{ArcSearchOptions, ArcSurface, optimize_arc, reflect_outgoing};
+    use crate::arc_search::{ArcSearchOptions, optimize_arc, reflect_outgoing};
     use crate::gaussian_segment::GaussianSegment;
+    use crate::path_search::{PathConstraints, PathSurface};
     use ndarray::array;
     use rgsafemath_core::erfc_certified;
     use std::f64::consts::PI;
@@ -805,7 +805,7 @@ mod tests {
         }
     }
 
-    impl ArcSurface for Cubic {
+    impl PathSurface for Cubic {
         fn search_hessians(
             &self,
             points: ArrayView2<'_, f64>,
@@ -828,7 +828,7 @@ mod tests {
         reflect_outgoing(&mut path).unwrap();
         let slope = Array1::from_shape_fn(nodes, |j| -height(j) * half(j).tanh());
         let normal = &slope / slope.dot(&slope).sqrt();
-        let phase = ArcConstraints::new(normal.insert_axis(Axis(1)), array![0.0]).unwrap();
+        let phase = PathConstraints::new(normal.insert_axis(Axis(1)), array![0.0]).unwrap();
         let options = options.with_force_tolerance(1e-10);
         let found = optimize_arc(&action, &path, arc, &phase, &Cubic, &options, |_| ()).unwrap();
         assert!(found.converged(), "{:?}", found.status);
