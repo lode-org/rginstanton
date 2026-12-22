@@ -66,15 +66,28 @@ impl CyclicDeterminant {
     /// `-log |det| / 2 - k log(2 pi hbar) / 2` for `k` constraints. Without
     /// constraints this is the trace of the propagator.
     pub fn log_density(&self, reduced_planck: f64) -> Result<f64, SaddleError> {
+        self.log_gaussian(reduced_planck, 0)
+    }
+
+    /// As [`Self::log_density`] with the magnitude of the determinant, for a
+    /// loop with exactly `unstable` negative directions.
+    pub(crate) fn log_gaussian(
+        &self,
+        reduced_planck: f64,
+        unstable: usize,
+    ) -> Result<f64, SaddleError> {
         require_reduced_planck(reduced_planck)?;
+        let signs = self.inertia;
         match self.log_abs_det {
-            Some(log_abs_det) if self.inertia.is_positive() => Ok(-0.5 * log_abs_det
-                - 0.5
-                    * self.codimension as f64
-                    * (2.0 * std::f64::consts::PI * reduced_planck).ln()),
-            _ => Err(SaddleError::Invalid(
-                "the closed Gaussian is not resolved and positive".into(),
-            )),
+            Some(log_abs_det) if signs.zero == 0 && signs.negative == unstable => {
+                let planes =
+                    self.codimension as f64 * (2.0 * std::f64::consts::PI * reduced_planck).ln();
+                Ok(-0.5 * log_abs_det - 0.5 * planes)
+            }
+            _ => Err(SaddleError::Invalid(format!(
+                "the closed Gaussian needs {unstable} negative directions and has {}, with {} unresolved",
+                signs.negative, signs.zero
+            ))),
         }
     }
 }

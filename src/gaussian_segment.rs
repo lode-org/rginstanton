@@ -32,6 +32,7 @@
 //! ```
 
 use ndarray::{Array1, Array2, ArrayView2};
+use rgsafemath_core::blue_norm2;
 
 use crate::error::SaddleError;
 use crate::exact_eigh;
@@ -67,7 +68,10 @@ pub(crate) fn exceeds(value: f64, bound: f64) -> bool {
 }
 
 pub(crate) fn frobenius(matrix: ArrayView2<'_, f64>) -> f64 {
-    matrix.iter().map(|v| v * v).sum::<f64>().sqrt()
+    match matrix.as_slice_memory_order() {
+        Some(entries) => blue_norm2(entries),
+        None => blue_norm2(&matrix.iter().copied().collect::<Vec<_>>()),
+    }
 }
 
 pub(crate) fn symmetrized(matrix: ArrayView2<'_, f64>) -> Array2<f64> {

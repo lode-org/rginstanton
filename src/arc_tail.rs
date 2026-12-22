@@ -41,6 +41,8 @@ pub enum ArcQuadrature {
 /// Action of an arc-and-tail loop and its derivatives.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ArcTailEvaluation {
+    /// How the potential entered the arc.
+    pub quadrature: ArcQuadrature,
     pub action: f64,
     /// Derivative of the action with respect to the arc duration.
     pub duration_gradient: f64,
@@ -138,6 +140,10 @@ impl ArcTailAction {
         self.period
     }
 
+    pub fn reduced_planck(&self) -> f64 {
+        self.reduced_planck
+    }
+
     pub fn well_curvature(&self) -> &Array2<f64> {
         &self.well
     }
@@ -225,6 +231,7 @@ impl ArcTailAction {
         let n = self.weights.len() + 1;
         let d = self.well.nrows();
         let mut out = ArcTailEvaluation {
+            quadrature: ArcQuadrature::Residual,
             action: 0.0,
             duration_gradient: 0.0,
             duration_hessian: 0.0,
@@ -352,6 +359,7 @@ impl ArcTailAction {
         let weights = self.nodal_weights(arc_duration);
         let log_scale = (2.0 * std::f64::consts::PI * self.reduced_planck).ln();
         let mut out = ArcTailEvaluation {
+            quadrature: ArcQuadrature::Positive,
             action: 0.0,
             duration_gradient: 0.0,
             duration_hessian: 0.0,

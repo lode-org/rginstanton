@@ -20,6 +20,7 @@ pub mod harmonic_reference;
 pub mod harmonic_tail;
 pub mod line_neb;
 pub mod lineb;
+pub mod loop_rate;
 pub mod mass_metric;
 pub mod path_correction;
 pub mod segment_chain;
@@ -57,6 +58,10 @@ pub use harmonic_reference::{
 pub use harmonic_tail::{HarmonicTail, HarmonicTurningTail};
 pub use line_neb::*;
 pub use lineb::*;
+pub use loop_rate::{
+    ArcRate, FamilyLoop, log_constrained_weight, log_family_rate, log_observable_jacobian,
+    log_plane_jacobian,
+};
 pub use mass_metric::{MassMetric, MetricCovector, MetricPoint, MetricTangent};
 pub use path_correction::{HarmonicLoop, HarmonicPathCorrection, PointCurvature};
 pub use rgmin::laplace_quad::{DynamicTier, LaplaceQuadEstimate, LaplaceQuadOptions};
