@@ -197,19 +197,19 @@ fn run(
     config: &LineNebConfig,
     seed: Array2<f64>,
     surface: &impl BandSurface,
-) -> Result<(LineNebSession, Vec<LineNebReport>), (LineNebSession, SaddleError)> {
+) -> (LineNebSession, Result<Vec<LineNebReport>, SaddleError>) {
     let mut session = LineNebSession::new(config.clone(), seed).unwrap();
     let mut reports = Vec::new();
     loop {
         let report = match session.step(surface) {
             Ok(report) => report,
-            Err(error) => return Err((session, error)),
+            Err(error) => return (session, Err(error)),
         };
         assert!(report.iteration < 200_000, "{report:?}");
         let converged = report.status == LineNebStatus::Converged;
         reports.push(report);
         if converged {
-            return Ok((session, reports));
+            return (session, Ok(reports));
         }
     }
 }
@@ -219,9 +219,8 @@ fn converged_band(
     seed: Array2<f64>,
     surface: &impl BandSurface,
 ) -> MeasuredBand {
-    let Ok((session, _)) = run(config, seed, surface) else {
-        panic!("the search stopped");
-    };
+    let (session, reports) = run(config, seed, surface);
+    reports.unwrap();
     MeasuredBand::measure(surface, session.positions()).unwrap()
 }
 
@@ -372,12 +371,10 @@ fn the_action_force_is_the_slope_of_the_action() {
 fn a_string_ends_evenly_spaced() {
     let saddle = Saddle::new(0.3);
     let images = 10;
-    let rows = |rule: LineNebRule| {
+    let rows = |rule: LineNebRule| -> (Array2<f64>, Vec<usize>) {
         let config = config(&saddle).with_rule(rule);
-        let Ok((session, reports)) = run(&config, saddle.seed(images), &saddle) else {
-            panic!("the search stopped");
-        };
-        let rows: Vec<usize> = reports.iter().map(|report| report.surface_rows).collect();
+        let (session, reports) = run(&config, saddle.seed(images), &saddle);
+        let rows = reports.unwrap().iter().map(|r| r.surface_rows).collect();
         (session.positions(), rows)
     };
     let (_, nudged) = rows(LineNebRule::Nudged);
@@ -446,10 +443,9 @@ fn restoration_keeps_an_image_in_the_barrier() {
     // to them move faster than they do and are left outside.
     let seed = saddle.band(9, |s| [6.0_f64.sqrt() * (2.0 * s - 1.0), 1.0]);
     let refusing = config(&saddle).with_endpoint_kappa(1.0);
-    let Err((stopped, error)) = run(&refusing, seed.clone(), &saddle) else {
-        panic!("no image left the barrier");
-    };
-    assert!(error.to_string().contains("interior image 1"), "{error}");
+    let (stopped, reports) = run(&refusing, seed.clone(), &saddle);
+    let error = reports.unwrap_err().to_string();
+    assert!(error.contains("interior image 1"), "{error}");
     // The session keeps the last band whose images all lie in the barrier.
     let kept = MeasuredBand::measure(&saddle, stopped.positions()).unwrap();
     assert!(refusing.evaluate(&kept).is_ok());
@@ -457,9 +453,8 @@ fn restoration_keeps_an_image_in_the_barrier() {
     let restoring = refusing
         .clone()
         .with_interior_below_energy(InteriorBelowEnergy::Restore(InteriorRestoration::default()));
-    let Ok((session, reports)) = run(&restoring, seed, &saddle) else {
-        panic!("an image was not brought back");
-    };
+    let (session, reports) = run(&restoring, seed, &saddle);
+    let reports = reports.unwrap();
     // The first step measures two bands. Every other step with more than one
     // band's rows has moved an image back.
     let restored = reports[1..].iter().filter(|report| report.surface_rows > 9);
