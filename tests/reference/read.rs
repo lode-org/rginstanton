@@ -93,15 +93,34 @@ impl<'a> Unit<'a> {
 
     /// As [`Self::check`], in units of `scale`.
     pub fn within<'v>(&mut self, key: &str, actual: impl IntoIterator<Item = &'v f64>, scale: f64) {
+        self.compare(key, actual, |_| scale);
+    }
+
+    /// As [`Self::check`], each entry in units of itself.
+    pub fn each<'v>(&mut self, key: &str, actual: impl IntoIterator<Item = &'v f64>) {
+        self.compare(key, actual, f64::abs);
+    }
+
+    fn compare<'v>(
+        &mut self,
+        key: &str,
+        actual: impl IntoIterator<Item = &'v f64>,
+        scale: impl Fn(f64) -> f64,
+    ) {
         let expected = self.values.vector(key);
         let actual: Vec<f64> = actual.into_iter().copied().collect();
         assert_eq!(actual.len(), expected.len(), "{key} has another length");
-        let worst = actual
+        let relative = actual
             .iter()
             .zip(&expected)
-            .map(|(a, b)| (a - b).abs())
+            .map(|(a, b)| {
+                if a == b {
+                    0.0
+                } else {
+                    (a - b).abs() / scale(*b)
+                }
+            })
             .fold(0.0_f64, |a, v| if v.is_nan() { v } else { a.max(v) });
-        let relative = if worst == 0.0 { 0.0 } else { worst / scale };
         assert!(
             relative <= self.tolerance,
             "{}: {key} differs by {relative:e}\n{actual:?}\n{expected:?}",

@@ -35,7 +35,7 @@ The second command prints the agreement of each unit.
 ## Agreement
 
 The largest difference of any entry, divided by the largest entry of the
-matrix it belongs to.
+matrix it belongs to (by the entry itself for the soft modes).
 
 | Unit | Values | Largest relative difference |
 |---|---|---|
@@ -51,3 +51,6 @@ matrix it belongs to.
 | `PositiveArcAction::referenceModalGreen` | 50 | 4.4e-16 |
 | `JacobiAction` | 10 | 0 |
 | `HarmonicTurningTail` | 28 | 7.2e-15 |
+| `scaledBesselI0`, `softModePartition` | 25 | 1.7e-15 |
+| `shiftedLogDetPlus` | 2 | 8.7e-14 |
+| `stochasticLogDet`, against `rgmin::slq` | 2 | 1.6e-16 |
