@@ -3,6 +3,7 @@
 //! `README.md` says how the numbers in the `.txt` files were made and how
 //! closely each unit agrees with them.
 mod arcs;
+mod bands;
 mod determinants;
 mod rates;
 mod read;

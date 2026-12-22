@@ -12,7 +12,7 @@ shift 2
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -r "$work"' EXIT
-[ $# -gt 0 ] || set -- segments arcs determinants rates
+[ $# -gt 0 ] || set -- segments arcs determinants rates bands
 
 for name; do
     case $name in

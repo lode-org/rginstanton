@@ -14,6 +14,11 @@ next to them repeat each calculation in Rust and compare every number.
   restores every double exactly.
 - `NAME.rs`: the same calculation with this crate.
 - `emit.hpp`, `read.rs`: the two ends of the text format.
+- `published.txt`: tangents of the bands in `bands.txt` from the public code of
+  Zhang et al., J. Chem. Theory Comput. 21, 7517 (2025),
+  doi:10.1021/acs.jctc.5c00673, written by `published_tangents.py`. GPRidge
+  takes each link's derivative at its first image, that code at the image
+  itself, and this crate follows the published code.
 
 ## How the values were made
 
@@ -32,10 +37,20 @@ cargo test --release --test reference -- --nocapture
 
 The second command prints the agreement of each unit.
 
+The published tangents come from
+[i-pi-GPR-LINEB](https://github.com/Phyzch/i-pi-GPR-LINEB) at commit
+`22125fd06dba5217d75942056fbd5af32f626098`:
+
+```sh
+uv run --with numpy python tests/reference/published_tangents.py \
+    PATH_TO/ipi/utils/nebinstool.py >tests/reference/published.txt
+```
+
 ## Agreement
 
 The largest difference of any entry, divided by the largest entry of the
-matrix it belongs to (by the entry itself for the soft modes).
+matrix it belongs to (by the entry itself for the soft modes). The two sets of
+stationary bands were optimized independently, each to its own tolerance.
 
 | Unit | Values | Largest relative difference |
 |---|---|---|
@@ -63,6 +78,16 @@ matrix it belongs to (by the entry itself for the soft modes).
 | `ConstrainedFamilyRate` | 7 | 3.0e-14 |
 | `ConstrainedQuantumProfile` | 6 | 9.6e-16 |
 | `JacobiAction` | 10 | 0 |
+| `LineIntegralNEB`, both quadratures and scaled forces | 132 | 3.7e-16 |
+| `LineIntegralNEB`, smoothed forces and schedule | 48 | 2.5e-16 |
+| `lineIntegralENOTangents` | 75 | 3.7e-15 |
+| published tangents | 180 | 2.0e-15 |
+| `LineIntegralString` | 88 | 2.8e-16 |
+| `reparameterizeLineIntegralString` | 21 | 0 |
+| `restoreLineIntegralInterior` | 70 | 0 |
+| `lineIntegralOrbit` | 24 | 0 |
+| stationary bands, trapezoid | 38 | 9.2e-12 |
+| stationary bands, linear potential | 38 | 5.3e-11 |
 | `HarmonicTurningTail` | 28 | 7.2e-15 |
 | `scaledBesselI0`, `softModePartition` | 25 | 1.7e-15 |
 | `shiftedLogDetPlus` | 2 | 8.7e-14 |
