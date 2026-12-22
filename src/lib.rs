@@ -10,6 +10,8 @@ pub mod arc_path;
 pub mod arc_search;
 pub mod arc_tail;
 mod band;
+#[cfg(feature = "faer")]
+pub mod bath_reference;
 #[cfg(feature = "capi")]
 pub mod capi;
 pub mod cyclic_chain;
@@ -37,6 +39,8 @@ pub use arc_search::{
     ArcSurface, average_reflection, optimize_arc, reflect_outgoing,
 };
 pub use arc_tail::{ArcQuadrature, ArcTailAction, ArcTailEvaluation};
+#[cfg(feature = "faer")]
+pub use bath_reference::{bounded_stationary_bath_reference, stationary_bath_reference};
 pub use cyclic_chain::{
     CurvatureInfluence, CyclicChain, CyclicDeterminant, CyclicSolution, nodal_curvature_influence,
 };
