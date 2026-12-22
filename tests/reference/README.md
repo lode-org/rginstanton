@@ -49,8 +49,8 @@ uv run --with numpy python tests/reference/published_tangents.py \
 ## Agreement
 
 The largest difference of any entry, divided by the largest entry of the
-matrix it belongs to (by the entry itself for the soft modes). The two sets of
-stationary bands were optimized independently, each to its own tolerance.
+matrix it belongs to (by the entry itself for the soft modes). The stationary
+bands and paths were found independently, each to its own tolerance.
 
 | Unit | Values | Largest relative difference |
 |---|---|---|
@@ -90,6 +90,12 @@ stationary bands were optimized independently, each to its own tolerance.
 | `lineIntegralOrbit` | 24 | 0 |
 | stationary bands, trapezoid | 38 | 9.2e-12 |
 | stationary bands, linear potential | 38 | 5.3e-11 |
+| `PotentialPath`, actions and links | 156 | 2.4e-16 |
+| `PotentialPath`, search | 49 | 4.4e-15 |
+| `ReflectedPotentialPath`, action | 7 | 2.4e-16 |
+| `ReflectedPotentialPath`, search | 76 | 5.5e-12 |
+| `TwistedConstraintNewton` | 54 | 2.1e-14 |
+| `AmplitudeContinuation` | 165 | 3.1e-15 |
 | `HarmonicTurningTail` | 28 | 7.2e-15 |
 | `scaledBesselI0`, `softModePartition` | 25 | 1.7e-15 |
 | `shiftedLogDetPlus` | 2 | 8.7e-14 |

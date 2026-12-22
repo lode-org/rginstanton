@@ -12,7 +12,7 @@ shift 2
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -r "$work"' EXIT
-[ $# -gt 0 ] || set -- segments arcs determinants rates bands
+[ $# -gt 0 ] || set -- segments arcs determinants rates bands paths
 
 for name; do
     case $name in
@@ -27,6 +27,9 @@ for name; do
         units="ConstrainedFamilyRate GaussianSegments
                GaussianTwistedRestriction GaussianTwistedTrace
                SaddleFamilyRate" ;;
+    paths)
+        units="AmplitudeContinuation FrequencyFittedKinetic GaussianSegments
+               HarmonicReference PotentialPath TwistedConstraintNewton" ;;
     *) units= ;;
     esac
     files=

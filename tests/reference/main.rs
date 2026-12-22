@@ -5,6 +5,7 @@
 mod arcs;
 mod bands;
 mod determinants;
+mod paths;
 mod rates;
 mod read;
 mod segments;
