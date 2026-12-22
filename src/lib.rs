@@ -26,6 +26,8 @@ pub mod loop_rate;
 pub mod mass_metric;
 pub mod path_correction;
 pub mod path_search;
+pub mod ring;
+pub mod ring_search;
 pub mod segment_chain;
 mod sparse_hessian;
 pub mod spectral_determinant;
@@ -73,6 +75,8 @@ pub use path_search::{PathConstraints, PathSearchCounts, PathSearchStatus, PathS
 pub use rgmin::laplace_quad::{DynamicTier, LaplaceQuadEstimate, LaplaceQuadOptions};
 #[cfg(test)]
 pub(crate) use rgsaddle::{IrcConfig, IrcDirection, IrcKind, IrcSession};
+pub use ring::{RingAction, RingClosure, RingEvaluation};
+pub use ring_search::{RingResiduals, RingSearch, RingSearchOptions, RingState, optimize_ring};
 pub use segment_chain::{Inertia, RestrictedDeterminant, SegmentChain};
 pub use spectral_determinant::{
     LogDetPlus, SoftModePartition, scaled_bessel_i0, shifted_log_det_plus, soft_mode_partition,

@@ -2,7 +2,8 @@
 //!
 //! A search moves the nodes of a path on the planes of its
 //! [`PathConstraints`] until the forces of a [`PathSurface`] vanish along it.
-//! [`optimize_arc`](crate::optimize_arc) is such a search.
+//! [`optimize_arc`](crate::optimize_arc) and
+//! [`optimize_ring`](crate::optimize_ring) are such searches.
 
 use ndarray::{Array1, Array2, ArrayView2, s};
 
@@ -52,17 +53,37 @@ impl PathConstraints {
         Ok(Self { normals, target })
     }
 
+    /// No condition on `total` coordinates.
+    pub(crate) fn none(total: usize) -> Self {
+        Self {
+            normals: Array2::zeros((total, 0)),
+            target: Array1::zeros(0),
+        }
+    }
+
     pub fn normals(&self) -> &Array2<f64> {
         &self.normals
+    }
+
+    /// The normals when there is a condition.
+    pub(crate) fn planes(&self) -> Option<ArrayView2<'_, f64>> {
+        (self.normals.ncols() > 0).then(|| self.normals.view())
     }
 
     pub fn target(&self) -> &Array1<f64> {
         &self.target
     }
 
+    /// `N^T v`: the components of nodal vectors along the normals. For the
+    /// gradient of an action these are the forces that hold the path on its
+    /// planes.
+    pub fn components(&self, v: &[Array1<f64>]) -> Array1<f64> {
+        self.normals.t().dot(&flat(v))
+    }
+
     /// `target - N^T q`: what a step still has to correct.
     pub fn defect(&self, q: &[Array1<f64>]) -> Array1<f64> {
-        &self.target - &self.normals.t().dot(&flat(q))
+        &self.target - &self.components(q)
     }
 
     /// Move `q` onto the planes along their normals.
@@ -80,9 +101,8 @@ impl PathConstraints {
 
     /// `v` without its components along the normals.
     pub(crate) fn tangent(&self, v: &[Array1<f64>]) -> Vec<Array1<f64>> {
-        let v_flat = flat(v);
-        let along = self.normals.dot(&self.normals.t().dot(&v_flat));
-        blocks(&(v_flat - along), v.len())
+        let along = self.normals.dot(&self.components(v));
+        blocks(&(flat(v) - along), v.len())
     }
 }
 
@@ -105,6 +125,9 @@ pub struct PathSearchCounts {
 pub enum PathSearchStatus {
     Converged,
     IterationLimit,
+    /// The path is stationary on the planes of its constraints, and they hold
+    /// it against a force above the tolerance.
+    Held,
     /// No fraction of the last step lowered the residuals.
     NoDescent,
     /// The path reached the largest displacement it was allowed.
@@ -171,6 +194,59 @@ pub(crate) fn evaluate_points<S: PointSurface + ?Sized>(
         .into_iter()
         .map(|(energy, gradient)| PotentialEvaluation { energy, gradient })
         .collect())
+}
+
+/// `H(q_j) v_j` of the surface itself at every point: its own products when
+/// it has them, else central differences of its gradients in one batch, with
+/// the longest displacement `step`.
+pub(crate) fn hessian_products<S: PointSurface + ?Sized>(
+    surface: &S,
+    points: &[Array1<f64>],
+    directions: &[Array1<f64>],
+    step: f64,
+    counts: &mut PathSearchCounts,
+) -> Result<Vec<Array1<f64>>, SaddleError> {
+    counts.hessian_actions += points.len();
+    let own = points
+        .iter()
+        .zip(directions)
+        .map(|(q, v)| surface.hessian_vector(q.view(), v.view()))
+        .collect::<Result<Option<Vec<_>>, _>>()?;
+    let products = match own {
+        Some(products) => products,
+        None => {
+            let longest = largest_norm(directions);
+            if longest == 0.0 {
+                return Ok(directions.to_vec());
+            }
+            let scale = step / longest;
+            let probes: Vec<_> = points
+                .iter()
+                .zip(directions)
+                .flat_map(|(q, v)| [q + &(v * scale), q - &(v * scale)])
+                .collect();
+            let measured = evaluate_points(surface, &probes)?;
+            counts.evaluations += probes.len();
+            counts.batches += 1;
+            measured
+                .chunks_exact(2)
+                .map(|pair| (&pair[0].gradient - &pair[1].gradient) / (2.0 * scale))
+                .collect()
+        }
+    };
+    if products
+        .iter()
+        .zip(directions)
+        .any(|(product, v)| product.len() != v.len())
+    {
+        return Err(SaddleError::Shape(
+            "a Hessian-vector product has another dimension than its vector".into(),
+        ));
+    }
+    if products.iter().flatten().any(|v| !v.is_finite()) {
+        return Err(SaddleError::NonFinite("Hessian-vector products of a path"));
+    }
+    Ok(products)
 }
 
 /// The search Hessian at every point, checked.

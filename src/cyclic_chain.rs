@@ -123,6 +123,57 @@ fn orthogonality(matrix: ArrayView2<'_, f64>) -> (Array2<f64>, f64) {
     (gram - Array2::<f64>::eye(matrix.ncols()), size)
 }
 
+/// A twist is orthogonal in the metric of the nodes, to roundoff.
+pub(crate) fn require_twist(twist: ArrayView2<'_, f64>, d: usize) -> Result<(), SaddleError> {
+    if twist.dim() != (d, d) {
+        return Err(SaddleError::Shape(format!("twist is not {d} by {d}")));
+    }
+    let (defect, size) = orthogonality(twist);
+    if exceeds(
+        magnitude(&defect),
+        64.0 * f64::EPSILON * d as f64 * size.max(1.0),
+    ) {
+        return Err(SaddleError::Invalid(
+            "twist must be orthogonal in the mass metric".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// `K x` for the loop of `segments`, one column of `x` at a time.
+pub(crate) fn apply_links(
+    segments: &[GaussianSegment],
+    twist: Option<&Array2<f64>>,
+    x: ArrayView2<'_, f64>,
+) -> Array2<f64> {
+    let mut out = Array2::<f64>::zeros(x.dim());
+    if out.is_empty() {
+        return out;
+    }
+    let d = x.nrows() / segments.len();
+    for (j, link) in segments.iter().enumerate() {
+        let closes = j + 1 == segments.len();
+        let next = if closes { 0 } else { j + 1 };
+        let left = x.slice(s![j * d..(j + 1) * d, ..]);
+        let right = x.slice(s![next * d..(next + 1) * d, ..]);
+        let right = match twist {
+            Some(t) if closes => gemm_dot2_nd(t.view(), right),
+            _ => right.to_owned(),
+        };
+        let at_left = gemm_dot2_nd(link.a.view(), left) - gemm_dot2_nd(link.l.view(), right.view());
+        let mut at_right = gemm_dot2_nd(link.right_endpoint().view(), right.view())
+            - gemm_dot2_nd(link.l.t(), left);
+        if let (Some(t), true) = (twist, closes) {
+            at_right = gemm_dot2_nd(t.t(), at_right.view());
+        }
+        let mut block = out.slice_mut(s![j * d..(j + 1) * d, ..]);
+        block += &at_left;
+        let mut block = out.slice_mut(s![next * d..(next + 1) * d, ..]);
+        block += &at_right;
+    }
+    out
+}
+
 /// The constraint columns over `total` nodal coordinates, jointly
 /// orthonormal to `1e-10`; no columns without `normals`.
 pub(crate) fn require_normals(
@@ -161,21 +212,7 @@ impl<'a> CyclicChain<'a> {
         let interior = open.interior_dimension();
         let total = interior + d;
         let twist = twist
-            .map(|t| {
-                if t.dim() != (d, d) {
-                    return Err(SaddleError::Shape(format!("twist is not {d} by {d}")));
-                }
-                let (defect, size) = orthogonality(t);
-                if exceeds(
-                    magnitude(&defect),
-                    64.0 * f64::EPSILON * d as f64 * size.max(1.0),
-                ) {
-                    return Err(SaddleError::Invalid(
-                        "twist must be orthogonal in the mass metric".into(),
-                    ));
-                }
-                Ok(t.to_owned())
-            })
+            .map(|t| require_twist(t, d).map(|()| t.to_owned()))
             .transpose()?;
         let normals = require_normals(normals, total)?;
         let k = normals.ncols();
@@ -280,7 +317,6 @@ impl<'a> CyclicChain<'a> {
 
     /// `K x` over all nodes, without the constraints.
     pub fn apply(&self, x: ArrayView2<'_, f64>) -> Result<Array2<f64>, SaddleError> {
-        let d = self.open.block_dimension();
         let total = self.normals.nrows();
         if x.nrows() != total {
             return Err(SaddleError::Shape(format!(
@@ -288,32 +324,7 @@ impl<'a> CyclicChain<'a> {
                 x.nrows()
             )));
         }
-        let mut out = Array2::<f64>::zeros(x.dim());
-        if out.is_empty() {
-            return Ok(out);
-        }
-        for (j, link) in self.segments.iter().enumerate() {
-            let closes = j + 1 == self.segments.len();
-            let next = if closes { 0 } else { j + 1 };
-            let left = x.slice(s![j * d..(j + 1) * d, ..]);
-            let right = x.slice(s![next * d..(next + 1) * d, ..]);
-            let right = match &self.twist {
-                Some(t) if closes => gemm_dot2_nd(t.view(), right),
-                _ => right.to_owned(),
-            };
-            let at_left =
-                gemm_dot2_nd(link.a.view(), left) - gemm_dot2_nd(link.l.view(), right.view());
-            let mut at_right = gemm_dot2_nd(link.right_endpoint().view(), right.view())
-                - gemm_dot2_nd(link.l.t(), left);
-            if let (Some(t), true) = (&self.twist, closes) {
-                at_right = gemm_dot2_nd(t.t(), at_right.view());
-            }
-            let mut block = out.slice_mut(s![j * d..(j + 1) * d, ..]);
-            block += &at_left;
-            let mut block = out.slice_mut(s![next * d..(next + 1) * d, ..]);
-            block += &at_right;
-        }
-        Ok(out)
+        Ok(apply_links(self.segments, self.twist.as_ref(), x))
     }
 
     /// The response to `sources`, one per column, on the constraint planes.

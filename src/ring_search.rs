@@ -1,0 +1,810 @@
+//! Search for the stationary path of a ring.
+//!
+//! [`optimize_ring`] moves the nodes of a [`RingAction`] on given constraint
+//! planes until the forces vanish around the ring. Every step solves the
+//! Newton equations of the ring by block elimination along its links, in time
+//! linear in their number (Winter and Richardson, J. Chem. Theory Comput. 15,
+//! 2816 (2019), doi:10.1021/acs.jctc.8b01267). An instanton is a saddle of the
+//! action. Newton's method converges to it as to any other stationary point;
+//! Rommel, Goumans and Kästner (J. Chem. Theory Comput. 7, 690 (2011),
+//! doi:10.1021/ct100658y) compare it with searches that follow a mode.
+//!
+//! The Hessians of [`PathSurface::search_hessians`] may come from a model. They
+//! only propose steps, and a step is kept when the forces of the surface
+//! decrease. Where the model is too poor for that,
+//! [`RingSearchOptions::refine_above`] solves the equations again for the
+//! curvature of the surface itself, which enters through products with vectors
+//! alone: flexible GMRES (Saad, SIAM J. Sci. Comput. 14, 461 (1993),
+//! doi:10.1137/0914028) with the ring of the model as preconditioner. The
+//! equations are solved to a tenth of the force. An inexact Newton iteration of
+//! this kind converges (Dembo, Eisenstat and Steihaug, SIAM J. Numer. Anal. 19,
+//! 400 (1982), doi:10.1137/0719025), and each of its steps starts downhill in
+//! the norm of the force.
+//!
+//! # Examples
+//!
+//! At the period 30 the cubic well `q^2 (1 - q) / 2` has a periodic orbit with
+//! the action of its bounce, `8 / 15`, to twelve digits. Half of the ring is
+//! enough to find it:
+//!
+//! ```
+//! use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array};
+//! use rginstanton::{
+//!     PathSurface, PointSurface, ReferenceDiscretization, RingAction, RingClosure,
+//!     RingSearchOptions, SaddleError, optimize_ring,
+//! };
+//!
+//! struct Cubic;
+//! impl PointSurface for Cubic {
+//!     fn eval(&self, q: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+//!         let q = q[0];
+//!         Ok((0.5 * q * q * (1.0 - q), array![q - 1.5 * q * q]))
+//!     }
+//! }
+//! impl PathSurface for Cubic {
+//!     fn search_hessians(&self, q: ArrayView2<f64>) -> Result<Vec<Array2<f64>>, SaddleError> {
+//!         Ok(q.iter().map(|q| array![[1.0 - 3.0 * q]]).collect())
+//!     }
+//! }
+//!
+//! let (nodes, period) = (100, 30.0);
+//! let free = array![[0.0]];
+//! let kind = ReferenceDiscretization::default();
+//! let ring = RingAction::new(free.view(), kind, period, nodes, RingClosure::Reflected)?;
+//! let start: Vec<_> = (0..nodes)
+//!     .map(|j| array![(0.5 * ring.step() * (j as f64 + 0.5)).cosh().powi(-2)])
+//!     .collect();
+//! let options = RingSearchOptions::default();
+//! let found = optimize_ring(&ring, &start, None, &Cubic, &options, |_| ())?;
+//! assert!(found.converged());
+//! // The error of the time step is `-h^2 / 63`.
+//! let error = found.state.evaluation.action - 8.0 / 15.0;
+//! assert!((error / (ring.step().powi(2) / 63.0) + 1.0).abs() < 0.01);
+//! # Ok::<(), SaddleError>(())
+//! ```
+
+use ndarray::{Array1, Array2, ArrayView1, Axis};
+use rgmin::krylov::{Fgmres, fgmres};
+
+use crate::arc_newton::constrained_step;
+use crate::cyclic_chain::{CyclicChain, apply_links};
+use crate::error::SaddleError;
+use crate::gaussian_segment::GaussianSegment;
+use crate::harmonic_reference::PotentialEvaluation;
+use crate::path_search::{
+    PathConstraints, PathSearchCounts, PathSearchStatus, PathSurface, blocks, evaluate_points,
+    flat, hessian_products, hessians_at, largest_norm, norm,
+};
+use crate::ring::{RingAction, RingEvaluation};
+
+/// Hessian-vector products a refined step may take.
+const REFINEMENT_PRODUCTS: usize = 24;
+
+/// Tolerances, step limits and variants of [`optimize_ring`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct RingSearchOptions {
+    /// Largest accepted norm of the action gradient of a node per unit of its
+    /// time.
+    pub force_tolerance: f64,
+    pub constraint_tolerance: f64,
+    /// Longest displacement of a node in one step.
+    pub maximum_step: f64,
+    pub maximum_iterations: usize,
+    /// Halvings of one step before the search gives up.
+    pub maximum_backtracks: usize,
+    /// Whether the forces of the constraints must vanish as well. Turn it off
+    /// for a path that the constraints hold away from a stationary one.
+    pub full_stationarity: bool,
+    /// Solve for the curvature of the surface itself when the step of the
+    /// search Hessians leaves more than this fraction of the force. With zero
+    /// every step is solved that way, and the step of the search Hessians is
+    /// not tried; with none no step is.
+    pub refine_above: Option<f64>,
+    /// Longest displacement of a node in the differences that stand in for
+    /// Hessian-vector products of a surface without them.
+    pub hessian_step: f64,
+}
+
+impl Default for RingSearchOptions {
+    fn default() -> Self {
+        Self {
+            force_tolerance: 1e-7,
+            constraint_tolerance: 1e-10,
+            maximum_step: 0.1,
+            maximum_iterations: 64,
+            maximum_backtracks: 24,
+            full_stationarity: true,
+            refine_above: None,
+            hessian_step: 5e-5,
+        }
+    }
+}
+
+with_setters!(RingSearchOptions {
+    with_force_tolerance => force_tolerance: val f64,
+    with_constraint_tolerance => constraint_tolerance: val f64,
+    with_maximum_step => maximum_step: val f64,
+    with_maximum_iterations => maximum_iterations: val usize,
+    with_maximum_backtracks => maximum_backtracks: val usize,
+    with_full_stationarity => full_stationarity: val bool,
+    with_refine_above => refine_above: opt f64,
+    with_hessian_step => hessian_step: val f64,
+});
+
+impl RingSearchOptions {
+    pub(crate) fn require(&self) -> Result<(), SaddleError> {
+        let positive = |v: f64| v > 0.0 && v.is_finite();
+        let refuse = |what: &str| Err(SaddleError::Invalid(what.into()));
+        if ![
+            self.force_tolerance,
+            self.constraint_tolerance,
+            self.maximum_step,
+            self.hessian_step,
+        ]
+        .into_iter()
+        .all(positive)
+            || self.maximum_backtracks == 0
+        {
+            return refuse("a ring search needs positive tolerances and step limits");
+        }
+        if self
+            .refine_above
+            .is_some_and(|fraction| !(0.0..1.0).contains(&fraction))
+        {
+            return refuse("the fraction of the force that a step may leave is below one");
+        }
+        Ok(())
+    }
+
+    /// Whether the search has ended with these residuals, and how.
+    fn outcome(&self, residuals: &RingResiduals) -> Option<PathSearchStatus> {
+        if residuals.constraint > self.constraint_tolerance {
+            return None;
+        }
+        let tolerance = self.force_tolerance;
+        if residuals.constrained_force <= tolerance
+            && (!self.full_stationarity || residuals.force <= tolerance)
+        {
+            return Some(PathSearchStatus::Converged);
+        }
+        // What is left is the force of the constraints, and steps on their
+        // planes change it no further.
+        (residuals.constrained_force <= 0.1 * tolerance).then_some(PathSearchStatus::Held)
+    }
+}
+
+/// How far a ring is from stationary.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RingResiduals {
+    /// Largest norm of a node's action gradient per unit of its time.
+    pub force: f64,
+    /// The same without the components along the constraint normals.
+    pub constrained_force: f64,
+    /// Distance from the constraint planes.
+    pub constraint: f64,
+}
+
+/// One accepted path of a search.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RingState {
+    /// The stored nodes.
+    pub path: Vec<Array1<f64>>,
+    /// The surface at [`RingAction::points`].
+    pub native: Vec<PotentialEvaluation>,
+    pub evaluation: RingEvaluation,
+    pub residuals: RingResiduals,
+    /// Work until this state was found.
+    pub counts: PathSearchCounts,
+}
+
+/// The last accepted path of a search and the reason it is the last.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RingSearch {
+    pub state: RingState,
+    pub status: PathSearchStatus,
+}
+
+impl RingSearch {
+    pub fn converged(&self) -> bool {
+        self.status == PathSearchStatus::Converged
+    }
+}
+
+/// What the steps of one search share.
+struct Search<'a, S: ?Sized> {
+    action: &'a RingAction,
+    constraints: &'a PathConstraints,
+    surface: &'a S,
+    options: &'a RingSearchOptions,
+    /// The links without a potential, when steps are refined.
+    free: Vec<GaussianSegment>,
+    counts: PathSearchCounts,
+}
+
+/// Find a stationary path of `action` near `initial`.
+///
+/// `constraints` act on the stored nodes. Without the surface's own symmetries
+/// a periodic ring needs one, for where on the ring the path starts, and a
+/// reflected ring none. `observe` sees the first state and every accepted one,
+/// for a checkpoint or a log. A search that ends early returns its last state
+/// with the reason; an error is one of the surface or of the input.
+pub fn optimize_ring<S: PathSurface + ?Sized>(
+    action: &RingAction,
+    initial: &[Array1<f64>],
+    constraints: Option<&PathConstraints>,
+    surface: &S,
+    options: &RingSearchOptions,
+    mut observe: impl FnMut(&RingState),
+) -> Result<RingSearch, SaddleError> {
+    options.require()?;
+    let total = action.nodes() * action.dimension();
+    let none = PathConstraints::none(total);
+    let constraints = constraints.unwrap_or(&none);
+    if constraints.normals().nrows() != total {
+        return Err(SaddleError::Shape(format!(
+            "constraints on {} coordinates of a ring with {total}",
+            constraints.normals().nrows()
+        )));
+    }
+    action.ring(initial)?;
+    let free = match options.refine_above {
+        Some(_) => {
+            let d = action.dimension();
+            let points = action.points(initial)?.len();
+            action.stored_links(&vec![Array2::zeros((d, d)); points])?
+        }
+        None => Vec::new(),
+    };
+    let mut search = Search {
+        action,
+        constraints,
+        surface,
+        options,
+        free,
+        counts: PathSearchCounts::default(),
+    };
+    let mut path = initial.to_vec();
+    constraints.enforce(&mut path);
+    let mut state = search.measure(path)?;
+    observe(&state);
+    let mut status = options.outcome(&state.residuals);
+    for _ in 0..options.maximum_iterations {
+        if status.is_some() {
+            break;
+        }
+        match search.advance(&state)? {
+            Ok(next) => {
+                state = next;
+                observe(&state);
+                status = options.outcome(&state.residuals);
+            }
+            Err(reason) => status = Some(reason),
+        }
+    }
+    state.counts = search.counts;
+    Ok(RingSearch {
+        state,
+        status: status.unwrap_or(PathSearchStatus::IterationLimit),
+    })
+}
+
+impl<S: PathSurface + ?Sized> Search<'_, S> {
+    fn measure(&mut self, path: Vec<Array1<f64>>) -> Result<RingState, SaddleError> {
+        let points = self.action.points(&path)?;
+        let native = evaluate_points(self.surface, &points)?;
+        self.counts.evaluations += points.len();
+        self.counts.batches += 1;
+        let evaluation = self.action.evaluate(&path, &native)?;
+        let largest = |gradient: &[Array1<f64>]| largest_norm(gradient) / self.action.step();
+        let residuals = RingResiduals {
+            force: largest(&evaluation.gradient),
+            constrained_force: largest(&self.constraints.tangent(&evaluation.gradient)),
+            constraint: norm(&self.constraints.defect(&path)),
+        };
+        Ok(RingState {
+            path,
+            native,
+            evaluation,
+            residuals,
+            counts: self.counts,
+        })
+    }
+
+    /// Norm of the gradient on the constraint planes over all nodes. A Newton
+    /// step on the planes starts downhill in it, which it need not do in the
+    /// largest force of a node or in the force of the constraints.
+    fn merit(&self, state: &RingState) -> f64 {
+        norm(&flat(&self.constraints.tangent(&state.evaluation.gradient)))
+    }
+
+    /// The state after `scale` times a step.
+    fn trial(
+        &mut self,
+        state: &RingState,
+        step: &[Array1<f64>],
+        scale: f64,
+    ) -> Result<RingState, SaddleError> {
+        let mut path: Vec<_> = state
+            .path
+            .iter()
+            .zip(step)
+            .map(|(point, displacement)| point + &(displacement * scale))
+            .collect();
+        self.constraints.enforce(&mut path);
+        self.measure(path)
+    }
+
+    /// The fraction of a step that keeps every node within its limit.
+    fn admitted(&self, step: &[Array1<f64>]) -> f64 {
+        (self.options.maximum_step / largest_norm(step)).min(1.0)
+    }
+
+    fn accept(&mut self, mut state: RingState) -> RingState {
+        self.counts.steps += 1;
+        state.counts = self.counts;
+        state
+    }
+
+    /// The step to the zero of the gradient for the Hessians of the surface,
+    /// to a tenth of the gradient or until the products are used up. `chain`
+    /// holds the search Hessians.
+    fn refined_step(
+        &mut self,
+        state: &RingState,
+        points: &[Array1<f64>],
+        chain: &CyclicChain<'_>,
+    ) -> Result<Vec<Array1<f64>>, SaddleError> {
+        let (action, constraints, surface) = (self.action, self.constraints, self.surface);
+        let (nodes, difference) = (action.nodes(), self.options.hessian_step);
+        let twist = action.twist().map(|twist| twist.to_owned());
+        let (free, counts) = (&self.free, &mut self.counts);
+        let apply = |v: ArrayView1<'_, f64>| -> Result<Array1<f64>, Failure> {
+            let moved = action.point_displacements(&blocks(&v.to_owned(), nodes));
+            let products = hessian_products(surface, points, &moved, difference, counts)?;
+            let kinetic = apply_links(free, twist.as_ref(), v.insert_axis(Axis(1)));
+            let mut response = blocks(&kinetic.column(0).to_owned(), nodes);
+            for (own, part) in response.iter_mut().zip(action.potential_response(products)) {
+                *own += &part;
+            }
+            Ok(flat(&constraints.tangent(&response)))
+        };
+        let precondition = |v: ArrayView1<'_, f64>| -> Result<Array1<f64>, Failure> {
+            let solved = chain.solve(v.insert_axis(Axis(1)))?;
+            Ok(solved.values.column(0).to_owned())
+        };
+        let right = -flat(&constraints.tangent(&state.evaluation.gradient));
+        let limits = Fgmres::default()
+            .with_rtol(0.1)
+            .with_max_products(REFINEMENT_PRODUCTS);
+        match fgmres(apply, precondition, right.view(), None, &limits, |_| ()) {
+            Ok(report) => Ok(blocks(&report.x, nodes)),
+            Err(Failure::Surface(error)) => Err(error),
+            Err(Failure::Solver(error)) => Err(SaddleError::Solver(error.to_string())),
+        }
+    }
+
+    /// The next accepted state, or why there is none.
+    fn advance(
+        &mut self,
+        state: &RingState,
+    ) -> Result<Result<RingState, PathSearchStatus>, SaddleError> {
+        let options = self.options;
+        let points = self.action.points(&state.path)?;
+        self.counts.search_hessians += points.len();
+        let links = self
+            .action
+            .stored_links(&hessians_at(self.surface, &points)?)?;
+        let planes = self.constraints.planes();
+        let solved = CyclicChain::new(&links, self.action.twist(), planes).and_then(|chain| {
+            let step = constrained_step(
+                &chain,
+                &state.evaluation.gradient,
+                None,
+                self.constraints.normals().view(),
+                self.constraints.defect(&state.path).view(),
+            )?;
+            Ok((chain, step.displacement))
+        });
+        let (chain, mut step) = match solved {
+            Ok(solved) => solved,
+            Err(error) => return Ok(Err(PathSearchStatus::Unresolved(error.to_string()))),
+        };
+        let current = self.merit(state);
+        if let Some(fraction) = options.refine_above {
+            if fraction > 0.0 {
+                let next = self.trial(state, &step, self.admitted(&step))?;
+                if self.merit(&next) <= fraction * current {
+                    return Ok(Ok(self.accept(next)));
+                }
+            }
+            step = self.refined_step(state, &points, &chain)?;
+        }
+        let mut scale = self.admitted(&step);
+        for _ in 0..options.maximum_backtracks {
+            let next = self.trial(state, &step, scale)?;
+            if self.merit(&next) < current {
+                return Ok(Ok(self.accept(next)));
+            }
+            scale *= 0.5;
+        }
+        Ok(Err(PathSearchStatus::NoDescent))
+    }
+}
+
+/// What can end the solution of the refined equations.
+enum Failure {
+    Surface(SaddleError),
+    Solver(rgmin::Error),
+}
+
+impl From<SaddleError> for Failure {
+    fn from(error: SaddleError) -> Self {
+        Self::Surface(error)
+    }
+}
+
+impl From<rgmin::Error> for Failure {
+    fn from(error: rgmin::Error) -> Self {
+        Self::Solver(error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::PointSurface;
+    use crate::harmonic_reference::ReferenceDiscretization;
+    use crate::ring::RingClosure;
+    use ndarray::{ArrayView2, array};
+    use std::f64::consts::PI;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// What the search Hessians are.
+    #[derive(Clone, Copy)]
+    enum Model {
+        Scaled(f64),
+        /// The curvature at the origin, wherever the path is.
+        Constant,
+    }
+
+    /// A curve with its first two derivatives.
+    type Curve = fn(f64) -> [f64; 3];
+
+    /// A curve along the first coordinate and a coupled harmonic mode.
+    struct Valley {
+        curve: Curve,
+        model: Model,
+        products: bool,
+        evaluations: AtomicUsize,
+    }
+
+    const STIFF: f64 = 4.0;
+
+    impl Valley {
+        fn new(curve: Curve) -> Self {
+            Self {
+                curve,
+                model: Model::Scaled(1.0),
+                products: true,
+                evaluations: AtomicUsize::new(0),
+            }
+        }
+
+        fn hessian(&self, q: ArrayView1<f64>) -> Array2<f64> {
+            Array2::from_diag(&array![(self.curve)(q[0])[2], STIFF])
+        }
+    }
+
+    impl PointSurface for Valley {
+        fn eval(&self, q: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+            self.evaluations.fetch_add(1, Ordering::Relaxed);
+            let [energy, slope, _] = (self.curve)(q[0]);
+            Ok((
+                energy + 0.5 * STIFF * q[1] * q[1],
+                array![slope, STIFF * q[1]],
+            ))
+        }
+
+        fn hessian_vector(
+            &self,
+            q: ArrayView1<f64>,
+            v: ArrayView1<f64>,
+        ) -> Result<Option<Array1<f64>>, SaddleError> {
+            Ok(self.products.then(|| self.hessian(q).dot(&v)))
+        }
+    }
+
+    impl PathSurface for Valley {
+        fn search_hessians(&self, q: ArrayView2<f64>) -> Result<Vec<Array2<f64>>, SaddleError> {
+            let origin = Array1::zeros(2);
+            Ok(q.rows()
+                .into_iter()
+                .map(|q| match self.model {
+                    Model::Scaled(factor) => self.hessian(q) * factor,
+                    Model::Constant => self.hessian(origin.view()),
+                })
+                .collect())
+        }
+    }
+
+    /// `q^2 (1 - q) / 2`: the bounce `sech^2(t / 2)` with the action `8 / 15`.
+    fn cubic(q: f64) -> [f64; 3] {
+        [0.5 * q * q * (1.0 - q), q - 1.5 * q * q, 1.0 - 3.0 * q]
+    }
+
+    /// `1 - cos q`: the kink `4 atan(e^t)` with the action `8`.
+    fn pendulum(q: f64) -> [f64; 3] {
+        [1.0 - q.cos(), q.sin(), q.cos()]
+    }
+
+    const PERIOD: f64 = 30.0;
+    const BOUNCE: f64 = 8.0 / 15.0;
+
+    fn tight() -> RingSearchOptions {
+        RingSearchOptions::default().with_force_tolerance(1e-10)
+    }
+
+    /// A ring around the reference `diag(k, STIFF)`, or without a reference.
+    fn ring(
+        reference: Option<ReferenceDiscretization>,
+        nodes: usize,
+        closure: RingClosure,
+    ) -> RingAction {
+        let (curvature, kind) = match reference {
+            Some(kind) => (Array2::from_diag(&array![1.0, STIFF]), kind),
+            None => (Array2::zeros((2, 2)), ReferenceDiscretization::default()),
+        };
+        RingAction::new(curvature.view(), kind, PERIOD, nodes, closure).unwrap()
+    }
+
+    /// The bounce around the middle of the ring, or down from its top when
+    /// only half of it is stored. `width` stretches it in time.
+    fn bounce(action: &RingAction, width: f64) -> Vec<Array1<f64>> {
+        let start = match action.closure() {
+            RingClosure::Reflected => 0.0,
+            _ => -0.5 * PERIOD,
+        };
+        (0..action.nodes())
+            .map(|j| {
+                let t = start + (j as f64 + 0.5) * action.step();
+                let q = (0.5 * t / width).cosh().powi(-2);
+                array![q, 0.05 * q]
+            })
+            .collect()
+    }
+
+    /// Unit normal along the velocity of the bounce, which fixes its phase.
+    fn phase(action: &RingAction) -> PathConstraints {
+        let path = bounce(action, 1.0);
+        let n = path.len();
+        let velocity: Vec<_> = (0..n)
+            .map(|j| array![path[(j + 1) % n][0] - path[(j + n - 1) % n][0], 0.0])
+            .collect();
+        let velocity = flat(&velocity);
+        let normal = &velocity / norm(&velocity);
+        PathConstraints::new(normal.insert_axis(Axis(1)), array![0.0]).unwrap()
+    }
+
+    /// The mesh error of the action is `-h^2 / 24` times the time integral of
+    /// the squared gradient of what the trapezoid sees. That is the whole
+    /// potential for free links, `integral q''^2 dt = 8 / 21`, and the cubic
+    /// term around the harmonic reference, `integral (3 q^2 / 2)^2 dt =
+    /// 144 / 35`. The fitted coupling is `1 - w^2 h^2 / 12` of the free one, which
+    /// adds `w^2 integral q'^2 dt = 8 / 15` to the first.
+    #[test]
+    fn the_action_of_the_bounce_has_the_error_of_its_links() {
+        let surface = Valley::new(cubic);
+        for (reference, coefficient) in [
+            (None, -1.0 / 63.0),
+            (
+                Some(ReferenceDiscretization::SymmetricResidual),
+                -6.0 / 35.0,
+            ),
+            (
+                Some(ReferenceDiscretization::FrequencyFittedKinetic),
+                -1.0 / 63.0 - 1.0 / 45.0,
+            ),
+        ] {
+            for nodes in [100, 200] {
+                let action = ring(reference, nodes, RingClosure::Reflected);
+                let start = bounce(&action, 1.3);
+                let found =
+                    optimize_ring(&action, &start, None, &surface, &tight(), |_| ()).unwrap();
+                assert!(found.converged(), "{:?}", found.status);
+                assert!(found.state.residuals.force <= 1e-10);
+                let square = action.step().powi(2);
+                let error = found.state.evaluation.action - BOUNCE;
+                let ratio = error / (coefficient * square);
+                assert!((ratio - 1.0).abs() < square, "{ratio} at {nodes}");
+                assert!(found.state.path.iter().all(|q| q[1].abs() < 1e-9));
+            }
+        }
+    }
+
+    #[test]
+    fn half_a_ring_and_a_ring_with_a_fixed_phase_give_the_same_path() {
+        let surface = Valley::new(cubic);
+        let half = ring(None, 60, RingClosure::Reflected);
+        let whole = ring(None, 120, RingClosure::Periodic);
+        let stored = optimize_ring(&half, &bounce(&half, 1.0), None, &surface, &tight(), |_| ());
+        let phase = phase(&whole);
+        let start = bounce(&whole, 1.0);
+        let full = optimize_ring(&whole, &start, Some(&phase), &surface, &tight(), |_| ());
+        let (stored, full) = (stored.unwrap(), full.unwrap());
+        assert!(stored.converged() && full.converged(), "{:?}", full.status);
+        let (a, b) = (&stored.state, &full.state);
+        assert!((a.evaluation.action - b.evaluation.action).abs() < 1e-13);
+        // The whole ring has its top in the middle, the half at its start.
+        for (j, q) in a.path.iter().enumerate() {
+            assert!(norm(&(q - &b.path[60 + j])) < 1e-9);
+            assert!(norm(&(q - &b.path[59 - j])) < 1e-9);
+        }
+    }
+
+    /// From one minimum to the next: the kink costs `8`, the ring of finite
+    /// period `32 exp(-T)` less, and `integral sin^2 q dt = 8 / 3` sets
+    /// the mesh error `-h^2 / 9`.
+    #[test]
+    fn a_ring_that_ends_in_the_next_cell_is_the_kink() {
+        let surface = Valley::new(pendulum);
+        let closure = || RingClosure::Image {
+            twist: Array2::eye(2),
+            offset: array![2.0 * PI, 0.0],
+        };
+        for nodes in [150, 300] {
+            let action = ring(None, nodes, closure());
+            let time = |j: usize| action.step() * (j as f64 - 0.5 * nodes as f64);
+            let start: Vec<_> = (0..nodes)
+                .map(|j| array![4.0 * time(j).exp().atan(), 0.02 * time(j).cos()])
+                .collect();
+            let velocity: Vec<_> = (0..nodes)
+                .map(|j| array![time(j).cosh().recip(), 0.0])
+                .collect();
+            let velocity = flat(&velocity);
+            let normal = (&velocity / norm(&velocity)).insert_axis(Axis(1));
+            let target = normal.t().dot(&flat(&start));
+            let phase = PathConstraints::new(normal, target).unwrap();
+            let found = optimize_ring(&action, &start, Some(&phase), &surface, &tight(), |_| ());
+            let found = found.unwrap();
+            assert!(
+                found.converged(),
+                "{:?} {:?}",
+                found.status,
+                found.state.residuals
+            );
+            // One value more than there are nodes: the image of the first.
+            assert_eq!(found.state.native.len(), nodes + 1);
+            let square = action.step().powi(2);
+            let ratio = (found.state.evaluation.action - 8.0) / (-square / 9.0);
+            assert!((ratio - 1.0).abs() < square, "{ratio}");
+        }
+    }
+
+    #[test]
+    fn products_of_the_surface_make_up_for_a_poor_model() {
+        let action = ring(None, 40, RingClosure::Reflected);
+        let start = bounce(&action, 1.1);
+        let run = |model, products, options: &RingSearchOptions| {
+            let surface = Valley {
+                model,
+                products,
+                ..Valley::new(cubic)
+            };
+            let found = optimize_ring(&action, &start, None, &surface, options, |_| ()).unwrap();
+            let used = surface.evaluations.load(Ordering::Relaxed);
+            assert_eq!(found.state.counts.evaluations, used);
+            found
+        };
+        let exact = run(Model::Scaled(1.0), true, &tight());
+        assert!(exact.converged());
+        assert_eq!(exact.state.counts.hessian_actions, 0);
+        let same = |found: &RingSearch| {
+            assert!(found.converged(), "{:?}", found.status);
+            let change = found.state.evaluation.action - exact.state.evaluation.action;
+            assert!(change.abs() < 1e-13);
+        };
+        // A model that is 15 per cent off costs steps, and the products of the
+        // surface save them again.
+        let slow = run(Model::Scaled(1.15), true, &tight());
+        same(&slow);
+        let always = run(Model::Scaled(1.15), true, &tight().with_refine_above(0.0));
+        same(&always);
+        assert!(always.state.counts.steps < slow.state.counts.steps);
+        assert!(always.state.counts.hessian_actions > 0);
+        // Steps of the model that leave less than half of the force are kept.
+        let mixed = run(Model::Scaled(1.15), true, &tight().with_refine_above(0.5));
+        same(&mixed);
+        assert!(mixed.state.counts.hessian_actions < always.state.counts.hessian_actions);
+        // The curvature of the well has no negative direction at all, so its
+        // steps do not lead to a saddle.
+        assert!(!run(Model::Constant, true, &tight()).converged());
+        for products in [true, false] {
+            same(&run(
+                Model::Constant,
+                products,
+                &tight().with_refine_above(0.0),
+            ));
+        }
+    }
+
+    /// Hold the mean of the ring away from that of the bounce.
+    #[test]
+    fn a_path_that_its_constraint_holds_is_stationary_on_the_plane_only() {
+        let surface = Valley::new(cubic);
+        let action = ring(None, 60, RingClosure::Reflected);
+        let start = bounce(&action, 1.0);
+        let mut normal = Array1::<f64>::zeros(120);
+        normal.iter_mut().step_by(2).for_each(|v| *v = 1.0);
+        let normal = (&normal / norm(&normal)).insert_axis(Axis(1));
+        let target = normal.t().dot(&flat(&start)) * 1.1;
+        let mean = PathConstraints::new(normal, target).unwrap();
+        let run = |options: RingSearchOptions| {
+            optimize_ring(&action, &start, Some(&mean), &surface, &options, |_| ()).unwrap()
+        };
+        let held = run(tight());
+        assert_eq!(held.status, PathSearchStatus::Held);
+        let free = run(tight().with_full_stationarity(false));
+        assert!(free.converged());
+        for found in [&held, &free] {
+            let residuals = &found.state.residuals;
+            assert!(residuals.constrained_force <= 1e-10 && residuals.force > 1e-4);
+            // One constraint: its force is the whole gradient.
+            let gradient = &found.state.evaluation.gradient;
+            let along = mean.components(gradient)[0].abs();
+            assert!((along - norm(&flat(gradient))).abs() < 1e-10);
+        }
+    }
+
+    #[test]
+    fn a_search_reports_every_state_and_why_it_ended() {
+        let surface = Valley::new(cubic);
+        let action = ring(None, 40, RingClosure::Reflected);
+        let start = bounce(&action, 1.3);
+        let mut seen = Vec::new();
+        let found = optimize_ring(&action, &start, None, &surface, &tight(), |state| {
+            seen.push((state.residuals, state.counts));
+        })
+        .unwrap();
+        assert!(found.converged());
+        assert_eq!(seen.len(), found.state.counts.steps + 1);
+        assert_eq!(seen[0].1.steps, 0);
+        assert_eq!(seen.last().unwrap().0, found.state.residuals);
+        let short = tight().with_maximum_iterations(1);
+        let ended = optimize_ring(&action, &start, None, &surface, &short, |_| ()).unwrap();
+        assert_eq!(ended.status, PathSearchStatus::IterationLimit);
+        assert_eq!(ended.state.counts.steps, 1);
+        // Already stationary: the constant path in the well.
+        let rest = vec![array![0.0, 0.0]; 40];
+        let still = optimize_ring(&action, &rest, None, &surface, &tight(), |_| ()).unwrap();
+        assert!(still.converged());
+        assert_eq!(still.state.counts.steps, 0);
+        assert_eq!(still.state.evaluation.action, 0.0);
+    }
+
+    #[test]
+    fn unusable_searches_are_refused() {
+        let surface = Valley::new(cubic);
+        let action = ring(None, 4, RingClosure::Reflected);
+        let start = bounce(&action, 1.0);
+        let run = |start: &[Array1<f64>], constraints: Option<&PathConstraints>, options| {
+            optimize_ring(&action, start, constraints, &surface, &options, |_| ())
+        };
+        for options in [
+            tight().with_force_tolerance(0.0),
+            tight().with_constraint_tolerance(f64::NAN),
+            tight().with_maximum_step(-1.0),
+            tight().with_hessian_step(f64::INFINITY),
+            tight().with_maximum_backtracks(0),
+            tight().with_refine_above(1.0),
+            tight().with_refine_above(-0.1),
+            tight().with_refine_above(f64::NAN),
+        ] {
+            assert!(run(&start, None, options).is_err(), "{options:?}");
+        }
+        assert!(run(&start[..3], None, tight()).is_err());
+        assert!(run(&vec![array![f64::NAN, 0.0]; 4], None, tight()).is_err());
+        let short = PathConstraints::new(array![[1.0], [0.0]], array![0.0]).unwrap();
+        assert!(run(&start, Some(&short), tight()).is_err());
+    }
+}
