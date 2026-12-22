@@ -21,8 +21,8 @@
 
 use std::borrow::Cow;
 
-use ndarray::{Array1, Array2, ArrayView1, s};
-use rgsafemath_core::ndarray_ext::{gemm_dot2_nd, gemv_dot2_nd};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, s};
+use rgsafemath_core::ndarray_ext::gemm_dot2_nd;
 use rgsafemath_core::{blue_norm2, exact_dot_f64, exact_sum_f64};
 
 use crate::error::SaddleError;
@@ -35,6 +35,23 @@ pub struct Inertia {
     pub positive: usize,
     pub negative: usize,
     pub zero: usize,
+}
+
+impl Inertia {
+    /// Whether no direction is negative or unresolved.
+    pub fn is_positive(&self) -> bool {
+        self.negative == 0 && self.zero == 0
+    }
+}
+
+pub(crate) fn require_reduced_planck(reduced_planck: f64) -> Result<(), SaddleError> {
+    if reduced_planck > 0.0 && reduced_planck.is_finite() {
+        Ok(())
+    } else {
+        Err(SaddleError::Invalid(
+            "reduced Planck constant must be positive and finite".into(),
+        ))
+    }
 }
 
 /// The operator restricted to the complement of one unit nodal direction.
@@ -52,14 +69,63 @@ pub struct RestrictedDeterminant {
     pub segments: usize,
 }
 
+impl RestrictedDeterminant {
+    /// Logarithm of the Gaussian density on the removed plane relative to the
+    /// fixed-end kernel of `reference`,
+    ///
+    /// ```text
+    /// (log |D_ref| - log |D|) / 2 - log(2 pi hbar) / 2 - action / hbar
+    /// ```
+    ///
+    /// where `action` is what the path costs above the reference path. Both
+    /// operators must be positive and span the same total duration.
+    pub fn log_density_ratio(
+        &self,
+        reference: &SegmentChain,
+        action: f64,
+        reduced_planck: f64,
+    ) -> Result<f64, SaddleError> {
+        require_reduced_planck(reduced_planck)?;
+        if !(action.is_finite() && self.log_abs_d.is_finite()) {
+            return Err(SaddleError::NonFinite("restricted density input"));
+        }
+        // Each duration is a rounded sum over its own links.
+        let slack = 128.0
+            * f64::EPSILON
+            * (self.segments + reference.segments) as f64
+            * self.duration.max(reference.duration);
+        if self.physical_dimension != reference.dimension
+            || !(self.duration > 0.0 && self.duration.is_finite())
+            || (self.duration - reference.duration).abs() > slack
+        {
+            return Err(SaddleError::Invalid(
+                "restricted and reference chains need one node dimension and one duration".into(),
+            ));
+        }
+        if !reference.inertia.is_positive() || !self.inertia.is_positive() || self.sign != 1 {
+            return Err(SaddleError::Invalid(
+                "a real Gaussian density needs positive restricted and reference operators".into(),
+            ));
+        }
+        let ratio = 0.5 * (reference.log_abs_d() - self.log_abs_d)
+            - 0.5 * (2.0 * std::f64::consts::PI * reduced_planck).ln()
+            - action / reduced_planck;
+        if !ratio.is_finite() {
+            return Err(SaddleError::NonFinite("restricted density ratio"));
+        }
+        Ok(ratio)
+    }
+}
+
+/// A symmetric block by its eigenvalues.
 #[derive(Debug, Clone)]
-struct Pivot {
-    eigenvectors: Array2<f64>,
-    eigenvalues: Array1<f64>,
+pub(crate) struct Pivot {
+    pub(crate) eigenvectors: Array2<f64>,
+    pub(crate) eigenvalues: Array1<f64>,
 }
 
 impl Pivot {
-    fn solve(&self, rhs: &Array2<f64>) -> Array2<f64> {
+    pub(crate) fn solve(&self, rhs: &Array2<f64>) -> Array2<f64> {
         let mut modal = gemm_dot2_nd(self.eigenvectors.t(), rhs.view());
         for (mut row, value) in modal.rows_mut().into_iter().zip(self.eigenvalues.iter()) {
             row /= *value;
@@ -68,7 +134,7 @@ impl Pivot {
     }
 }
 
-fn magnitude(matrix: &Array2<f64>) -> f64 {
+pub(crate) fn magnitude(matrix: &Array2<f64>) -> f64 {
     matrix.iter().fold(0.0_f64, |a, v| a.max(v.abs()))
 }
 
@@ -231,41 +297,46 @@ impl SegmentChain {
         self.inertia
     }
 
-    /// `K^{-1} rhs` for a vector over the interior nodes.
+    /// `K^{-1} rhs` for one vector over the interior nodes.
     pub fn solve(&self, rhs: ArrayView1<'_, f64>) -> Result<Array1<f64>, SaddleError> {
+        let solved = self.solve_columns(rhs.insert_axis(Axis(1)))?;
+        Ok(solved.index_axis_move(Axis(1), 0))
+    }
+
+    /// `K^{-1} rhs` for several right-hand sides, one in each column.
+    pub fn solve_columns(&self, rhs: ArrayView2<'_, f64>) -> Result<Array2<f64>, SaddleError> {
         let d = self.dimension;
-        if rhs.len() != self.interior_dimension() {
+        if rhs.nrows() != self.interior_dimension() {
             return Err(SaddleError::Shape(format!(
-                "nodal right-hand side has {} entries, the operator {}",
-                rhs.len(),
+                "nodal right-hand side has {} rows, the operator {}",
+                rhs.nrows(),
                 self.interior_dimension()
             )));
         }
         if rhs.iter().any(|v| !v.is_finite()) {
             return Err(SaddleError::NonFinite("nodal right-hand side"));
         }
-        let column = |v: Array1<f64>| v.insert_axis(ndarray::Axis(1));
         let mut result = rhs.to_owned();
+        if result.is_empty() {
+            return Ok(result);
+        }
         for i in 1..self.pivots.len() {
-            let previous = column(result.slice(s![(i - 1) * d..i * d]).to_owned());
+            let previous = result.slice(s![(i - 1) * d..i * d, ..]).to_owned();
             let solved = self.pivots[i - 1].solve(&previous);
             let update = gemm_dot2_nd(self.off_diagonal[i - 1].t(), solved.view());
-            let mut block = result.slice_mut(s![i * d..(i + 1) * d]);
-            block -= &update.column(0);
+            let mut block = result.slice_mut(s![i * d..(i + 1) * d, ..]);
+            block -= &update;
         }
         for i in (0..self.pivots.len()).rev() {
-            let mut block = result.slice(s![i * d..(i + 1) * d]).to_owned();
+            let mut block = result.slice(s![i * d..(i + 1) * d, ..]).to_owned();
             if i + 1 < self.pivots.len() {
-                let coupled = gemv_dot2_nd(
+                block -= &gemm_dot2_nd(
                     self.off_diagonal[i].view(),
-                    result.slice(s![(i + 1) * d..(i + 2) * d]),
+                    result.slice(s![(i + 1) * d..(i + 2) * d, ..]),
                 );
-                block -= &coupled;
             }
-            let solved = self.pivots[i].solve(&column(block));
-            result
-                .slice_mut(s![i * d..(i + 1) * d])
-                .assign(&solved.column(0));
+            let solved = self.pivots[i].solve(&block);
+            result.slice_mut(s![i * d..(i + 1) * d, ..]).assign(&solved);
         }
         if result.iter().any(|v| !v.is_finite()) {
             return Err(SaddleError::NonFinite("Schur solve"));
@@ -366,12 +437,8 @@ impl SegmentChain {
     /// Logarithm of the fixed-end kernel prefactor,
     /// `-(d / 2) log(2 pi hbar) - log |D| / 2`, for a positive operator.
     pub fn log_fixed_endpoint_kernel(&self, reduced_planck: f64) -> Result<f64, SaddleError> {
-        if !(reduced_planck > 0.0 && reduced_planck.is_finite()) {
-            return Err(SaddleError::Invalid(
-                "reduced Planck constant must be positive and finite".into(),
-            ));
-        }
-        if self.inertia.negative > 0 || self.inertia.zero > 0 {
+        require_reduced_planck(reduced_planck)?;
+        if !self.inertia.is_positive() {
             return Err(SaddleError::Invalid(
                 "an indefinite fixed-end Gaussian requires a contour prescription".into(),
             ));
@@ -486,6 +553,63 @@ mod tests {
             }
         }
         assert!(factored.solve(array![1.0].view()).is_err());
+    }
+
+    #[test]
+    fn several_right_hand_sides_are_solved_as_each_one_alone() {
+        let hessian = array![[2.0, 0.3], [0.3, -0.4]];
+        let (segments, factored) = chain(&hessian, &[0.3, 0.5, 0.2, 0.4]);
+        let rhs = Array2::from_shape_fn((6, 4), |(i, j)| ((3 * i + j) as f64).sin());
+        let x = factored.solve_columns(rhs.view()).unwrap();
+        assert!(
+            (&dense(&segments).dot(&x) - &rhs)
+                .iter()
+                .all(|v| v.abs() < 1e-12)
+        );
+        for (column, alone) in x.columns().into_iter().zip(rhs.columns()) {
+            assert_eq!(column, factored.solve(alone).unwrap());
+        }
+        assert!(factored.solve_columns(rhs.slice(s![..4, ..])).is_err());
+        let single = SegmentChain::new(&segments[..1]).unwrap();
+        assert_eq!(
+            single.solve_columns(Array2::zeros((0, 3)).view()).unwrap(),
+            Array2::<f64>::zeros((0, 3))
+        );
+    }
+
+    #[test]
+    fn the_density_of_a_bridge_at_its_midpoint_is_a_normal_density() {
+        // The bridge of one Hessian from 0 to 0 passes a node between links
+        // h1 and h2 with precision (A1 + A2) / hbar.
+        let hessian = array![[2.3]];
+        let (h1, h2, hbar) = (0.4, 0.7, 0.3);
+        let (segments, factored) = chain(&hessian, &[h1, h2]);
+        let restricted = factored.restrict_unit_normal(array![1.0].view()).unwrap();
+        let (_, whole) = chain(&hessian, &[h1 + h2]);
+        let action = 0.05;
+        let ratio = restricted.log_density_ratio(&whole, action, hbar).unwrap();
+        let precision = (segments[0].a[(0, 0)] + segments[1].a[(0, 0)]) / hbar;
+        let expected = 0.5 * (precision / (2.0 * std::f64::consts::PI)).ln() - action / hbar;
+        assert!(close(ratio, expected, 1e-13));
+        let (_, shorter) = chain(&hessian, &[h1]);
+        assert!(
+            restricted
+                .log_density_ratio(&shorter, action, hbar)
+                .is_err()
+        );
+        assert!(
+            restricted
+                .log_density_ratio(&whole, f64::NAN, hbar)
+                .is_err()
+        );
+        assert!(restricted.log_density_ratio(&whole, action, 0.0).is_err());
+        // Four unit links of an unstable mode pass its conjugate point.
+        let (_, indefinite) = chain(&array![[-1.0]], &[1.0; 4]);
+        let plane = indefinite
+            .restrict_unit_normal(array![0.0, 1.0, 0.0].view())
+            .unwrap();
+        assert_eq!(plane.inertia.negative, 0);
+        assert!(plane.log_density_ratio(&indefinite, 0.0, hbar).is_err());
     }
 
     #[test]

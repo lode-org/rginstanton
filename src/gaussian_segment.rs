@@ -61,6 +61,19 @@ impl GaussianSegment {
     }
 }
 
+/// Whether `value` is above `bound`; a NaN is.
+pub(crate) fn exceeds(value: f64, bound: f64) -> bool {
+    value.is_nan() || value > bound
+}
+
+pub(crate) fn frobenius(matrix: ArrayView2<'_, f64>) -> f64 {
+    matrix.iter().map(|v| v * v).sum::<f64>().sqrt()
+}
+
+pub(crate) fn symmetrized(matrix: ArrayView2<'_, f64>) -> Array2<f64> {
+    (&matrix + &matrix.t()) * 0.5
+}
+
 /// Whether `matrix` is square, finite and symmetric to `1e-12` of its norm.
 pub(crate) fn require_symmetric(
     matrix: ArrayView2<'_, f64>,
@@ -77,14 +90,8 @@ pub(crate) fn require_symmetric(
     if matrix.iter().any(|v| !v.is_finite()) {
         return Err(SaddleError::NonFinite(what));
     }
-    let norm = matrix.iter().map(|v| v * v).sum::<f64>().sqrt();
-    let mut skew = 0.0_f64;
-    for i in 0..n {
-        for j in 0..n {
-            skew += (matrix[(i, j)] - matrix[(j, i)]).powi(2);
-        }
-    }
-    if skew.sqrt() > 1e-12 * norm.max(1.0) {
+    let skew = frobenius((&matrix - &matrix.t()).view());
+    if skew > 1e-12 * frobenius(matrix).max(1.0) {
         return Err(SaddleError::Invalid(format!("{what} is not symmetric")));
     }
     Ok(())
