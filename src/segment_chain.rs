@@ -180,8 +180,9 @@ impl SegmentChain {
                     "segment blocks do not all have dimension {dimension}"
                 )));
             }
-            if !segment.log_det_l.is_finite()
-                || !(segment.duration > 0.0 && segment.duration.is_finite())
+            if !(segment.log_det_l.is_finite()
+                && segment.duration > 0.0
+                && segment.duration.is_finite())
             {
                 return Err(SaddleError::Invalid(
                     "segment normalization or duration is not usable".into(),
