@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Require `rgsaddle` `2.0.0` and `rgmin` `1.6.2` from crates.io in place of `rgsaddle` `0.8` and the `rgmin` `v1.1.1` Git tag, so that one build with either crate resolves a single version of each.
+
 ## [0.6.0] - 2026-12-20
 
 ### Added

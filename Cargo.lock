@@ -1016,32 +1016,18 @@ dependencies = [
  "ndarray",
  "pkg-config",
  "rayon",
- "rgmin 1.1.1",
+ "rgmin",
  "rgpot-core",
  "rgsaddle",
- "rgsafemath-core",
+ "rgsafemath-core 0.10.1",
  "serde_json",
 ]
 
 [[package]]
 name = "rgmin"
-version = "0.9.0"
+version = "1.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a2b3bcbc35f4cec66fd17b56bdec0e44de49f1abd652e7c0e87f3bf56aed88d1"
-dependencies = [
- "dlpk",
- "eindir-core",
- "libm",
- "multiversion",
- "ndarray",
- "rand",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "rgmin"
-version = "1.1.1"
-source = "git+https://github.com/OmniPotentRPC/rgmin?tag=v1.1.1#e16068e969183a21b973c15d4056298d502e1a57"
+checksum = "507ec32b9dfa320c38272bf7a29acf40a9fd9b4802b66f287e16c2d805b33790"
 dependencies = [
  "dlpk",
  "eindir-core",
@@ -1050,6 +1036,7 @@ dependencies = [
  "ndarray",
  "rand",
  "rayon",
+ "rgsafemath-core 0.6.0",
  "thiserror 2.0.21",
 ]
 
@@ -1068,9 +1055,9 @@ dependencies = [
 
 [[package]]
 name = "rgsaddle"
-version = "0.8.0"
+version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "779b28b7d0e502314eebc67269a2d2b6af607dc751c06867cd11b9a6ffc61e8f"
+checksum = "695f4c56b3a769bea07bde810bc561f3fc32b833e77e00cbd79728e8342e21c8"
 dependencies = [
  "dlpk",
  "eindir-core",
@@ -1080,9 +1067,19 @@ dependencies = [
  "minimage",
  "ndarray",
  "rayon",
- "rgmin 0.9.0",
+ "rgmin",
+ "rgsafemath-core 0.6.0",
  "thiserror 2.0.21",
  "zerocopy",
+]
+
+[[package]]
+name = "rgsafemath-core"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "211033e69f9db0b923ecbaece998e45d74c61405461b1f45ec2f546c7b709814"
+dependencies = [
+ "ndarray",
 ]
 
 [[package]]
