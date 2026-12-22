@@ -23,7 +23,7 @@ mod sparse_hessian;
 pub use arc_path::{
     ArcPath, FixedEnergyTrajectory, PathFrame, PathGeometry, TrajectoryPoint, arc_at_time,
 };
-pub use arc_tail::{ArcTailAction, ArcTailEvaluation};
+pub use arc_tail::{ArcQuadrature, ArcTailAction, ArcTailEvaluation};
 pub use cyclic_chain::{
     CurvatureInfluence, CyclicChain, CyclicDeterminant, CyclicSolution, nodal_curvature_influence,
 };

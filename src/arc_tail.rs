@@ -21,10 +21,23 @@
 
 use ndarray::{Array1, Array2, ArrayView2};
 
+use crate::cyclic_chain::CyclicChain;
 use crate::error::SaddleError;
 use crate::exact_eigh;
-use crate::gaussian_segment::{GaussianSegment, require_symmetric};
+use crate::gaussian_segment::{GaussianSegment, exact_segment, require_symmetric, symmetrized};
 use crate::harmonic_reference::{HarmonicReference, PotentialEvaluation};
+
+/// How the potential enters the links of the arc.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ArcQuadrature {
+    /// Exact bridges of the well plus the trapezoid of what the potential
+    /// has beyond it: [`ArcTailAction::evaluate`].
+    #[default]
+    Residual,
+    /// Free kinetic links plus the trapezoid of the potential itself:
+    /// [`ArcTailAction::evaluate_positive`].
+    Positive,
+}
 
 /// Action of an arc-and-tail loop and its derivatives.
 #[derive(Debug, Clone, PartialEq)]
@@ -44,6 +57,29 @@ pub struct ArcTailEvaluation {
     pub fluctuation_segments: Vec<GaussianSegment>,
     /// Whether Hessians of the potential were supplied.
     pub fluctuation_hessian_physical: bool,
+}
+
+/// A free link of duration `h` with the curvature `left` on its left node.
+fn primitive_link(h: f64, left: Array2<f64>) -> GaussianSegment {
+    let d = left.nrows();
+    let free = Array2::<f64>::eye(d) / h;
+    GaussianSegment {
+        a: &free + &left,
+        l: free.clone(),
+        log_det_l: -(d as f64) * h.ln(),
+        duration: h,
+        minimum_caustic_distance: f64::INFINITY,
+        right_a: Some(free),
+    }
+}
+
+/// The closing bridge `kernel` with the curvature `left` on its left node.
+fn primitive_tail(kernel: GaussianSegment, left: Array2<f64>) -> GaussianSegment {
+    GaussianSegment {
+        a: &kernel.a + &left,
+        right_a: Some(kernel.a),
+        ..kernel
+    }
 }
 
 /// A loop of fixed period around a positive well.
@@ -120,29 +156,33 @@ impl ArcTailAction {
         &self.weights
     }
 
-    /// The loop through the nodes `q` with the potential values `native` at
-    /// them, the arc taking `arc_duration` of the period. `native_hessians`,
-    /// when given, are the Hessians of the potential at the nodes and define
-    /// the fluctuation quadratic of every arc link.
-    pub fn evaluate(
+    fn require_arc(&self, arc_duration: f64) -> Result<(), SaddleError> {
+        if arc_duration > 0.0 && arc_duration < self.period && arc_duration.is_finite() {
+            Ok(())
+        } else {
+            Err(SaddleError::Invalid(
+                "arc duration must lie inside the thermal period".into(),
+            ))
+        }
+    }
+
+    /// Whether the nodes, their potential values and the arc duration fit
+    /// this loop.
+    fn require_points(
         &self,
         q: &[Array1<f64>],
         native: &[PotentialEvaluation],
         arc_duration: f64,
-        native_hessians: Option<&[Array2<f64>]>,
-    ) -> Result<ArcTailEvaluation, SaddleError> {
+        hessians: Option<&[Array2<f64>]>,
+    ) -> Result<(), SaddleError> {
         let n = self.weights.len() + 1;
         let d = self.well.nrows();
-        if q.len() != n || native.len() != n || native_hessians.is_some_and(|h| h.len() != n) {
+        if q.len() != n || native.len() != n || hessians.is_some_and(|h| h.len() != n) {
             return Err(SaddleError::Shape(format!(
                 "arc-tail node counts differ from {n}"
             )));
         }
-        if !(arc_duration > 0.0 && arc_duration < self.period && arc_duration.is_finite()) {
-            return Err(SaddleError::Invalid(
-                "arc duration must lie inside the thermal period".into(),
-            ));
-        }
+        self.require_arc(arc_duration)?;
         for (point, value) in q.iter().zip(native) {
             if point.len() != d || value.gradient.len() != d {
                 return Err(SaddleError::Shape(format!(
@@ -158,6 +198,38 @@ impl ArcTailAction {
                 return Err(SaddleError::NonFinite("native arc point"));
             }
         }
+        Ok(())
+    }
+
+    /// The loop with the arc of the named quadrature.
+    pub fn evaluate_with(
+        &self,
+        quadrature: ArcQuadrature,
+        q: &[Array1<f64>],
+        native: &[PotentialEvaluation],
+        arc_duration: f64,
+        hessians: Option<&[Array2<f64>]>,
+    ) -> Result<ArcTailEvaluation, SaddleError> {
+        match quadrature {
+            ArcQuadrature::Residual => self.evaluate(q, native, arc_duration, hessians),
+            ArcQuadrature::Positive => self.evaluate_positive(q, native, arc_duration, hessians),
+        }
+    }
+
+    /// The loop through the nodes `q` with the potential values `native` at
+    /// them, the arc taking `arc_duration` of the period. `native_hessians`,
+    /// when given, are the Hessians of the potential at the nodes and define
+    /// the fluctuation quadratic of every arc link.
+    pub fn evaluate(
+        &self,
+        q: &[Array1<f64>],
+        native: &[PotentialEvaluation],
+        arc_duration: f64,
+        native_hessians: Option<&[Array2<f64>]>,
+    ) -> Result<ArcTailEvaluation, SaddleError> {
+        self.require_points(q, native, arc_duration, native_hessians)?;
+        let n = self.weights.len() + 1;
+        let d = self.well.nrows();
         let mut out = ArcTailEvaluation {
             action: 0.0,
             duration_gradient: 0.0,
@@ -268,33 +340,9 @@ impl ArcTailAction {
         arc_duration: f64,
         hessians: Option<&[Array2<f64>]>,
     ) -> Result<ArcTailEvaluation, SaddleError> {
+        self.require_points(q, native, arc_duration, hessians)?;
         let n = self.weights.len() + 1;
         let d = self.well.nrows();
-        if q.len() != n || native.len() != n || hessians.is_some_and(|h| h.len() != n) {
-            return Err(SaddleError::Shape(format!(
-                "arc-tail node counts differ from {n}"
-            )));
-        }
-        if !(arc_duration > 0.0 && arc_duration < self.period && arc_duration.is_finite()) {
-            return Err(SaddleError::Invalid(
-                "arc duration must lie inside the thermal period".into(),
-            ));
-        }
-        for (point, value) in q.iter().zip(native) {
-            if point.len() != d || value.gradient.len() != d {
-                return Err(SaddleError::Shape(format!(
-                    "an arc point does not have {d} coordinates"
-                )));
-            }
-            if point
-                .iter()
-                .chain(value.gradient.iter())
-                .any(|v| !v.is_finite())
-                || !value.energy.is_finite()
-            {
-                return Err(SaddleError::NonFinite("native arc point"));
-            }
-        }
         if let Some(hessians) = hessians {
             for hessian in hessians {
                 if hessian.nrows() != d || hessian.ncols() != d {
@@ -308,7 +356,6 @@ impl ArcTailAction {
             }
         }
         let weights = self.nodal_weights(arc_duration);
-        let identity = Array2::<f64>::eye(d);
         let log_scale = (2.0 * std::f64::consts::PI * self.reduced_planck).ln();
         let mut out = ArcTailEvaluation {
             action: 0.0,
@@ -335,15 +382,8 @@ impl ArcTailAction {
             out.duration_cross_gradient[j + 1] -= &cross;
             out.log_kernel_normalization += 0.5 * d as f64 * (-h.ln() - log_scale);
             if let Some(hessians) = hessians {
-                let free = &identity / h;
-                out.fluctuation_segments.push(GaussianSegment {
-                    a: &free + &(&hessians[j] * weights[j]),
-                    l: free.clone(),
-                    log_det_l: -(d as f64) * h.ln(),
-                    duration: h,
-                    minimum_caustic_distance: f64::INFINITY,
-                    right_a: Some(free),
-                });
+                out.fluctuation_segments
+                    .push(primitive_link(h, &hessians[j] * weights[j]));
             }
         }
         for j in 0..n {
@@ -353,7 +393,7 @@ impl ArcTailAction {
             out.duration_cross_gradient[j] += &(&native[j].gradient * (weights[j] / arc_duration));
         }
         let tail = self.period - arc_duration;
-        let kernel = crate::gaussian_segment::exact_segment(self.well.view(), tail)?;
+        let kernel = exact_segment(self.well.view(), tail)?;
         let difference = self.modes.t().dot(&(&q[n - 1] - &q[0]));
         let sum = self.modes.t().dot(&(&q[n - 1] + &q[0]));
         let mut left = Array1::<f64>::zeros(d);
@@ -385,10 +425,8 @@ impl ArcTailAction {
         out.duration_cross_gradient[0] += &self.modes.dot(&right_time);
         out.log_kernel_normalization += 0.5 * (kernel.log_det_l - d as f64 * log_scale);
         if let Some(hessians) = hessians {
-            let mut link = kernel.clone();
-            link.right_a = Some(kernel.a.clone());
-            link.a = &kernel.a + &(&hessians[n - 1] * weights[n - 1]);
-            out.fluctuation_segments.push(link);
+            out.fluctuation_segments
+                .push(primitive_tail(kernel, &hessians[n - 1] * weights[n - 1]));
         }
         if !(out.action.is_finite()
             && out.duration_gradient.is_finite()
@@ -403,6 +441,42 @@ impl ArcTailAction {
             return Err(SaddleError::NonFinite("positive arc action"));
         }
         Ok(out)
+    }
+
+    /// Covariance between the nodes of the harmonic loop in units of
+    /// `hbar`, one matrix for each normal mode of the well in increasing
+    /// frequency.
+    ///
+    /// These are the inverses of the operator of [`Self::evaluate_positive`]
+    /// when the potential is the well itself. A determinant of a positive arc
+    /// relative to its harmonic loop needs them instead of the propagator of
+    /// the oscillator, which belongs to exact links.
+    pub fn reference_modal_green(
+        &self,
+        arc_duration: f64,
+    ) -> Result<Vec<Array2<f64>>, SaddleError> {
+        self.require_arc(arc_duration)?;
+        let n = self.weights.len() + 1;
+        let weights = self.nodal_weights(arc_duration);
+        let green = |frequency: &f64| {
+            let curvature = frequency * frequency;
+            let at = |j: usize| Array2::from_elem((1, 1), weights[j] * curvature);
+            let mut links: Vec<_> = (0..n - 1)
+                .map(|j| primitive_link(arc_duration * self.weights[j], at(j)))
+                .collect();
+            let well = Array2::from_elem((1, 1), curvature);
+            let tail = exact_segment(well.view(), self.period - arc_duration)?;
+            links.push(primitive_tail(tail, at(n - 1)));
+            let chain = CyclicChain::new(&links, None, None)?;
+            if !chain.determinant().inertia.is_positive() {
+                return Err(SaddleError::Solver(
+                    "the harmonic loop of a positive arc is not resolved as positive".into(),
+                ));
+            }
+            let inverse = chain.solve(Array2::eye(n).view())?.values;
+            Ok(symmetrized(inverse.view()))
+        };
+        self.frequencies.iter().map(green).collect()
     }
 }
 
@@ -635,6 +709,78 @@ mod tests {
                 .evaluate_positive(&q, &native, 1.0, Some(&[well()][..]))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn the_modal_green_inverts_the_positive_loop_of_the_well() {
+        let action = loop_action();
+        let q = nodes();
+        let native: Vec<_> = q.iter().map(|point| potential(point, 0.0)).collect();
+        let hessians = vec![well(); 4];
+        let arc = 1.5;
+        let loop_links = action
+            .evaluate_positive(&q, &native, arc, Some(hessians.as_slice()))
+            .unwrap()
+            .fluctuation_segments;
+        let chain = CyclicChain::new(&loop_links, None, None).unwrap();
+        let (_, modes) = exact_eigh(well().view()).unwrap();
+        let green = action.reference_modal_green(arc).unwrap();
+        assert_eq!(green.len(), 2);
+        for (k, green) in green.iter().enumerate() {
+            // The mode spread over the nodes, one column per node.
+            let mut columns = Array2::<f64>::zeros((8, 4));
+            for j in 0..4 {
+                for c in 0..2 {
+                    columns[(2 * j + c, j)] = modes[(c, k)];
+                }
+            }
+            let applied = columns.t().dot(&chain.apply(columns.view()).unwrap());
+            let product = applied.dot(green) - Array2::<f64>::eye(4);
+            assert!(product.iter().all(|v| v.abs() < 1e-12), "mode {k}");
+        }
+        assert!(action.reference_modal_green(6.0).is_err());
+    }
+
+    #[test]
+    fn the_quadrature_selects_the_arc() {
+        let action = loop_action();
+        let q = nodes();
+        let native: Vec<_> = q.iter().map(|point| potential(point, 0.7)).collect();
+        for (quadrature, direct) in [
+            (
+                ArcQuadrature::Residual,
+                action.evaluate(&q, &native, 1.5, None),
+            ),
+            (
+                ArcQuadrature::Positive,
+                action.evaluate_positive(&q, &native, 1.5, None),
+            ),
+        ] {
+            let selected = action.evaluate_with(quadrature, &q, &native, 1.5, None);
+            assert_eq!(selected.unwrap(), direct.unwrap());
+        }
+        // Far from a soft well a stiff reference makes the residual negative;
+        // the primitive arc of a nonnegative potential stays nonnegative.
+        let stiff = ArcTailAction::new(array![[36.0]].view(), 150.0, 0.5, vec![0.0625; 16]);
+        let mut path = vec![array![1.0]; 17];
+        path[0] = array![0.0];
+        path[16] = array![0.0];
+        let flat = vec![
+            PotentialEvaluation {
+                energy: 0.0,
+                gradient: array![0.0],
+            };
+            17
+        ];
+        let stiff = stiff.unwrap();
+        let action = |quadrature| {
+            stiff
+                .evaluate_with(quadrature, &path, &flat, 8.0, None)
+                .unwrap()
+                .action
+        };
+        assert!(action(ArcQuadrature::Residual) < 0.0);
+        assert!(action(ArcQuadrature::Positive) >= 0.0);
     }
 
     #[test]
