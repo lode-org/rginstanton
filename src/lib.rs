@@ -32,6 +32,7 @@ pub mod ring_search;
 pub mod segment_chain;
 mod sparse_hessian;
 pub mod spectral_determinant;
+pub mod weighted_surface;
 pub use arc_newton::{
     ArcDuration, ArcNewtonStep, IndexOneKernel, arc_newton_step, index_one_kernel,
 };
@@ -85,6 +86,7 @@ pub use segment_chain::{Inertia, RestrictedDeterminant, SegmentChain};
 pub use spectral_determinant::{
     LogDetPlus, SoftModePartition, scaled_bessel_i0, shifted_log_det_plus, soft_mode_partition,
 };
+pub use weighted_surface::WeightedSurface;
 
 /// Connect a native rgpot engine to the fixed-energy solver.
 #[cfg(feature = "rgpot")]

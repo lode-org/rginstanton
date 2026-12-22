@@ -12,8 +12,12 @@ use crate::error::SaddleError;
 use crate::gaussian_segment::{exceeds, frobenius, require_symmetric};
 use crate::harmonic_reference::PotentialEvaluation;
 
-/// A surface in the coordinates of a path action: mass-weighted and relative
-/// to the centre of the well, with energies above its bottom.
+/// A surface that has a Hessian for every point of a path.
+///
+/// The searches take it in the coordinates of their action: mass-weighted and
+/// relative to the centre of the well, with energies above its bottom.
+/// [`WeightedSurface`](crate::WeightedSurface) brings a surface of Cartesian
+/// points there.
 pub trait PathSurface: PointSurface {
     /// A Hessian for each row of `points`, used to propose steps. It may be
     /// that of a model; the search converges on the values of the surface
