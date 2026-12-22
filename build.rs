@@ -4,7 +4,33 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
         // Static dependency symbols belong to their own shared libraries.
         println!("cargo:rustc-cdylib-link-arg=-Wl,--exclude-libs,ALL");
+        // The GPRidge library exports the C functions of the crates it bundles,
+        // and the linker reads it before the crates of this package. It then
+        // leaves out the copies here, while rustc still lists their names in the
+        // version script of the shared library and asks for all of them.
+        #[cfg(feature = "gpridge")]
+        if linker_accepts("--undefined-version") {
+            println!("cargo:rustc-cdylib-link-arg=-Wl,--undefined-version");
+        }
     }
+}
+
+/// Whether the linker behind the C compiler knows an option. GNU ld has
+/// `--undefined-version` from binutils 2.40 on.
+#[cfg(feature = "gpridge")]
+fn linker_accepts(option: &str) -> bool {
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
+    let source = out.join("linker_probe.c");
+    std::fs::write(&source, "int rginstanton_linker_probe;\n").is_ok()
+        && cc::Build::new()
+            .get_compiler()
+            .to_command()
+            .args(["-shared", "-fPIC", &format!("-Wl,{option}")])
+            .arg(&source)
+            .arg("-o")
+            .arg(out.join("linker_probe.so"))
+            .status()
+            .is_ok_and(|status| status.success())
 }
 
 #[cfg(feature = "gpridge")]
