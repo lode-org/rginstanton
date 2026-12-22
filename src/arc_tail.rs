@@ -156,7 +156,7 @@ impl ArcTailAction {
         &self.weights
     }
 
-    fn require_arc(&self, arc_duration: f64) -> Result<(), SaddleError> {
+    pub(crate) fn require_arc(&self, arc_duration: f64) -> Result<(), SaddleError> {
         if arc_duration > 0.0 && arc_duration < self.period && arc_duration.is_finite() {
             Ok(())
         } else {
@@ -168,7 +168,7 @@ impl ArcTailAction {
 
     /// Whether the nodes, their potential values and the arc duration fit
     /// this loop.
-    fn require_points(
+    pub(crate) fn require_points(
         &self,
         q: &[Array1<f64>],
         native: &[PotentialEvaluation],

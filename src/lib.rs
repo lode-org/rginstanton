@@ -11,6 +11,7 @@ mod band;
 #[cfg(feature = "capi")]
 pub mod capi;
 pub mod cyclic_chain;
+pub mod force_gradient;
 pub mod gaussian_segment;
 pub mod goswami;
 pub mod harmonic_reference;
@@ -27,6 +28,10 @@ pub use arc_path::{
 pub use arc_tail::{ArcQuadrature, ArcTailAction, ArcTailEvaluation};
 pub use cyclic_chain::{
     CurvatureInfluence, CyclicChain, CyclicDeterminant, CyclicSolution, nodal_curvature_influence,
+};
+pub use force_gradient::{
+    ArcForceGradient, HessianDifferences, ReferenceForceGradient, reference_force_gradient,
+    reference_force_gradient_quadratic,
 };
 pub use gaussian_segment::{GaussianSegment, exact_segment};
 pub use goswami::{
