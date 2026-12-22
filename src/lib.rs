@@ -27,6 +27,7 @@ pub mod mass_metric;
 pub mod path_correction;
 pub mod path_search;
 pub mod ring;
+pub mod ring_amplitude;
 pub mod ring_search;
 pub mod segment_chain;
 mod sparse_hessian;
@@ -76,6 +77,9 @@ pub use rgmin::laplace_quad::{DynamicTier, LaplaceQuadEstimate, LaplaceQuadOptio
 #[cfg(test)]
 pub(crate) use rgsaddle::{IrcConfig, IrcDirection, IrcKind, IrcSession};
 pub use ring::{RingAction, RingClosure, RingEvaluation};
+pub use ring_amplitude::{
+    RingAmplitudeOptions, RingAmplitudeSample, RingAmplitudeSearch, optimize_ring_amplitude,
+};
 pub use ring_search::{RingResiduals, RingSearch, RingSearchOptions, RingState, optimize_ring};
 pub use segment_chain::{Inertia, RestrictedDeterminant, SegmentChain};
 pub use spectral_determinant::{

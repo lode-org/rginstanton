@@ -70,6 +70,18 @@ impl PathConstraints {
         (self.normals.ncols() > 0).then(|| self.normals.view())
     }
 
+    /// The condition `column` alone.
+    pub(crate) fn only(&self, column: usize) -> Self {
+        Self {
+            normals: self.normals.slice(s![.., column..=column]).to_owned(),
+            target: self.target.slice(s![column..=column]).to_owned(),
+        }
+    }
+
+    pub(crate) fn set_target(&mut self, column: usize, target: f64) {
+        self.target[column] = target;
+    }
+
     pub fn target(&self) -> &Array1<f64> {
         &self.target
     }
