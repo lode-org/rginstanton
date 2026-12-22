@@ -57,6 +57,8 @@ stationary bands were optimized independently, each to its own tolerance.
 | `exactSegment` | 349 | 1.2e-15 |
 | `frequencyFittedKinetic` | 30 | 1.1e-15 |
 | `HarmonicReference` | 72 | 2.9e-15 |
+| `stationaryBathReference` | 16 | 9.2e-16 |
+| `boundedStationaryBathReference` | 32 | 1.2e-14 |
 | `gaussian::Factorization`, restriction, density ratio | 156 | 5.4e-14 |
 | `GaussianTwistedTrace` | 4 | 1.2e-15 |
 | `GaussianTwistedRestriction` | 697 | 2.9e-14 |

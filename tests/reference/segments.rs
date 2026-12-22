@@ -105,6 +105,26 @@ fn harmonic_reference_links() {
     }
 }
 
+#[cfg(feature = "faer")]
+#[test]
+fn bath_references() {
+    use rginstanton::{bounded_stationary_bath_reference, stationary_bath_reference};
+
+    let values = values();
+    let saddle = values.matrix("bath.saddle");
+    let (one, two) = (values.matrix("bath.one"), values.matrix("bath.two"));
+    let mut unit = Unit::new("stationaryBathReference", &values, 1e-12);
+    unit.check(
+        "bath.stationary",
+        &stationary_bath_reference(saddle.view(), one.view()).unwrap(),
+    );
+    let mut unit = Unit::new("boundedStationaryBathReference", &values, 1e-12);
+    for (key, directions) in [("bath.bounded.one", &one), ("bath.bounded.two", &two)] {
+        let bath = bounded_stationary_bath_reference(saddle.view(), directions.view()).unwrap();
+        unit.check(key, &bath);
+    }
+}
+
 #[test]
 fn open_chains() {
     let values = values();
