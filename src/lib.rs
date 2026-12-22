@@ -5,7 +5,9 @@ pub use rgsaddle::{
 };
 #[macro_use]
 mod config;
+pub mod arc_newton;
 pub mod arc_path;
+pub mod arc_search;
 pub mod arc_tail;
 mod band;
 #[cfg(feature = "capi")]
@@ -22,8 +24,15 @@ pub mod mass_metric;
 pub mod segment_chain;
 mod sparse_hessian;
 pub mod spectral_determinant;
+pub use arc_newton::{
+    ArcConstraints, ArcDuration, ArcNewtonStep, IndexOneKernel, arc_newton_step, index_one_kernel,
+};
 pub use arc_path::{
     ArcPath, FixedEnergyTrajectory, PathFrame, PathGeometry, TrajectoryPoint, arc_at_time,
+};
+pub use arc_search::{
+    ArcResiduals, ArcSearch, ArcSearchCounts, ArcSearchOptions, ArcSearchStatus, ArcState,
+    ArcSurface, average_reflection, optimize_arc, reflect_outgoing,
 };
 pub use arc_tail::{ArcQuadrature, ArcTailAction, ArcTailEvaluation};
 pub use cyclic_chain::{
