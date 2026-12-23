@@ -61,10 +61,13 @@ pub struct FamilyLoop {
     pub fluctuations: CyclicDeterminant,
 }
 
-/// Logarithm of the volume spanned by the columns of `matrix`, which is
-/// `log |det|` when it is square. The columns may have any units: a column
-/// counts as dependent by its angle to the ones before it.
-fn log_volume(matrix: ArrayView2<'_, f64>) -> Result<f64, SaddleError> {
+/// An orthonormal basis of the columns of `matrix`, and the logarithm of the
+/// volume that they span, which is `log |det|` when it is square. The columns
+/// may have any units: a column counts as dependent by its angle to the ones
+/// before it.
+pub(crate) fn orthonormalized(
+    matrix: ArrayView2<'_, f64>,
+) -> Result<(Array2<f64>, f64), SaddleError> {
     let (rows, columns) = matrix.dim();
     if columns == 0 || rows < columns {
         return Err(SaddleError::Shape(format!(
@@ -74,27 +77,25 @@ fn log_volume(matrix: ArrayView2<'_, f64>) -> Result<f64, SaddleError> {
     if matrix.iter().any(|v| !v.is_finite()) {
         return Err(SaddleError::NonFinite("constraint directions"));
     }
-    let mut basis: Vec<Array1<f64>> = Vec::with_capacity(columns);
+    let mut basis = Array2::<f64>::zeros((rows, columns));
     let mut log_volume = 0.0;
-    for column in matrix.columns() {
+    for (j, column) in matrix.columns().into_iter().enumerate() {
         let length = blue_norm2(&column.to_vec());
         let mut unit = column.mapv(|v| v / length);
+        let previous = basis.slice(s![.., ..j]);
         // The second pass removes what rounding left of the first.
         for _ in 0..2 {
-            for previous in &basis {
-                let overlap = previous.dot(&unit);
-                unit.scaled_add(-overlap, previous);
-            }
+            unit -= &previous.dot(&previous.t().dot(&unit));
         }
         let height = unit.dot(&unit).sqrt();
         // A zero column has no direction: its height is not a number.
         if height.is_nan() || height <= 128.0 * f64::EPSILON * columns as f64 {
-            return Err(SaddleError::Singular(basis.len()));
+            return Err(SaddleError::Singular(j));
         }
         log_volume += length.ln() + height.ln();
-        basis.push(unit / height);
+        basis.column_mut(j).assign(&(unit / height));
     }
-    Ok(log_volume)
+    Ok((basis, log_volume))
 }
 
 /// Logarithm of the Jacobian of the planes `N(theta)^T q = c(theta)` at the
@@ -133,7 +134,7 @@ pub fn log_plane_jacobian(
         let mut column = jacobian.column_mut(b);
         column -= &derivative.t().dot(&point);
     }
-    log_volume(jacobian.view())
+    Ok(orthonormalized(jacobian.view())?.1)
 }
 
 /// Logarithm of the Jacobian for the density of the observables `C^T q`,
@@ -141,7 +142,7 @@ pub fn log_plane_jacobian(
 /// `a` of `gradients` is the gradient of observable `a` in every nodal
 /// coordinate.
 pub fn log_observable_jacobian(gradients: ArrayView2<'_, f64>) -> Result<f64, SaddleError> {
-    Ok(-log_volume(gradients)?)
+    Ok(-orthonormalized(gradients)?.1)
 }
 
 /// The sum over the loops of a family, with actions counted from `origin`,

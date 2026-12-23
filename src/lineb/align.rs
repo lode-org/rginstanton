@@ -13,6 +13,7 @@ use rgmin::{RigidMode, RigidRequest, RigidWorkspace};
 use crate::error::SaddleError;
 use crate::kabsch::kabsch_rotation;
 use crate::mass_metric::MassMetric;
+use crate::rigid_motion::{center, centre_of_mass, check_atom_masses};
 
 /// Rigid placement that takes one image onto the reference orientation.
 #[derive(Clone, Copy, Debug)]
@@ -141,151 +142,10 @@ fn align_to_reference(
     Ok((out, Placement { rotation }))
 }
 
-fn check_atom_masses(metric: &MassMetric, atoms: usize) -> Result<(), SaddleError> {
-    for atom in 0..atoms {
-        let m = metric.sqrt_at(3 * atom);
-        if !(m.is_finite() && m > 0.0) {
-            return Err(SaddleError::Invalid(
-                "atomic masses must be finite and positive".into(),
-            ));
-        }
-        for axis in 1..3 {
-            let other = metric.sqrt_at(3 * atom + axis);
-            if (other - m).abs() > 0.0 {
-                return Err(SaddleError::Invalid(
-                    "the three coordinate masses of an atom are one atomic mass".into(),
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn centre_of_mass(
-    q: ArrayView1<f64>,
-    metric: &MassMetric,
-    atoms: usize,
-) -> Result<[f64; 3], SaddleError> {
-    let mut mass = 0.0;
-    let mut moment = [0.0; 3];
-    for atom in 0..atoms {
-        let root = metric.sqrt_at(3 * atom);
-        let m = root * root;
-        mass += m;
-        for axis in 0..3 {
-            moment[axis] += root * q[3 * atom + axis];
-        }
-    }
-    if mass <= 0.0 || mass.is_nan() {
-        return Err(SaddleError::Invalid(
-            "a molecule needs a positive total mass".into(),
-        ));
-    }
-    Ok([moment[0] / mass, moment[1] / mass, moment[2] / mass])
-}
-
-/// `sqrt(m) (x - com)`, which is `q - sqrt(m) com`.
-fn center(q: ArrayView1<f64>, metric: &MassMetric, com: [f64; 3]) -> Array1<f64> {
-    let mut out = q.to_owned();
-    for i in 0..q.len() {
-        out[i] -= metric.sqrt_at(i) * com[i % 3];
-    }
-    out
-}
-
-/// Orthonormal translations and rotations at one mass-weighted geometry.
-/// The rotations are about the origin; with the translations they span
-/// the rigid motions about any centre. A mode with no length (a linear
-/// molecule about its axis) is absent.
-pub(crate) fn rigid_directions(
-    positions: ArrayView1<f64>,
-    metric: &MassMetric,
-    atoms: usize,
-) -> Vec<Array1<f64>> {
-    let mut modes = Vec::with_capacity(6);
-    let mut com = [0.0; 3];
-    let mut total_mass = 0.0;
-    for atom in 0..atoms {
-        let root = metric.sqrt_at(3 * atom);
-        total_mass += root * root;
-        for component in 0..3 {
-            com[component] += root * positions[3 * atom + component];
-        }
-    }
-    if total_mass > 0.0 && total_mass.is_finite() {
-        for value in &mut com {
-            *value /= total_mass;
-        }
-    }
-    let trans_scale = total_mass.sqrt();
-    for axis in 0..3 {
-        let mut mode = Array1::zeros(positions.len());
-        for atom in 0..atoms {
-            mode[3 * atom + axis] = metric.sqrt_at(3 * atom);
-        }
-        push_mode(&mut modes, mode, trans_scale);
-    }
-    let mut centered_norm_sq = 0.0;
-    let mut rotations: Vec<(f64, Array1<f64>)> = Vec::with_capacity(3);
-    for axis in 0..3 {
-        let mut mode = Array1::zeros(positions.len());
-        for atom in 0..atoms {
-            let root = metric.sqrt_at(3 * atom);
-            let p = [
-                positions[3 * atom] - root * com[0],
-                positions[3 * atom + 1] - root * com[1],
-                positions[3 * atom + 2] - root * com[2],
-            ];
-            if axis == 0 {
-                centered_norm_sq += p[0] * p[0] + p[1] * p[1] + p[2] * p[2];
-            }
-            // q = sqrt(m) x, so the mass-weighted rotation mode is ω × q.
-            let crossed = cross(axis, p);
-            for component in 0..3 {
-                mode[3 * atom + component] = crossed[component];
-            }
-        }
-        let norm = mode.dot(&mode).sqrt();
-        rotations.push((norm, mode));
-    }
-    let rot_scale = centered_norm_sq.sqrt();
-    rotations.sort_by(|a, b| b.0.total_cmp(&a.0));
-    for (_, mode) in rotations {
-        push_mode(&mut modes, mode, rot_scale);
-    }
-    modes
-}
-
-const GAUGE_RANK_TOL: f64 = 1e-10;
-
-fn push_mode(modes: &mut Vec<Array1<f64>>, mut mode: Array1<f64>, scale: f64) {
-    if !(scale > 0.0 && scale.is_finite()) {
-        return;
-    }
-    for _ in 0..2 {
-        for earlier in modes.iter() {
-            let coeff = earlier.dot(&mode);
-            mode.scaled_add(-coeff, earlier);
-        }
-    }
-    let norm = mode.dot(&mode).sqrt();
-    if norm > GAUGE_RANK_TOL * scale && norm.is_finite() {
-        mode /= norm;
-        modes.push(mode);
-    }
-}
-
-fn cross(axis: usize, p: [f64; 3]) -> [f64; 3] {
-    match axis {
-        0 => [0.0, -p[2], p[1]],
-        1 => [p[2], 0.0, -p[0]],
-        _ => [-p[1], p[0], 0.0],
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rigid_motion::RigidMotion;
     use ndarray::array;
 
     #[test]
@@ -327,7 +187,8 @@ mod tests {
         };
         let scale = force.dot(&force).sqrt();
         restore_force(&mut force, &identity, aligned.view(), &metric, 4);
-        for mode in rigid_directions(aligned.view(), &metric, 4) {
+        let body = RigidMotion::Molecule(metric).orbit(&[aligned]).unwrap();
+        for mode in body.directions.columns() {
             assert!(
                 mode.dot(&force).abs() <= scale * f64::EPSILON * 64.0,
                 "{}",

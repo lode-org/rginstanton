@@ -41,7 +41,6 @@ use ndarray::ArrayView2;
 use ndarray::{Array1, Array2, ArrayView1, s};
 
 use super::action::l2;
-use super::align::rigid_directions;
 use super::mass::Masses;
 use super::optimize::LinebPath;
 use super::path;
@@ -54,8 +53,8 @@ use super::path::Curve;
 use crate::eigensolve::exact_eigh;
 use crate::error::SaddleError;
 use crate::linalg::numerical_hvp;
-use crate::mass_metric::MassMetric;
 use crate::minmode::PointSurface;
+use crate::rigid_motion::RigidMotion;
 use crate::sparse_hessian::lanczos_spectrum;
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
 use crate::spline::Spline;
@@ -838,19 +837,11 @@ fn coordinate_scale(values: impl IntoIterator<Item = f64>) -> Result<f64, Saddle
 fn gauge_modes(beads: &Array2<f64>, masses: &Masses) -> Result<Vec<Array1<f64>>, SaddleError> {
     let mut modes = Vec::new();
     modes.push(velocity_mode(beads)?);
-    if let Some(atoms) = masses.atoms {
-        // The whole ring moves rigidly: its replicas are one molecule of
-        // `P · atoms` atoms.
-        let ring = Array1::from_iter(beads.iter().copied());
-        let sqrt_mass = masses.sqrt_vector();
-        let repeated =
-            Array1::from_iter((0..beads.nrows()).flat_map(|_| sqrt_mass.iter().copied()));
-        let ring_metric = MassMetric::from_square_roots(repeated.view())?;
-        modes.extend(rigid_directions(
-            ring.view(),
-            &ring_metric,
-            beads.nrows() * atoms,
-        ));
+    if masses.atoms.is_some() {
+        // The whole ring moves rigidly.
+        let ring: Vec<_> = beads.rows().into_iter().map(|q| q.to_owned()).collect();
+        let orbit = RigidMotion::Molecule(masses.metric().clone()).orbit(&ring)?;
+        modes.extend(orbit.directions.columns().into_iter().map(|q| q.to_owned()));
     }
     Ok(orthonormalize(modes))
 }

@@ -30,6 +30,7 @@ pub mod mass_metric;
 pub mod modelled_surface;
 pub mod path_correction;
 pub mod path_search;
+pub mod rigid_motion;
 pub mod ring;
 pub mod ring_amplitude;
 pub mod ring_search;
@@ -85,6 +86,7 @@ pub use path_search::{PathConstraints, PathSearchCounts, PathSearchStatus, PathS
 pub use rgmin::laplace_quad::{DynamicTier, LaplaceQuadEstimate, LaplaceQuadOptions};
 #[cfg(test)]
 pub(crate) use rgsaddle::{IrcConfig, IrcDirection, IrcKind, IrcSession};
+pub use rigid_motion::{RigidMotion, RigidOrbit};
 pub use ring::{RingAction, RingClosure, RingEvaluation};
 pub use ring_amplitude::{
     RingAmplitudeOptions, RingAmplitudeSample, RingAmplitudeSearch, optimize_ring_amplitude,

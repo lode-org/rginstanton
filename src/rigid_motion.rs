@@ -1,0 +1,435 @@
+//! Rigid motions of an isolated system.
+//!
+//! The action of a path in empty space does not change when all of its nodes
+//! move by one vector or turn by one rotation. These directions are not
+//! Gaussian: they are held on planes, and the integral over them is the
+//! volume of the orbit that they sweep. [`RigidMotion`] names the motions
+//! that a system has, and [`RigidMotion::orbit`] gives the planes and the
+//! volume for one path.
+//!
+//! In mass-weighted coordinates a generator is as long as the square root of
+//! its inertia. With the mass `M` of all nodes together and their tensor of
+//! inertia `I` about the common centre of mass, the volume of the orbit is
+//!
+//! ```text
+//! M^(3/2) V                       of the translations in a box of volume V
+//! 8 pi^2 det(I)^(1/2)             of the orientations of a bent body
+//! 4 pi I                          of those of a body on one line
+//! ```
+//!
+//! The box is the same for every state of a system and is left out.
+//! Orientations are counted as if no two atoms were equal, so symmetry
+//! numbers are left to the caller.
+//!
+//! # Examples
+//!
+//! ```
+//! use ndarray::array;
+//! use rginstanton::{MassMetric, RigidMotion, SaddleError};
+//!
+//! // Two atoms of the mass 4, one length unit apart: `q = sqrt(m) x`.
+//! let metric = MassMetric::atoms(array![4.0, 4.0].view(), 6)?;
+//! let molecule = [array![1.0, 0.0, 0.0, 3.0, 0.0, 0.0]];
+//! let orbit = RigidMotion::Molecule(metric).orbit(&molecule)?;
+//! // Turning about the line of the atoms is no motion.
+//! assert_eq!(orbit.directions.dim(), (6, 5));
+//! let volume = 8.0_f64.powf(1.5) * 4.0 * std::f64::consts::PI * 2.0;
+//! assert!((orbit.log_volume - volume.ln()).abs() < 1e-14);
+//! # Ok::<(), SaddleError>(())
+//! ```
+
+use std::f64::consts::PI;
+
+use ndarray::{Array1, Array2, ArrayView1, Axis, stack};
+
+use crate::error::SaddleError;
+use crate::exact_eigh;
+use crate::loop_rate::orthonormalized;
+use crate::mass_metric::MassMetric;
+
+/// A generator that is shorter than this part of the size of a body is the
+/// rotation of a line about itself.
+const ROTATION_TOLERANCE: f64 = 1e-10;
+
+/// Motions of a system that change none of its energies.
+#[derive(Debug, Clone, Default)]
+pub enum RigidMotion {
+    /// None: the surface holds the system in its place.
+    #[default]
+    Held,
+    /// All atoms move by one vector, as in a periodic cell without fixed
+    /// atoms. The metric has three coordinates of one mass for each atom.
+    Translation(MassMetric),
+    /// An isolated molecule moves and turns. Its coordinates are positions
+    /// that are measured from one point in space, not displacements.
+    Molecule(MassMetric),
+}
+
+/// The orbit of a path under the rigid motions of its system.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RigidOrbit {
+    /// Orthonormal directions of the orbit, one per column, over the
+    /// coordinates of all nodes.
+    pub directions: Array2<f64>,
+    /// Logarithm of the volume of the orbit in mass-weighted coordinates, in
+    /// a box of unit volume.
+    pub log_volume: f64,
+}
+
+impl RigidMotion {
+    /// The orbit of a path with the mass-weighted nodes `path`. A single
+    /// geometry is a path of one node.
+    pub fn orbit(&self, path: &[Array1<f64>]) -> Result<RigidOrbit, SaddleError> {
+        let (metric, turns) = match self {
+            Self::Held => {
+                let coordinates = path.iter().map(|q| q.len()).sum();
+                return Ok(RigidOrbit {
+                    directions: Array2::zeros((coordinates, 0)),
+                    log_volume: 0.0,
+                });
+            }
+            Self::Translation(metric) => (metric, false),
+            Self::Molecule(metric) => (metric, true),
+        };
+        let d = metric.len();
+        if d % 3 != 0 || path.is_empty() || path.iter().any(|q| q.len() != d) {
+            return Err(SaddleError::Shape(format!(
+                "a body of {d} masses needs three coordinates per atom in every node"
+            )));
+        }
+        if path.iter().flatten().any(|v| !v.is_finite()) {
+            return Err(SaddleError::NonFinite("nodes of a rigid body"));
+        }
+        // The nodes move together, as one body of all their atoms.
+        let atoms = path.len() * d / 3;
+        let roots = metric.sqrt_vector();
+        let repeated: Array1<f64> = path.iter().flat_map(|_| roots.iter().copied()).collect();
+        let metric = MassMetric::from_square_roots(repeated.view())?;
+        check_atom_masses(&metric, atoms)?;
+        let body: Array1<f64> = path.iter().flatten().copied().collect();
+        let mut generators: Vec<Array1<f64>> = (0..3)
+            .map(|axis| {
+                Array1::from_shape_fn(
+                    body.len(),
+                    |i| {
+                        if i % 3 == axis { repeated[i] } else { 0.0 }
+                    },
+                )
+            })
+            .collect();
+        let mut log_volume = 0.0;
+        if turns {
+            let centre = centre_of_mass(body.view(), &metric, atoms)?;
+            // Centring a body rounds it by its distance from the origin.
+            let rounding = 64.0 * f64::EPSILON * body.dot(&body).sqrt();
+            let rotations = rotations(&center(body.view(), &metric, centre), rounding)?;
+            // The orientations of a body are the rotations, those of a line
+            // the points of a sphere.
+            log_volume += match rotations.len() {
+                0 => 0.0,
+                2 => (4.0 * PI).ln(),
+                _ => (8.0 * PI * PI).ln(),
+            };
+            generators.extend(rotations);
+        }
+        let columns: Vec<_> = generators.iter().map(|g| g.view()).collect();
+        let columns = stack(Axis(1), &columns).expect("generators of one length");
+        let (directions, spanned) = orthonormalized(columns.view())?;
+        Ok(RigidOrbit {
+            directions,
+            log_volume: log_volume + spanned,
+        })
+    }
+}
+
+/// Rotations of a body about its principal axes that move it by more than its
+/// `rounding`. The generators about other axes are not orthogonal, and for a
+/// line it takes three of them to span the two that it has.
+fn rotations(centred: &Array1<f64>, rounding: f64) -> Result<Vec<Array1<f64>>, SaddleError> {
+    let mut inertia = Array2::<f64>::eye(3) * centred.dot(centred);
+    for p in centred.exact_chunks(3) {
+        for (i, j) in (0..3).flat_map(|i| (0..3).map(move |j| (i, j))) {
+            inertia[(i, j)] -= p[i] * p[j];
+        }
+    }
+    let (_, axes) = exact_eigh(inertia.view())?;
+    let least = rounding.max(ROTATION_TOLERANCE * centred.dot(centred).sqrt());
+    Ok(axes
+        .columns()
+        .into_iter()
+        .map(|axis| {
+            // `q = sqrt(m) x`, so a small rotation moves it by `axis x q`.
+            let mut turned = Array1::zeros(centred.len());
+            for (mut out, p) in turned
+                .exact_chunks_mut(3)
+                .into_iter()
+                .zip(centred.exact_chunks(3))
+            {
+                for i in 0..3 {
+                    let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+                    out[i] = axis[j] * p[k] - axis[k] * p[j];
+                }
+            }
+            turned
+        })
+        .filter(|turned| turned.dot(turned).sqrt() > least)
+        .collect())
+}
+
+pub(crate) fn check_atom_masses(metric: &MassMetric, atoms: usize) -> Result<(), SaddleError> {
+    for atom in 0..atoms {
+        let m = metric.sqrt_at(3 * atom);
+        if !(m.is_finite() && m > 0.0) {
+            return Err(SaddleError::Invalid(
+                "atomic masses must be finite and positive".into(),
+            ));
+        }
+        for axis in 1..3 {
+            let other = metric.sqrt_at(3 * atom + axis);
+            if (other - m).abs() > 0.0 {
+                return Err(SaddleError::Invalid(
+                    "the three coordinate masses of an atom are one atomic mass".into(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn centre_of_mass(
+    q: ArrayView1<f64>,
+    metric: &MassMetric,
+    atoms: usize,
+) -> Result<[f64; 3], SaddleError> {
+    let mut mass = 0.0;
+    let mut moment = [0.0; 3];
+    for atom in 0..atoms {
+        let root = metric.sqrt_at(3 * atom);
+        let m = root * root;
+        mass += m;
+        for axis in 0..3 {
+            moment[axis] += root * q[3 * atom + axis];
+        }
+    }
+    if mass <= 0.0 || mass.is_nan() {
+        return Err(SaddleError::Invalid(
+            "a molecule needs a positive total mass".into(),
+        ));
+    }
+    Ok([moment[0] / mass, moment[1] / mass, moment[2] / mass])
+}
+
+/// `sqrt(m) (x - com)`, which is `q - sqrt(m) com`.
+pub(crate) fn center(q: ArrayView1<f64>, metric: &MassMetric, com: [f64; 3]) -> Array1<f64> {
+    let mut out = q.to_owned();
+    for i in 0..q.len() {
+        out[i] -= metric.sqrt_at(i) * com[i % 3];
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ndarray::array;
+
+    const MASSES: [f64; 3] = [1.0, 16.0, 2.5];
+
+    fn metric() -> MassMetric {
+        MassMetric::atoms(Array1::from(MASSES.to_vec()).view(), 9).unwrap()
+    }
+
+    /// Mass-weighted positions of three atoms.
+    fn weighted(x: &Array1<f64>) -> Array1<f64> {
+        x * &metric().sqrt_vector()
+    }
+
+    fn turned(x: &Array1<f64>, angles: [f64; 3], shift: [f64; 3]) -> Array1<f64> {
+        let mut out = x.clone();
+        for (axis, angle) in angles.into_iter().enumerate() {
+            let (s, c) = angle.sin_cos();
+            let (i, j) = ((axis + 1) % 3, (axis + 2) % 3);
+            for mut p in out.exact_chunks_mut(3) {
+                (p[i], p[j]) = (c * p[i] - s * p[j], s * p[i] + c * p[j]);
+            }
+        }
+        for mut p in out.exact_chunks_mut(3) {
+            p += &Array1::from(shift.to_vec());
+        }
+        out
+    }
+
+    fn bent() -> Vec<Array1<f64>> {
+        vec![
+            array![0.1, 0.0, 0.3, 1.0, 0.2, 0.0, 1.8, 1.1, -0.2],
+            array![0.0, 0.2, 0.2, 1.1, 0.1, 0.1, 1.5, 1.3, 0.0],
+        ]
+    }
+
+    /// Two nodes with their atoms on one line through `direction`.
+    fn straight(direction: [f64; 3]) -> Vec<Array1<f64>> {
+        [[-1.2, 0.3, 1.4], [-1.1, 0.1, 1.7]]
+            .map(|along| {
+                Array1::from_shape_fn(9, |i| {
+                    along[i / 3] * direction[i % 3] + 0.4 * (i % 3) as f64
+                })
+            })
+            .to_vec()
+    }
+
+    /// Mass and tensor of inertia of all atoms of all nodes, from their
+    /// textbook sums.
+    fn inertia(path: &[Array1<f64>]) -> (f64, Array2<f64>) {
+        let atoms = || {
+            path.iter()
+                .flat_map(|x| (0..3).map(|a| (MASSES[a], [x[3 * a], x[3 * a + 1], x[3 * a + 2]])))
+        };
+        let mass: f64 = atoms().map(|(m, _)| m).sum();
+        let centre: Vec<f64> = (0..3)
+            .map(|i| atoms().map(|(m, x)| m * x[i]).sum::<f64>() / mass)
+            .collect();
+        let tensor = Array2::from_shape_fn((3, 3), |(i, j)| {
+            atoms()
+                .map(|(m, x)| {
+                    let p = [x[0] - centre[0], x[1] - centre[1], x[2] - centre[2]];
+                    let square = p[0] * p[0] + p[1] * p[1] + p[2] * p[2];
+                    m * (if i == j { square } else { 0.0 } - p[i] * p[j])
+                })
+                .sum()
+        });
+        (mass, tensor)
+    }
+
+    fn determinant(a: &Array2<f64>) -> f64 {
+        a[(0, 0)] * (a[(1, 1)] * a[(2, 2)] - a[(1, 2)] * a[(2, 1)])
+            - a[(0, 1)] * (a[(1, 0)] * a[(2, 2)] - a[(1, 2)] * a[(2, 0)])
+            + a[(0, 2)] * (a[(1, 0)] * a[(2, 1)] - a[(1, 1)] * a[(2, 0)])
+    }
+
+    fn orbit(motion: &RigidMotion, path: &[Array1<f64>]) -> RigidOrbit {
+        let path: Vec<_> = path.iter().map(weighted).collect();
+        motion.orbit(&path).unwrap()
+    }
+
+    fn assert_orthonormal(directions: &Array2<f64>) {
+        let gram = directions.t().dot(directions) - Array2::<f64>::eye(directions.ncols());
+        assert!(gram.iter().all(|v| v.abs() < 1e-14), "{gram}");
+    }
+
+    #[test]
+    fn the_volume_of_a_bent_body_is_that_of_its_mass_and_inertia() {
+        let path = bent();
+        let (mass, tensor) = inertia(&path);
+        let found = orbit(&RigidMotion::Molecule(metric()), &path);
+        assert_eq!(found.directions.dim(), (18, 6));
+        assert_orthonormal(&found.directions);
+        let expected = 1.5 * mass.ln() + 0.5 * determinant(&tensor).ln() + (8.0 * PI * PI).ln();
+        assert!((found.log_volume - expected).abs() < 1e-14);
+        let moved = orbit(&RigidMotion::Translation(metric()), &path);
+        assert_eq!(moved.directions.dim(), (18, 3));
+        assert!((moved.log_volume - 1.5 * mass.ln()).abs() < 1e-14);
+    }
+
+    #[test]
+    fn a_line_turns_about_two_axes_in_every_orientation() {
+        let root = 14.0_f64.sqrt();
+        for direction in [
+            [1.0, 0.0, 0.0],
+            [0.0, 0.6, 0.8],
+            [1.0 / root, 2.0 / root, 3.0 / root],
+        ] {
+            let path = straight(direction);
+            let (mass, tensor) = inertia(&path);
+            // The two moments across a line are equal, and half of the trace.
+            let moment = 0.5 * tensor.diag().sum();
+            let found = orbit(&RigidMotion::Molecule(metric()), &path);
+            assert_eq!(found.directions.ncols(), 5, "{direction:?}");
+            assert_orthonormal(&found.directions);
+            let expected = 1.5 * mass.ln() + moment.ln() + (4.0 * PI).ln();
+            assert!((found.log_volume - expected).abs() < 1e-14);
+        }
+    }
+
+    /// Bent by a small angle, a molecule has a short third rotation, whose
+    /// direction must not lose its right angle with the other two.
+    #[test]
+    fn an_almost_straight_body_keeps_its_directions_orthonormal() {
+        for bend in [1e-3, 1e-6, 1e-9] {
+            let mut path = straight([1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0]);
+            path[0][4] += bend;
+            let found = orbit(&RigidMotion::Molecule(metric()), &path);
+            assert_eq!(found.directions.ncols(), 6, "{bend}");
+            assert_orthonormal(&found.directions);
+        }
+    }
+
+    #[test]
+    fn placing_the_molecule_elsewhere_changes_no_volume() {
+        for path in [bent(), straight([0.0, 0.0, 1.0])] {
+            let motion = RigidMotion::Molecule(metric());
+            let here = orbit(&motion, &path).log_volume;
+            let there: Vec<_> = path
+                .iter()
+                .map(|x| turned(x, [0.4, -1.1, 2.3], [5.0, -7.0, 3.0]))
+                .collect();
+            assert!((orbit(&motion, &there).log_volume - here).abs() < 1e-13);
+        }
+    }
+
+    /// The directions are those in which a function of the distances is flat,
+    /// at a node that is not stationary for it.
+    #[test]
+    fn distances_do_not_change_along_the_orbit() {
+        let path = bent();
+        let found = orbit(&RigidMotion::Molecule(metric()), &path);
+        let roots = metric().sqrt_vector();
+        for direction in found.directions.columns() {
+            for (node, x) in path.iter().enumerate() {
+                let step = direction.slice(ndarray::s![9 * node..9 * node + 9]);
+                let velocity = &step / &roots;
+                for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+                    let rate: f64 = (0..3)
+                        .map(|i| {
+                            (x[3 * a + i] - x[3 * b + i])
+                                * (velocity[3 * a + i] - velocity[3 * b + i])
+                        })
+                        .sum();
+                    assert!(rate.abs() < 1e-15);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_held_system_has_no_orbit() {
+        let found = orbit(&RigidMotion::Held, &bent());
+        assert_eq!(found.directions.dim(), (18, 0));
+        assert_eq!(found.log_volume, 0.0);
+    }
+
+    #[test]
+    fn a_point_moves_but_does_not_turn() {
+        let one = MassMetric::atoms(array![2.0].view(), 3).unwrap();
+        let motion = RigidMotion::Molecule(one);
+        let found = motion.orbit(&[array![0.3, 0.1, -2.0]]).unwrap();
+        assert_eq!(found.directions.dim(), (3, 3));
+        assert!((found.log_volume - 1.5 * 2.0_f64.ln()).abs() < 1e-15);
+    }
+
+    #[test]
+    fn unusable_bodies_are_refused() {
+        let motion = RigidMotion::Molecule(metric());
+        assert!(motion.orbit(&[]).is_err());
+        assert!(motion.orbit(&[array![0.0, 1.0, 2.0]]).is_err());
+        let mut broken = bent();
+        broken[1][3] = f64::NAN;
+        assert!(motion.orbit(&broken).is_err());
+        // One mass per atom, three coordinates each.
+        let uneven = MassMetric::coordinates(array![1.0, 1.0, 2.0].view(), 3).unwrap();
+        let motion = RigidMotion::Translation(uneven);
+        assert!(motion.orbit(&[array![0.0, 1.0, 2.0]]).is_err());
+        let flat = MassMetric::unit(2).unwrap();
+        let motion = RigidMotion::Molecule(flat);
+        assert!(motion.orbit(&[array![0.0, 1.0]]).is_err());
+    }
+}
