@@ -229,7 +229,7 @@ fn rates_of_a_molecule() {
     let mut modes = Unit::new("MolecularRingRate", &values, 1e-11);
     modes.logarithm("molecule.well.log_ring_partition", beads);
     modes.logarithm("molecule.log_transition_state_rate", over);
-    modes.check("molecule.modes.eigenvalues", &curvatures);
+    modes.check("molecule.modes.eigenvalues", curvatures);
     modes.check("molecule.modes.phase", &[p as f64, overlaps[p].abs()]);
     // These rates leave out the curvature `p` of the phase. The determinant
     // across the plane with the unit normal `n` is the product of the others
