@@ -1,0 +1,489 @@
+//! Decay rate of a well through a ring polymer and over its barrier.
+//!
+//! Below the crossover temperature of a barrier a stationary ring
+//! ([`RingAction`]) leads from a metastable well under the barrier and back.
+//! [`MetastableWell::ring_rate`] is the rate through it. The ring is one loop
+//! of the family in [`log_family_rate`]: its phase, the place on the ring at
+//! which it starts, and the rigid motions of a molecule are kept, and its
+//! other directions are Gaussian. With `m` kept directions and the volume `O`
+//! of the orbit of the rigid motions ([`RigidMotion`]), a loop of the action
+//! `S` and the determinant `D` ([`CyclicDeterminant`](crate::CyclicDeterminant))
+//! has the weight
+//!
+//! ```text
+//! W = O (2 pi hbar)^(-m/2) |D|^(-1/2) exp(-S / hbar)
+//! ```
+//!
+//! and the rate is `s v W / W_well`. The well is the same ring collapsed to a
+//! point, so that the errors of the time step in the stiff directions cancel,
+//! `s` counts the equivalent ways out of the well, and `v` is the speed of the
+//! ring in the space of all its nodes. For links without a reference that is
+//! `sqrt(B) / h` with the sum `B` of the squared lengths of the links, and the
+//! rate is that of Richardson and Althorpe (J. Chem. Phys. 131, 214106 (2009),
+//! doi:10.1063/1.3267318); see Richardson, Int. Rev. Phys. Chem. 37, 171
+//! (2018), doi:10.1080/0144235X.2018.1472353.
+//!
+//! [`MetastableWell::log_transition_state_rate`] is the rate over a saddle in
+//! harmonic transition-state theory (Eyring, J. Chem. Phys. 3, 107 (1935),
+//! doi:10.1063/1.1749604), with quantum partition functions of the vibrations
+//! and classical ones of the rigid motions. The ratio of the two rates is the
+//! tunnelling correction.
+//!
+//! # Examples
+//!
+//! The bounce `sech^2(t / 2)` of the cubic well `q^2 (1 - q) / 2` has the rate
+//! `4 exp(-8 / 15 hbar) / sqrt(pi hbar)`:
+//!
+//! ```
+//! use ndarray::{Array1, array};
+//! use rginstanton::{
+//!     MetastableWell, PotentialEvaluation, ReferenceDiscretization, RigidMotion, RingAction,
+//!     RingClosure, SaddleError, StationaryPoint,
+//! };
+//!
+//! let minimum = StationaryPoint { position: array![0.0], energy: 0.0, hessian: array![[1.0]] };
+//! let hbar = 0.05;
+//! let well = MetastableWell::new(minimum, RigidMotion::Held, hbar)?;
+//! let free = array![[0.0]];
+//! let kind = ReferenceDiscretization::default();
+//! let ring = RingAction::new(free.view(), kind, 30.0, 300, RingClosure::Reflected)?;
+//! let path: Vec<_> = (0..300)
+//!     .map(|j| array![(0.5 * ring.step() * (j as f64 + 0.5)).cosh().powi(-2)])
+//!     .collect();
+//! let native: Vec<_> = path
+//!     .iter()
+//!     .map(|q| PotentialEvaluation {
+//!         energy: 0.5 * q[0] * q[0] * (1.0 - q[0]),
+//!         gradient: q - &(q * q * 1.5),
+//!     })
+//!     .collect();
+//! let hessians: Vec<_> = path.iter().map(|q| array![[1.0 - 3.0 * q[0]]]).collect();
+//! let found = well.ring_rate(&ring, &path, &native, &hessians)?;
+//! let exact = 4.0 * (-8.0 / (15.0 * hbar)).exp() / (std::f64::consts::PI * hbar).sqrt();
+//! assert!((found.log_rate - exact.ln()).abs() < 0.01);
+//! # Ok::<(), SaddleError>(())
+//! ```
+
+use std::f64::consts::PI;
+use std::slice::from_ref;
+
+use ndarray::{Array1, Array2, Axis, concatenate, s};
+use rgsafemath_core::log_sinh_positive;
+
+use crate::cyclic_chain::CyclicChain;
+use crate::error::SaddleError;
+use crate::exact_eigh;
+use crate::gaussian_segment::{GaussianSegment, exceeds, symmetric_part, symmetrized};
+use crate::harmonic_reference::PotentialEvaluation;
+use crate::loop_rate::{FamilyLoop, log_family_rate};
+use crate::path_search::{flat, norm};
+use crate::rigid_motion::{RigidMotion, RigidOrbit};
+use crate::ring::{RingAction, RingClosure};
+use crate::segment_chain::{Inertia, require_reduced_planck};
+
+/// A point of the surface without a force, in mass-weighted coordinates.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StationaryPoint {
+    pub position: Array1<f64>,
+    pub energy: f64,
+    pub hessian: Array2<f64>,
+}
+
+impl StationaryPoint {
+    /// Orthonormal directions across the rigid motions, one per column, the
+    /// Hessian in them, and the orbit of these motions.
+    pub(crate) fn inner(
+        &self,
+        motion: &RigidMotion,
+    ) -> Result<(Array2<f64>, Array2<f64>, RigidOrbit), SaddleError> {
+        let d = self.position.len();
+        if self.hessian.dim() != (d, d) {
+            return Err(SaddleError::Shape(format!(
+                "a stationary point of {d} coordinates needs their Hessian"
+            )));
+        }
+        if !(self.energy.is_finite() && self.position.iter().all(|v| v.is_finite())) {
+            return Err(SaddleError::NonFinite("stationary point"));
+        }
+        let hessian = symmetric_part(self.hessian.view(), "Hessian of a stationary point")?;
+        let orbit = motion.orbit(from_ref(&self.position))?;
+        let rigid = &orbit.directions;
+        if rigid.ncols() == d {
+            return Err(SaddleError::Shape(
+                "a system without inner coordinates has no wells".into(),
+            ));
+        }
+        // The projector on the rigid motions has the eigenvalue zero across
+        // them, and one along them.
+        let (_, basis) = exact_eigh(rigid.dot(&rigid.t()).view())?;
+        let basis = basis.slice(s![.., ..d - rigid.ncols()]).to_owned();
+        let inner = symmetrized(basis.t().dot(&hessian).dot(&basis).view());
+        Ok((basis, inner, orbit))
+    }
+
+    /// Logarithm of the partition function over the imaginary time
+    /// `duration`, with energies measured from this point: harmonic
+    /// vibrations, but for `unstable` negative curvatures, and classical
+    /// rigid motions in a box of unit volume.
+    fn log_partition(
+        &self,
+        motion: &RigidMotion,
+        reduced_planck: f64,
+        duration: f64,
+        unstable: usize,
+    ) -> Result<f64, SaddleError> {
+        let (_, inner, orbit) = self.inner(motion)?;
+        let curvatures = exact_eigh(inner.view())?.0;
+        let largest = curvatures.iter().fold(0.0, |a: f64, v| a.max(v.abs()));
+        let rounding = 64.0 * f64::EPSILON * self.position.len() as f64 * largest;
+        let negative = curvatures.iter().filter(|v| **v < 0.0).count();
+        if negative != unstable || curvatures.iter().any(|v| v.abs() <= rounding) {
+            return Err(SaddleError::Invalid(format!(
+                "a stationary point has {negative} negative curvatures instead of {unstable}, or one that is zero"
+            )));
+        }
+        let vibrations: f64 = curvatures
+            .iter()
+            .filter(|v| **v > 0.0)
+            .map(|v| 2.0_f64.ln() + log_sinh_positive(0.5 * duration * v.sqrt()))
+            .sum();
+        let free = orbit.directions.ncols() as f64 * (2.0 * PI * reduced_planck * duration).ln();
+        Ok(orbit.log_volume - 0.5 * free - vibrations)
+    }
+}
+
+/// The rate through one stationary ring.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RingRate {
+    /// Logarithm of the rate, in the inverse units of the duration.
+    pub log_rate: f64,
+    /// Speed of the ring in the space of all its nodes.
+    pub phase_speed: f64,
+    /// `log |D|` of the ring less that of the well, each across its own kept
+    /// directions.
+    pub log_determinant_ratio: f64,
+    /// Signs of the fluctuations of the ring across its kept directions.
+    pub inertia: Inertia,
+    /// Length of the second variation along the phase, as a curvature. It
+    /// vanishes with the square of the time step.
+    pub phase_residual: f64,
+    /// The largest such length along a rigid motion. It vanishes with the
+    /// forces on the ring. When it does not, the surface or the reference of
+    /// the links hold the molecule, or the coordinates are displacements.
+    pub rigid_residual: f64,
+}
+
+/// A loop with the planes that hold its kept directions.
+pub(crate) struct HeldLoop {
+    pub(crate) links: Vec<GaussianSegment>,
+    pub(crate) orbit: RigidOrbit,
+    /// The rigid directions, and the phase of a ring as the last column.
+    pub(crate) planes: Array2<f64>,
+}
+
+impl HeldLoop {
+    pub(crate) fn chain(&self) -> Result<CyclicChain<'_>, SaddleError> {
+        let planes = (self.planes.ncols() > 0).then(|| self.planes.view());
+        CyclicChain::new(&self.links, None, planes)
+    }
+}
+
+/// A minimum of the surface that a system leaves by tunnelling or over a
+/// barrier.
+#[derive(Debug, Clone)]
+pub struct MetastableWell {
+    pub(crate) minimum: StationaryPoint,
+    pub(crate) motion: RigidMotion,
+    pub(crate) reduced_planck: f64,
+    equivalent: f64,
+}
+
+impl MetastableWell {
+    /// The well around `minimum`, for a system with the rigid motions
+    /// `motion`. Its rates are in the inverse units of
+    /// `reduced_planck / energy`.
+    pub fn new(
+        minimum: StationaryPoint,
+        motion: RigidMotion,
+        reduced_planck: f64,
+    ) -> Result<Self, SaddleError> {
+        require_reduced_planck(reduced_planck)?;
+        minimum.log_partition(&motion, reduced_planck, 1.0, 0)?;
+        Ok(Self {
+            minimum,
+            motion,
+            reduced_planck,
+            equivalent: 1.0,
+        })
+    }
+
+    /// Count `equivalent` ways out of the well that symmetry makes equal. For
+    /// a molecule this is the ratio of the symmetry numbers for rotation of
+    /// the well and of the saddle, times that of their mirror images.
+    pub fn with_equivalent(mut self, equivalent: f64) -> Result<Self, SaddleError> {
+        if !(equivalent > 0.0 && equivalent.is_finite()) {
+            return Err(SaddleError::Invalid(
+                "a well needs a positive number of ways out".into(),
+            ));
+        }
+        self.equivalent = equivalent;
+        Ok(self)
+    }
+
+    /// Logarithm of the rate over `saddle` at the imaginary time `duration`,
+    /// `beta hbar`, in its inverse units.
+    pub fn log_transition_state_rate(
+        &self,
+        saddle: &StationaryPoint,
+        duration: f64,
+    ) -> Result<f64, SaddleError> {
+        if saddle.position.len() != self.minimum.position.len() {
+            return Err(SaddleError::Shape(
+                "a well and its saddle need the same coordinates".into(),
+            ));
+        }
+        if !(duration > 0.0 && duration.is_finite()) {
+            return Err(SaddleError::Invalid(
+                "the imaginary time of a rate must be positive and finite".into(),
+            ));
+        }
+        let partition = |point: &StationaryPoint, unstable| {
+            point.log_partition(&self.motion, self.reduced_planck, duration, unstable)
+        };
+        let barrier = saddle.energy - self.minimum.energy;
+        Ok(self.equivalent.ln() - (2.0 * PI * duration).ln()
+            + (partition(saddle, 1)? - partition(&self.minimum, 0)?)
+            - duration * barrier / self.reduced_planck)
+    }
+
+    /// The rate through the stationary path `path` of `ring`. `native` and
+    /// `hessians` have the surface at [`RingAction::points`].
+    ///
+    /// The ring must have one unstable direction. The rate assumes that the
+    /// ring is stationary, which [`RingState::residuals`](crate::RingState)
+    /// tells, and that it does not turn on the whole.
+    pub fn ring_rate(
+        &self,
+        ring: &RingAction,
+        path: &[Array1<f64>],
+        native: &[PotentialEvaluation],
+        hessians: &[Array2<f64>],
+    ) -> Result<RingRate, SaddleError> {
+        let (moving, phase_speed) = self.moving(ring, path, hessians)?;
+        let resting = self.resting(ring)?;
+        let chain = moving.chain()?;
+        let still = resting.chain()?;
+        let (own, rest) = (chain.determinant(), still.determinant());
+        let (Some(moves), Some(rests)) = (own.log_abs_det, rest.log_abs_det) else {
+            return Err(SaddleError::Solver(
+                "the fluctuations of the ring or of its well are singular or unresolved".into(),
+            ));
+        };
+        let d = self.minimum.position.len();
+        let at_minimum = PotentialEvaluation {
+            energy: self.minimum.energy,
+            gradient: Array1::zeros(d),
+        };
+        let nodes = ring.nodes();
+        let collapsed = ring.evaluate(
+            &vec![self.minimum.position.clone(); nodes],
+            &vec![at_minimum; nodes],
+        )?;
+        let well = FamilyLoop {
+            action: collapsed.action,
+            weight: 1.0,
+            log_jacobian: resting.orbit.log_volume,
+            fluctuations: rest.clone(),
+        };
+        let family = [FamilyLoop {
+            action: ring.evaluate(path, native)?.action,
+            weight: own.duration,
+            log_jacobian: phase_speed.ln() + moving.orbit.log_volume,
+            fluctuations: own.clone(),
+        }];
+        let residuals = chain.apply(moving.planes.view())?;
+        let residual = |column: usize| norm(&residuals.column(column).to_owned()) / ring.step();
+        let rigid = moving.planes.ncols() - 1;
+        Ok(RingRate {
+            log_rate: log_family_rate(&well, &family, self.reduced_planck, self.equivalent)?,
+            phase_speed,
+            log_determinant_ratio: moves - rests,
+            inertia: own.inertia,
+            phase_residual: residual(rigid),
+            rigid_residual: (0..rigid).map(residual).fold(0.0, f64::max),
+        })
+    }
+
+    /// The whole ring on the planes of its rigid motions and of its phase, and
+    /// its speed.
+    pub(crate) fn moving(
+        &self,
+        ring: &RingAction,
+        path: &[Array1<f64>],
+        hessians: &[Array2<f64>],
+    ) -> Result<(HeldLoop, f64), SaddleError> {
+        if matches!(ring.closure(), RingClosure::Image { .. }) {
+            return Err(SaddleError::Invalid(
+                "a path that ends on an image of its start does not decay".into(),
+            ));
+        }
+        let nodes = ring.ring(path)?;
+        let count = nodes.len();
+        let links = ring.fluctuation_links(hessians)?;
+        let orbit = self.motion.orbit(&nodes)?;
+        let rigid = &orbit.directions;
+        let across: Vec<_> = (0..count)
+            .map(|j| &nodes[(j + 1) % count] - &nodes[(j + count - 1) % count])
+            .collect();
+        let mut along = flat(&across);
+        let size = norm(&flat(&nodes)).max(norm(&along));
+        for _ in 0..2 {
+            along -= &rigid.dot(&rigid.t().dot(&along));
+        }
+        let length = norm(&along);
+        if !exceeds(length, 128.0 * f64::EPSILON * count as f64 * size) {
+            return Err(SaddleError::Invalid(
+                "a ring that is collapsed to a point has no phase".into(),
+            ));
+        }
+        let normal = (along / length).insert_axis(Axis(1));
+        let planes = concatenate(Axis(1), &[rigid.view(), normal.view()])
+            .map_err(|error| SaddleError::Shape(error.to_string()))?;
+        let speed = phase_speed(ring, &nodes);
+        Ok((
+            HeldLoop {
+                links,
+                orbit,
+                planes,
+            },
+            speed,
+        ))
+    }
+
+    /// The ring collapsed to the minimum, on the planes of its rigid motions.
+    pub(crate) fn resting(&self, ring: &RingAction) -> Result<HeldLoop, SaddleError> {
+        let minimum = &self.minimum;
+        if ring.dimension() != minimum.position.len() {
+            return Err(SaddleError::Shape(format!(
+                "a ring in {} coordinates does not leave a well in {}",
+                ring.dimension(),
+                minimum.position.len()
+            )));
+        }
+        let hessian = symmetric_part(minimum.hessian.view(), "Hessian of a well")?;
+        let link = ring.reference().quadratic(hessian.view(), hessian.view())?;
+        let orbit = self
+            .motion
+            .orbit(&vec![minimum.position.clone(); ring.links()])?;
+        Ok(HeldLoop {
+            links: vec![link; ring.links()],
+            planes: orbit.directions.clone(),
+            orbit,
+        })
+    }
+}
+
+/// Length of the velocity of all nodes: the mean square of the momenta at the
+/// two ends of every link.
+fn phase_speed(ring: &RingAction, nodes: &[Array1<f64>]) -> f64 {
+    let kernel = ring.reference().kernel();
+    let squares: f64 = nodes
+        .iter()
+        .enumerate()
+        .map(|(j, q)| {
+            let next = &nodes[(j + 1) % nodes.len()];
+            let leaving = kernel.l.dot(next) - kernel.a.dot(q);
+            let arriving = kernel.right_endpoint().dot(next) - kernel.l.t().dot(q);
+            leaving.dot(&leaving) + arriving.dot(&arriving)
+        })
+        .sum();
+    (0.5 * squares).sqrt()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::harmonic_reference::ReferenceDiscretization;
+    use crate::mass_metric::MassMetric;
+    use ndarray::array;
+
+    /// Atoms at `x` with a spring of the stiffness `4 + pair` between every
+    /// two of them, all at rest.
+    fn sprung(x: &Array1<f64>, masses: &Array1<f64>) -> (StationaryPoint, RigidMotion) {
+        let d = x.len();
+        let metric = MassMetric::atoms(masses.view(), d).unwrap();
+        let roots = metric.sqrt_vector();
+        let mut hessian = Array2::<f64>::zeros((d, d));
+        let atoms = d / 3;
+        let pairs = (0..atoms).flat_map(|a| (a + 1..atoms).map(move |b| (a, b)));
+        for (pair, (a, b)) in pairs.enumerate() {
+            let apart = &x.slice(s![3 * a..3 * a + 3]) - &x.slice(s![3 * b..3 * b + 3]);
+            let length = apart.dot(&apart).sqrt();
+            let mut along = Array1::<f64>::zeros(d);
+            along.slice_mut(s![3 * a..3 * a + 3]).assign(&apart);
+            along
+                .slice_mut(s![3 * b..3 * b + 3])
+                .scaled_add(-1.0, &apart);
+            let along = (along / length / &roots).insert_axis(Axis(1));
+            hessian += &(along.dot(&along.t()) * (4.0 + pair as f64));
+        }
+        let point = StationaryPoint {
+            position: x * &roots,
+            energy: -0.3,
+            hessian,
+        };
+        (point, RigidMotion::Molecule(metric))
+    }
+
+    /// A vibration of the frequency `w` on `n` free links of the duration `h`
+    /// has the partition function `1 / 2 sinh(n asinh(w h / 2))`, and the free
+    /// motions have the classical one on any mesh.
+    #[test]
+    fn a_ring_at_rest_has_the_partition_function_of_its_links() {
+        let (hbar, duration) = (0.7, 2.1);
+        for (x, masses, rigid) in [
+            (array![0.3, 0.1, -0.2, 1.0, 0.7, 0.4], array![1.5, 4.0], 5),
+            (
+                array![0.0, 0.0, 0.1, 1.0, 0.2, 0.0, 1.8, 1.1, -0.2],
+                array![1.0, 16.0, 2.5],
+                6,
+            ),
+        ] {
+            let (point, motion) = sprung(&x, &masses);
+            let d = x.len();
+            let (_, inner, orbit) = point.inner(&motion).unwrap();
+            assert_eq!(orbit.directions.ncols(), rigid);
+            let frequencies = exact_eigh(inner.view()).unwrap().0.mapv(f64::sqrt);
+            assert_eq!(frequencies.len(), d - rigid);
+            let free = orbit.log_volume - 0.5 * rigid as f64 * (2.0 * PI * hbar * duration).ln();
+            let well = MetastableWell::new(point.clone(), motion.clone(), hbar).unwrap();
+            for (closure, nodes) in [
+                (RingClosure::Periodic, 1),
+                (RingClosure::Periodic, 7),
+                (RingClosure::Reflected, 4),
+            ] {
+                let reference = Array2::zeros((d, d));
+                let kind = ReferenceDiscretization::default();
+                let ring = RingAction::new(reference.view(), kind, duration, nodes, closure);
+                let ring = ring.unwrap();
+                let (n, h) = (ring.links() as f64, ring.step());
+                let vibrations: f64 = frequencies
+                    .iter()
+                    .map(|w| (2.0 * (n * (0.5 * w * h).asinh()).sinh()).ln())
+                    .sum();
+                let rest = well.resting(&ring).unwrap();
+                let chain = rest.chain().unwrap();
+                let gaussian = chain.determinant().log_gaussian(hbar, 0).unwrap();
+                let found = gaussian + rest.orbit.log_volume;
+                assert!((found - (free - vibrations)).abs() < 1e-11, "{n} links");
+            }
+            // The limit of many links.
+            let exact: f64 = frequencies
+                .iter()
+                .map(|w| (2.0 * (0.5 * w * duration).sinh()).ln())
+                .sum();
+            let found = point.log_partition(&motion, hbar, duration, 0).unwrap();
+            assert!((found - (free - exact)).abs() < 1e-12);
+        }
+    }
+}
