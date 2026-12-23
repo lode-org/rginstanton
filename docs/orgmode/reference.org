@@ -67,6 +67,8 @@ These entry points are Rust only. [[file:thermal.org][Instantons at a fixed temp
 | =optimize_arc= | Move an arc to rest, at fixed times or with a free duration. |
 | =optimize_learned_ring=, =optimize_learned_arc= | Look for the whole path on a model, then measure it. |
 | =MetastableWell::ring_rate= | Compute the rate through a stationary ring. |
+| =MetastableWell::ring_response= | Differentiate that rate in the surface, to correct it or to tell its error. |
+| =RingFluctuations::new= | Hold the fluctuations about a stationary ring: its move under other forces, its width and its unstable direction. |
 | =MetastableWell::log_transition_state_rate= | Compute the harmonic transition-state rate with quantum vibrations, without tunnelling. |
 | =ArcState::rate= | Compute the rate through a stationary arc. |
 | =log_family_rate= | Add up the rate over loops that share a soft coordinate. |

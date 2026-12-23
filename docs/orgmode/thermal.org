@@ -104,6 +104,25 @@ The table counts energies with their gradients, and in parentheses the batches, 
 
 In the searches of Laude, Calderini, Tew and Richardson @@rst::cite:`laudeAbInitioInstanton2018`@@ the path is the stationary one of the Gaussian process, and the error of the fit is part of the result.
 
+* The error of a rate
+The rate through a ring depends on the surface at the points of the ring and at the minimum of the well. =MetastableWell::ring_response= gives the derivative of =ln k= in the energies, gradients and Hessians there. It answers two questions without another search:
+
+- What would the rate be on a better surface? =RateResponse::change= takes the differences between the two surfaces at =RateResponse::points=. This corrects a path from a model or from a cheaper method, as the dual-level instantons of Meisner and Kästner do with the energies alone @@rst::cite:`meisnerDuallevelApproachInstanton2018`@@. Hessians are optional, but the rate feels them.
+- How far do the errors of a model reach? =LearnedSurface::covariance= at the same points gives =RateResponse::variance=, the variance of =ln k= from its energies and gradients. The errors of its Hessians are not in it.
+
+The rates in [[file:../../tests/rate_response.rs][tests/rate_response.rs]] go through a bent channel. The model is a Gaussian process that has learned energies and gradients at a few points on both sides of it. All numbers are changes of =ln k=:
+
+| Points | Error of the model | From energies and gradients | Their standard deviation | From Hessians | Left after both |
+|--------+--------------------+-----------------------------+--------------------------+---------------+-----------------|
+| 5 | 8.6e-3 | 2.1e-3 | 1.3e-2 | 6.4e-3 | 1.0e-4 |
+| 7 | -5.5e-4 | 2.8e-3 | 8.2e-3 | -3.4e-3 | -3.6e-6 |
+| 9 | 2.8e-5 | -2.8e-3 | 4.6e-3 | 2.8e-3 | 1.0e-5 |
+| 11 | -3.3e-4 | -3.9e-5 | 1.4e-3 | -2.9e-4 | 2.5e-6 |
+
+The two parts can cancel, so a small error of one model does not say that the next one is as good.
+
+=RingFluctuations= answers the same questions for the ring itself. =shift= tells how far other forces move it and by how much its action falls, =shift_width= how far the errors of a model can move it, =spread= how wide it is along its orbit and by its fluctuations, and =unstable_mode= in which direction it decays.
+
 * Limits
 - At the crossover temperature one fluctuation of the ring loses its curvature, and the Gaussian integral over it diverges. =ring_rate= is not valid there.
 - A ring that turns on the whole, with an angular momentum, has no rate here.
