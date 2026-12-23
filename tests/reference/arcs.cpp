@@ -4,10 +4,12 @@
 
 #include "emit.hpp"
 #include "gpr/quantum/FixedTimeArc.h"
+#include "gpr/quantum/GPArcTailOptimizer.h"
 #include "gpr/quantum/HarmonicPathCorrection.h"
 #include "gpr/quantum/HarmonicTurningTail.h"
 #include "gpr/quantum/JacobiAction.h"
 #include "gpr/quantum/PositiveArcAction.h"
+#include "process.hpp"
 
 using namespace gpr::quantum;
 using M = Eigen::MatrixXd;
@@ -258,6 +260,40 @@ Seed seed(std::size_t n, double duration, Eigen::Index d, double width)
     return out;
 }
 
+// The channel as its own model.
+struct Itself {
+    void addObservations(const std::vector<V> &,
+                         const std::vector<PotentialEvaluation> &)
+    {
+    }
+    void refit(const std::vector<V> &, const std::vector<PotentialEvaluation> &)
+    {
+    }
+    std::vector<PotentialEvaluation> evaluate(const std::vector<V> &q) const
+    {
+        return callbacks(false).evaluate(q);
+    }
+};
+// A search on a model of the channel. Counts are points, batches, fits and
+// refused paths.
+template <class Action, class Model>
+void learn(const std::string &key, const Action &action,
+           const std::vector<V> &start, double duration,
+           const PathConstraints &planes, Model model,
+           const GPArcTailOptions &options)
+{
+    const auto found = optimizeGPArcTail(action, start, duration, planes,
+                                         callbacks(true), model, options);
+    ::emit(key + ".path", found.native.path);
+    ::emit(key + ".duration", found.native.arcDuration);
+    ::emit(key + ".action", found.native.evaluation.action);
+    ::emit(key + ".force", found.native.conditionalForce);
+    ::emit(key + ".counts",
+           row({double(found.nativeEvaluations), double(found.nativeBatches),
+                double(found.refits), double(found.rejectedProposals)}));
+    ::emit(key + ".converged", double(found.native.converged));
+}
+
 void freeDuration()
 {
     const std::size_t n = 17;
@@ -284,6 +320,11 @@ void freeDuration()
             std::vector<double>(n - 1, 1. / double(n - 1)));
         emit(name, optimizeArcTail(action, start.path, duration, cuts,
                                    callbacks(d == 2), options));
+        if (d == 1) continue;
+        GPArcTailOptions learned;
+        learned.native = options;
+        learn(name + ".itself", action, start.path, duration, cuts, Itself{},
+              learned);
     }
 }
 
@@ -374,7 +415,26 @@ void fixedTime()
         selected.referenceForceGradient = true;
         const auto corrected =
             run(".force_gradient", residual, start.path, selected, unlimited);
-        if (d == 2) continue;
+        if (d == 2) {
+            GPArcTailOptions learned;
+            learned.fixedTimeQuadrature = true;
+            learned.native = options;
+            learn(name + ".itself", residual, start.path, duration, start.phase,
+                  Itself{}, learned);
+            // The first of these two contracts the path on the model and then
+            // refuses it, because the forces grow on the way.
+            const Process process{3., 1.2, 1e-12};
+            ::emit("process.controls",
+                   std::vector<double>{process.amplitude, process.length,
+                                       process.noise});
+            learned.native.forceTolerance = 1e-6;
+            learn(name + ".refused", residual, start.path, duration,
+                  start.phase, process, learned);
+            learned.native.indexOneSearch = true;
+            learn(name + ".learned", residual, broad.path, duration,
+                  start.phase, process, learned);
+            continue;
+        }
         const auto updates = [&](const ArcTailSearchResult &result,
                                  bool dressed) {
             const double step = duration / double(n - 1);

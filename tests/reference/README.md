@@ -14,6 +14,8 @@ next to them repeat each calculation in Rust and compare every number.
   restores every double exactly.
 - `NAME.rs`: the same calculation with this crate.
 - `emit.hpp`, `read.rs`: the two ends of the text format.
+- `process.hpp`: a small Gaussian process, the model of the searches in `gp`,
+  `arcs` and `paths`. `../common/gaussian_process.rs` is the same in Rust.
 - `published.txt`: tangents of the bands in `bands.txt` from the public code of
   Zhang et al., J. Chem. Theory Comput. 21, 7517 (2025),
   doi:10.1021/acs.jctc.5c00673, written by `published_tangents.py`. GPRidge
@@ -57,6 +59,11 @@ uv run --with numpy python tests/reference/published_tangents.py \
 The largest difference of any entry, divided by the largest entry of the
 matrix it belongs to (by the entry itself for the soft modes). The stationary
 bands and paths were found independently, each to its own tolerance.
+`GPArcTailOptimizer` cannot reduce the forces below the noise of its process
+and is stopped at 6e-7; the loop found here with a process is compared with
+that search and with the loop of the exact model. From one start GPRidge gives
+up at a force of 0.04 (`fixed.2.refused` in `arcs.txt`), and this crate finds
+the loop.
 
 | Unit | Values | Largest relative difference |
 |---|---|---|
@@ -99,6 +106,11 @@ bands and paths were found independently, each to its own tolerance.
 | `optimizeGPLineIntegralNEB`, exact model | 26 | 2.8e-10 |
 | `optimizeGPLineIntegralNEB`, Gaussian process | 26 | 2.9e-9 |
 | `selectGPBandNodes` | 6 | 0 |
+| `GPArcTailOptimizer`, exact model | 104 | 1.4e-12 |
+| `GPArcTailOptimizer`, Gaussian process | 68 | 3.9e-7 |
+| `GPArcTailOptimizer`, start that GPRidge gives up | 68 | 1.9e-13 |
+| `NativeGPPath`, search | 49 | 1.7e-13 |
+| `NativeGPPath`, calibrated model | 28 | 3.9e-11 |
 | `PotentialPath`, actions and links | 156 | 2.4e-16 |
 | `PotentialPath`, search | 49 | 4.4e-15 |
 | `ReflectedPotentialPath`, action | 7 | 2.4e-16 |

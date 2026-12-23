@@ -3,11 +3,13 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array};
 use rginstanton::{
     ArcDuration, ArcForceGradient, ArcQuadrature, ArcSearch, ArcSearchOptions, ArcTailAction,
     ArcTailEvaluation, GaussianSegment, HarmonicLoop, HarmonicPathCorrection, HarmonicTurningTail,
-    HessianDifferences, PathConstraints, PathSurface, PointCurvature, PointSurface,
-    PotentialEvaluation, SaddleError, arc_newton_step, average_reflection, index_one_kernel,
-    linear_potential_action, optimize_arc, reference_force_gradient_quadratic, reflect_outgoing,
+    HessianDifferences, LearnedPathOptions, LearnedSurface, ModelledSurface, PathConstraints,
+    PathSurface, PointCurvature, PointSurface, PotentialEvaluation, SaddleError, arc_newton_step,
+    average_reflection, index_one_kernel, linear_potential_action, optimize_arc,
+    optimize_learned_arc, reference_force_gradient_quadratic, reflect_outgoing,
 };
 
+use crate::gaussian_process::GaussianProcess;
 use crate::read::{Reference, Unit, check_inertia};
 
 fn values() -> Reference {
@@ -75,6 +77,18 @@ impl PathSurface for Surface {
     fn search_hessians(&self, q: ArrayView2<f64>) -> Result<Vec<Array2<f64>>, SaddleError> {
         let rows = q.rows().into_iter();
         Ok(rows.map(|q| curvature(&q.to_owned())).collect())
+    }
+}
+
+/// The potential as its own model.
+impl LearnedSurface for Surface {
+    fn learn(
+        &self,
+        _: ArrayView2<f64>,
+        _: &[(f64, Array1<f64>)],
+        _: ArrayView2<f64>,
+    ) -> Result<(), SaddleError> {
+        Ok(())
     }
 }
 
@@ -310,64 +324,78 @@ fn check_search(unit: &mut Unit<'_>, key: &str, found: &ArcSearch, force: f64) {
     }
 }
 
+/// The loop of `d` coordinates with ends that stay close to the well.
+fn free_loop(values: &Reference, d: usize) -> (ArcTailAction, PathConstraints) {
+    let n = values.rows(&format!("free.{d}.seed")).len();
+    let mut cuts = Array2::zeros((n * d, 2));
+    cuts[(0, 0)] = 1.0;
+    cuts[((n - 1) * d, 1)] = 1.0;
+    let target = Array1::from_elem(2, values.number("free.radius"));
+    let action = ArcTailAction::new(
+        well(d).view(),
+        values.number("free.period"),
+        values.number("hbar"),
+        vec![1.0 / (n - 1) as f64; n - 1],
+    );
+    let cuts = PathConstraints::new(cuts, target);
+    (action.unwrap(), cuts.unwrap())
+}
+
+fn free_options() -> ArcSearchOptions {
+    ArcSearchOptions::free_duration()
+        .with_full_stationarity(false)
+        .with_force_tolerance(2e-9)
+        .with_energy_tolerance(2e-11)
+        .with_maximum_step(0.2)
+}
+
 #[test]
 fn searches_with_a_free_duration() {
     let values = values();
     let mut unit = Unit::new("ArcTailOptimizer", &values, 1e-10);
-    let options = ArcSearchOptions::free_duration()
-        .with_full_stationarity(false)
-        .with_force_tolerance(2e-9)
-        .with_energy_tolerance(2e-11)
-        .with_maximum_step(0.2);
     for d in [1, 2] {
         let key = format!("free.{d}");
-        let start = values.rows(&format!("{key}.seed"));
-        let n = start.len();
-        let mut cuts = Array2::zeros((n * d, 2));
-        cuts[(0, 0)] = 1.0;
-        cuts[((n - 1) * d, 1)] = 1.0;
-        let target = Array1::from_elem(2, values.number("free.radius"));
-        let action = ArcTailAction::new(
-            well(d).view(),
-            values.number("free.period"),
-            values.number("hbar"),
-            vec![1.0 / (n - 1) as f64; n - 1],
-        );
+        let (action, cuts) = free_loop(&values, d);
         let found = optimize_arc(
-            &action.unwrap(),
-            &start,
+            &action,
+            &values.rows(&format!("{key}.seed")),
             values.number("free.duration"),
-            &PathConstraints::new(cuts, target).unwrap(),
+            &cuts,
             &Surface { products: d == 2 },
-            &options,
+            &free_options(),
             |_| (),
         );
         check_search(&mut unit, &key, &found.unwrap(), 2e-9);
     }
 }
 
-/// The loop of `d` coordinates at fixed times, and a search on it from a path
-/// of the reference values.
+/// The loop of `d` coordinates at fixed times.
+fn fixed_loop(values: &Reference, d: usize) -> (ArcTailAction, PathConstraints) {
+    let links = values.rows(&format!("fixed.{d}.seed")).len() - 1;
+    let normal = values.matrix(&format!("fixed.{d}.normal"));
+    let action = ArcTailAction::new(
+        well(d).view(),
+        values.number("fixed.period"),
+        values.number("fixed.hbar"),
+        vec![1.0 / links as f64; links],
+    );
+    let phase = PathConstraints::new(normal, array![0.0]);
+    (action.unwrap(), phase.unwrap())
+}
+
+/// A search for that loop from a path of the reference values.
 fn fixed_search(
     values: &Reference,
     d: usize,
     path: &str,
     options: &ArcSearchOptions,
 ) -> (ArcTailAction, ArcSearch) {
-    let path = values.rows(&format!("fixed.{d}.{path}"));
-    let normal = values.matrix(&format!("fixed.{d}.normal"));
-    let action = ArcTailAction::new(
-        well(d).view(),
-        values.number("fixed.period"),
-        values.number("fixed.hbar"),
-        vec![1.0 / (path.len() - 1) as f64; path.len() - 1],
-    );
-    let action = action.unwrap();
+    let (action, phase) = fixed_loop(values, d);
     let found = optimize_arc(
         &action,
-        &path,
+        &values.rows(&format!("fixed.{d}.{path}")),
         values.number("fixed.duration"),
-        &PathConstraints::new(normal, array![0.0]).unwrap(),
+        &phase,
         &Surface { products: true },
         options,
         |_| (),
@@ -396,6 +424,101 @@ fn searches_at_fixed_times() {
             check_search(&mut unit, &format!("fixed.{d}.{name}"), &found, 1e-10);
         }
     }
+}
+
+/// Find a loop with a model of the channel and compare it with the values
+/// `key` of a search by GPRidge.
+fn check_learned(
+    unit: &mut Unit<'_>,
+    key: &str,
+    (action, planes): (&ArcTailAction, &PathConstraints),
+    (start, duration): (&str, &str),
+    model: &(impl LearnedSurface + PathSurface),
+    options: ArcSearchOptions,
+) {
+    let values = unit.values();
+    let channel = Surface { products: true };
+    let surface = ModelledSurface::new(&channel, model);
+    let found = optimize_learned_arc(
+        action,
+        &values.rows(start),
+        values.number(duration),
+        planes,
+        &surface,
+        &LearnedPathOptions::new(options),
+        |_| (),
+    )
+    .unwrap();
+    assert!(found.converged(), "{key}: {:?}", found.status);
+    assert_eq!(values.number(&format!("{key}.converged")), 1.0);
+    let state = &found.state;
+    unit.check(&format!("{key}.path"), state.path.iter().flatten());
+    unit.number(&format!("{key}.duration"), state.arc_duration);
+    unit.number(&format!("{key}.action"), state.evaluation.action);
+    let theirs = values.vector(&format!("{key}.counts"))[0];
+    let ours = state.counts.evaluations;
+    println!("{key}: {ours} evaluations, GPRidge {theirs}");
+}
+
+#[test]
+fn searches_on_the_channel_as_its_own_model() {
+    let values = values();
+    let mut unit = Unit::new("GPArcTailOptimizer, exact model", &values, 1e-9);
+    let model = Surface { products: true };
+    let (action, cuts) = free_loop(&values, 2);
+    check_learned(
+        &mut unit,
+        "free.2.itself",
+        (&action, &cuts),
+        ("free.2.seed", "free.duration"),
+        &model,
+        free_options(),
+    );
+    let (action, phase) = fixed_loop(&values, 2);
+    check_learned(
+        &mut unit,
+        "fixed.2.itself",
+        (&action, &phase),
+        ("fixed.2.seed", "fixed.duration"),
+        &model,
+        ArcSearchOptions::fixed_duration().with_force_tolerance(1e-10),
+    );
+}
+
+/// GPRidge has no step for forces below the noise of its process, so its
+/// search was asked for `1e-6` only. This crate goes on to the loop of the
+/// channel itself.
+#[test]
+fn searches_on_a_gaussian_process() {
+    let values = values();
+    let controls = values.vector("process.controls");
+    let model = || GaussianProcess::new(0.0, controls[0], controls[1], controls[2]);
+    let (action, phase) = fixed_loop(&values, 2);
+    let options = ArcSearchOptions::fixed_duration().with_force_tolerance(1e-10);
+    let mut unit = Unit::new("GPArcTailOptimizer, Gaussian process", &values, 1e-5);
+    check_learned(
+        &mut unit,
+        "fixed.2.learned",
+        (&action, &phase),
+        ("fixed.2.broad_seed", "fixed.duration"),
+        &model(),
+        options.with_index_one(true),
+    );
+    // Here GPRidge refuses the path that it contracted on the model.
+    assert_eq!(values.number("fixed.2.refused.converged"), 0.0);
+    let mut unit = Unit::new(
+        "GPArcTailOptimizer, start that GPRidge gives up",
+        &values,
+        1e-9,
+    );
+    check_learned(
+        &mut unit,
+        "fixed.2.itself",
+        (&action, &phase),
+        ("fixed.2.seed", "fixed.duration"),
+        &model(),
+        options,
+    );
 }
 
 /// The C++ program takes the mean momentum of a node for its velocity, also

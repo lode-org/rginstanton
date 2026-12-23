@@ -8,8 +8,10 @@
 
 #include "emit.hpp"
 #include "gpr/quantum/AmplitudeContinuation.h"
+#include "gpr/quantum/NativeGPPath.h"
 #include "gpr/quantum/ReflectedPotentialPath.h"
 #include "gpr/quantum/TwistedConstraintNewton.h"
+#include "process.hpp"
 
 using namespace gpr::quantum;
 using M = Eigen::MatrixXd;
@@ -244,6 +246,86 @@ void kink()
     ::emit("kink.force", found.fullForce);
 }
 
+// The path between the wells for particles with masses, from the forces of the
+// valley and the curvature of a process that learns them.
+void learned()
+{
+    const std::size_t n = 24;
+    const MassMetric metric(point(1.3, .6), V::Zero(2));
+    Process process{3., 1.2, 1e-12};
+    ::emit("process.controls",
+           std::vector<double>{process.amplitude, process.length,
+                               process.noise});
+    ::emit("learned.masses", M(metric.roots().cwiseAbs2()));
+    PotentialPathOptions options;
+    options.duration = 8;
+    options.energyShift = -1;
+    options.forceTolerance = 1e-11;
+    options.maximumStep = .3;
+    std::vector<V> start;
+    PathConstraints planes;
+    double square = 0;
+    for (std::size_t j = 0; j < n; ++j) {
+        const double time =
+            (double(j) - .5 * double(n - 1)) * options.duration / double(n);
+        const double x = std::tanh(1.2 * time);
+        start.push_back(metric.weighted(point(x, .25 * x)));
+        planes.normals.push_back((1 - x * x) *
+                                 metric.weighted(point(1, .25)));
+        square += planes.normals.back().squaredNorm();
+    }
+    planes.target = V::Zero(1);
+    for (std::size_t j = 0; j < n; ++j) {
+        planes.normals[j] /= std::sqrt(square);
+        planes.target += planes.normals[j].transpose() * start[j];
+    }
+    NativeGPPath<Process> owner(process, metric, callbacks(2, false));
+    const auto found = optimizePotentialPath(start, metric, owner.potential(),
+                                             periodic(2, -1), planes, options);
+    ::emit("learned.duration", options.duration);
+    ::emit("learned.start", start);
+    emit("learned", planes);
+    ::emit("learned.path", found.path);
+    ::emit("learned.action", found.action);
+    ::emit("learned.force", found.fullForce);
+    ::emit("learned.counts",
+           std::vector<double>{double(found.evaluations),
+                               double(owner.searchHessians()),
+                               double(owner.fits())});
+}
+
+// A process that knows six points, calibrated at the saddle point.
+void calibrated()
+{
+    const MassMetric metric(point(1.3, .6), point(.2, -.1));
+    Process process{3., 1.2, 1e-8};
+    NativeGPPath<Process> owner(process, metric, callbacks(2, false));
+    const V saddle = V::Zero(2);
+    owner.calibrateSearchCurvature(saddle, curvature(saddle));
+    const auto surrogate = owner.taylorSurrogatePotential(value(saddle));
+    const std::vector<V> known{point(-1., -.2), point(-.6, 0.),
+                               point(-.3, .3), point(.4, -.2),
+                               point(.8, .3), point(1.1, .1)};
+    const std::vector<V> asked{saddle, point(.1, .05), point(-.7, .1),
+                               point(.5, .6)};
+    ::emit("calibrated.origin", M(metric.origin()));
+    ::emit("calibrated.noise", process.noise);
+    ::emit("calibrated.known", known);
+    ::emit("calibrated.asked", asked);
+    owner.potential().evaluateBatch(known);
+    std::vector<double> energies;
+    std::vector<V> gradients;
+    std::vector<M> hessians;
+    for (const auto &found: surrogate.evaluateBatch(asked)) {
+        energies.push_back(found.energy);
+        gradients.push_back(found.gradient);
+    }
+    for (const auto &x: asked) hessians.push_back(surrogate.searchHessian(x));
+    ::emit("calibrated.energies", energies);
+    ::emit("calibrated.gradients", gradients);
+    ::emit("calibrated.hessians", stacked(hessians));
+}
+
 // Half of the orbit in the barrier, with the third coordinate held in the mean.
 void reflected()
 {
@@ -382,6 +464,8 @@ int main()
     constraints();
     actions();
     kink();
+    learned();
+    calibrated();
     reflected();
     amplitudes();
 }

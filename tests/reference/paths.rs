@@ -2,12 +2,13 @@
 //! actions, searches and the amplitude of a small orbit.
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use rginstanton::{
-    CyclicChain, GaussianSegment, MassMetric, PathConstraints, PathSurface, PointSurface,
-    PotentialEvaluation, ReferenceDiscretization, RingAction, RingAmplitudeOptions, RingClosure,
-    RingEvaluation, RingSearchOptions, RingState, SaddleError, WeightedSurface, optimize_ring,
-    optimize_ring_amplitude,
+    CalibratedModel, CyclicChain, GaussianSegment, LearnedSurface, MassMetric, ModelledSurface,
+    PathConstraints, PathSurface, PointSurface, PotentialEvaluation, ReferenceDiscretization,
+    RingAction, RingAmplitudeOptions, RingClosure, RingEvaluation, RingSearchOptions, RingState,
+    SaddleError, WeightedSurface, optimize_ring, optimize_ring_amplitude,
 };
 
+use crate::gaussian_process::GaussianProcess;
 use crate::read::{Reference, Unit};
 
 fn values() -> Reference {
@@ -205,12 +206,12 @@ fn check_search(
     key: &str,
     ring: &RingAction,
     planes: Option<&PathConstraints>,
-    valley: &Valley,
+    surface: &impl PathSurface,
     options: RingSearchOptions,
 ) -> RingState {
     let start = unit.values().rows(&format!("{key}.start"));
     let options = options.with_force_tolerance(1e-11);
-    let found = optimize_ring(ring, &start, planes, valley, &options, |_| ()).unwrap();
+    let found = optimize_ring(ring, &start, planes, surface, &options, |_| ()).unwrap();
     assert!(found.converged(), "{key}: {:?}", found.status);
     assert!(unit.values().number(&format!("{key}.force")) <= 1e-11);
     unit.check(&format!("{key}.path"), found.state.path.iter().flatten());
@@ -218,20 +219,101 @@ fn check_search(
     found.state
 }
 
+/// The ring of a path from one well to the other, which closes on its mirror
+/// image.
+fn mirrored(values: &Reference, key: &str) -> RingAction {
+    let closure = RingClosure::Image {
+        twist: -Array2::<f64>::eye(2),
+        offset: Array1::zeros(2),
+    };
+    let ring = ring(values, key, 24, 2, closure);
+    ring.with_energy_shift(-1.0).unwrap()
+}
+
 #[test]
 fn path_from_well_to_well() {
     let values = values();
     let mut unit = Unit::new("PotentialPath, search", &values, 1e-10);
-    let mirrored = RingClosure::Image {
-        twist: -Array2::<f64>::eye(2),
-        offset: Array1::zeros(2),
-    };
-    let ring = ring(&values, "kink", 24, 2, mirrored);
-    let ring = ring.with_energy_shift(-1.0).unwrap();
+    let ring = mirrored(&values, "kink");
     let options = RingSearchOptions::default().with_maximum_step(0.3);
     let planes = planes(&values, "kink");
     let valley = Valley { fixed: false };
     check_search(&mut unit, "kink", &ring, Some(&planes), &valley, options);
+}
+
+/// Forces of the valley, and the curvature of a process that learns them.
+#[test]
+fn a_path_with_the_curvature_of_a_model() {
+    let values = values();
+    let mut unit = Unit::new("NativeGPPath, search", &values, 1e-9);
+    let metric = MassMetric::coordinates(values.vector("learned.masses").view(), 2).unwrap();
+    let valley = Valley { fixed: false };
+    let origin = Array1::zeros(2);
+    let weighted = WeightedSurface::new(&valley, &metric, origin.view(), 0.0).unwrap();
+    let controls = values.vector("process.controls");
+    let process = GaussianProcess::new(0.0, controls[0], controls[1], controls[2]);
+    let surface = ModelledSurface::new(&weighted, &process);
+    let ring = mirrored(&values, "learned");
+    let options = RingSearchOptions::default().with_maximum_step(0.3);
+    let planes = planes(&values, "learned");
+    let state = check_search(
+        &mut unit,
+        "learned",
+        &ring,
+        Some(&planes),
+        &surface,
+        options,
+    );
+    let theirs = values.vector("learned.counts")[0];
+    let ours = state.counts.evaluations;
+    println!("learned: {ours} evaluations, GPRidge {theirs}");
+}
+
+/// A process that knows six points of the valley, with the Hessian of its
+/// saddle point.
+#[test]
+fn a_model_calibrated_at_the_saddle_point() {
+    let values = values();
+    let mut unit = Unit::new("NativeGPPath, calibrated model", &values, 1e-9);
+    let metric = MassMetric::coordinates(values.vector("learned.masses").view(), 2).unwrap();
+    let origin = values.vector("calibrated.origin");
+    let valley = Valley { fixed: false };
+    let surface = WeightedSurface::new(&valley, &metric, origin.view(), 0.0).unwrap();
+    let weighted = |key: &str| {
+        let points = values.rows(key);
+        let points: Vec<_> = points
+            .iter()
+            .map(|x| surface.coordinates(x.view()))
+            .collect();
+        Array2::from_shape_fn((points.len(), 2), |(j, a)| points[j][a])
+    };
+    let controls = values.vector("process.controls");
+    let noise = values.number("calibrated.noise");
+    let process = GaussianProcess::new(0.0, controls[0], controls[1], noise);
+    let known = weighted("calibrated.known");
+    let lessons = surface.eval_batch(known.view()).unwrap();
+    process.learn(known.view(), &lessons, known.view()).unwrap();
+    let saddle = surface.coordinates(Array1::zeros(2).view());
+    let hessian = surface
+        .search_hessians(saddle.view().insert_axis(Axis(0)))
+        .unwrap()
+        .remove(0);
+    let value = surface.eval(saddle.view()).unwrap();
+    let model = CalibratedModel::new(&process, saddle, value, hessian).unwrap();
+    let asked = weighted("calibrated.asked");
+    let found = model.eval_batch(asked.view()).unwrap();
+    let energies: Vec<_> = found.iter().map(|value| value.0).collect();
+    unit.check("calibrated.energies", &energies);
+    // Back to Cartesian coordinates.
+    let roots = metric.sqrt_vector();
+    let gradients: Vec<_> = found.iter().flat_map(|value| &value.1 * &roots).collect();
+    unit.check("calibrated.gradients", &gradients);
+    let hessians = model.search_hessians(asked.view()).unwrap();
+    let hessians: Vec<_> = hessians
+        .iter()
+        .flat_map(|h| h * &roots * roots.view().insert_axis(Axis(1)))
+        .collect();
+    unit.check("calibrated.hessians", &hessians);
 }
 
 #[test]
