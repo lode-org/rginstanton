@@ -1,7 +1,7 @@
 //! Fluctuations, moves and widths of stationary rings, against closed forms
 //! and against the spectrum of the whole operator.
 
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, array, concatenate, s};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array, s};
 use rginstanton::{
     CyclicChain, MassMetric, PathConstraints, PathSurface, PointSurface, ReferenceDiscretization,
     RigidMotion, RingAction, RingClosure, RingFluctuations, RingState, SaddleError,
@@ -13,7 +13,7 @@ mod molecule;
 #[path = "common/rings.rs"]
 mod rings;
 use molecule::{Molecule, moved};
-use rings::{Cubic, HBAR, PERIOD, bounce, flat, hessians, relaxed, times};
+use rings::{Cubic, HBAR, PERIOD, bounce, flat, hessians, planes, relaxed, times};
 
 /// The cubic well with a harmonic coordinate of the frequency 2 across it.
 struct Channel;
@@ -134,7 +134,7 @@ const TIME: f64 = 8.0;
 struct Turning {
     ring: RingAction,
     motion: RigidMotion,
-    planes: PathConstraints,
+    place: Option<PathConstraints>,
     state: RingState,
 }
 
@@ -158,13 +158,14 @@ impl Turning {
                 .map(|x| moved(x.view(), [0.4, -1.1, 2.3], [2.0, -3.0, 1.0]))
                 .map(|x| surface.coordinates(x.view()))
                 .collect();
-            relaxed(&ring, &start, Some(&held(&motion, &start)), surface)
+            let place = planes(&motion, &start, false);
+            relaxed(&ring, &start, place.as_ref(), surface)
         });
-        let planes = held(&motion, &state.path);
+        let place = planes(&motion, &state.path, false);
         Self {
             ring,
             motion,
-            planes,
+            place,
             state,
         }
     }
@@ -197,39 +198,23 @@ impl Turning {
         let links = self.ring.fluctuation_links(&hessians).unwrap();
         let chain = CyclicChain::new(&links, None, None).unwrap();
         let operator = chain.apply(Array2::eye(9 * n).view()).unwrap();
-        let rigid = self.motion.orbit(&nodes).unwrap().directions;
-        let along: Vec<_> = (0..n)
-            .map(|j| &nodes[(j + 1) % n] - &nodes[(j + n - 1) % n])
-            .collect();
-        let mut along = flat(&along);
-        for _ in 0..2 {
-            along -= &rigid.dot(&rigid.t().dot(&along));
-        }
-        along /= along.dot(&along).sqrt();
-        let planes = concatenate![Axis(1), rigid, along.insert_axis(Axis(1))];
-        let projector = planes.dot(&planes.t());
+        let kept = planes(&self.motion, &nodes, true).unwrap();
+        let projector = kept.normals().dot(&kept.normals().t());
         let across = Array2::eye(9 * n) - &projector;
         let top = 1e3 / self.ring.step();
         let held = across.dot(&operator).dot(&across) + projector * top;
         let (values, vectors) = exact_eigh(held.view()).unwrap();
-        (values, vectors, planes.ncols())
+        (values, vectors, kept.normals().ncols())
     }
-}
-
-/// Planes that hold the place of a stored path of the molecule.
-fn held(motion: &RigidMotion, path: &[Array1<f64>]) -> PathConstraints {
-    let normals = motion.orbit(path).unwrap().directions;
-    let target = normals.t().dot(&flat(path));
-    PathConstraints::new(normals, target).unwrap()
 }
 
 #[test]
 fn all_answers_are_those_of_the_spectrum() {
     let turning = Turning::new(12);
     let about = turning.about();
-    let (values, vectors, planes) = turning.spectrum();
+    let (values, vectors, kept) = turning.spectrum();
     let (total, h) = (values.len(), turning.ring.step());
-    let free = total - planes;
+    let free = total - kept;
     assert!(values[0] < 0.0 && values[1] > 0.0 && values[free] > 2.0 * values[free - 1]);
 
     let unstable = about.unstable_mode().unwrap();
@@ -274,7 +259,7 @@ fn a_changed_surface_moves_a_molecule_by_its_shift() {
     let base = &turning.state.path;
     let at = |mixed: f64| {
         with_surface(mixed, |surface| {
-            let state = relaxed(&turning.ring, base, Some(&turning.planes), surface);
+            let state = relaxed(&turning.ring, base, turning.place.as_ref(), surface);
             let points = turning.ring.points(base).unwrap();
             let native: Vec<_> = points
                 .iter()

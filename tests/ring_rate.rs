@@ -4,7 +4,7 @@ use std::f64::consts::PI;
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array, s};
 use rginstanton::{
-    MassMetric, MetastableWell, PathConstraints, PathSurface, PointSurface, PotentialEvaluation,
+    MassMetric, MetastableWell, PathSurface, PointSurface, PotentialEvaluation,
     ReferenceDiscretization, RigidMotion, RingAction, RingClosure, RingRate, RingState,
     SaddleError, StationaryPoint, WeightedSurface,
 };
@@ -16,7 +16,7 @@ mod rings;
 #[path = "common/saddle.rs"]
 mod saddle;
 use molecule::{Molecule, moved};
-use rings::{Cubic, HBAR, PERIOD, bounce, flat, hessians, phase, relaxed, stationary, times};
+use rings::{Cubic, HBAR, PERIOD, bounce, flat, hessians, planes, relaxed, stationary, times};
 use saddle::Saddle;
 
 /// The rate of [`Cubic`] at low temperature, `4 exp(-S / hbar) / sqrt(pi
@@ -55,8 +55,8 @@ fn cubic_ring(links: usize, kind: Option<ReferenceDiscretization>, whole: bool) 
     let ring = RingAction::new(reference.view(), kind, PERIOD, nodes, closure).unwrap();
     let soft = saddle.well().1;
     let start: Vec<_> = times(&ring).iter().map(|t| &soft * bounce(*t)).collect();
-    let plane = whole.then(|| phase(&start));
-    let state = relaxed(&ring, &start, plane.as_ref(), &surface);
+    let phase = planes(&RigidMotion::Held, &start, whole);
+    let state = relaxed(&ring, &start, phase.as_ref(), &surface);
     let minimum = stationary(Array1::zeros(2), &surface);
     let well = MetastableWell::new(minimum, RigidMotion::Held, HBAR).unwrap();
     rate(&well, &ring, &state, &surface)
@@ -255,10 +255,8 @@ fn molecule_rate(angles: [f64; 3], shift: [f64; 3], nodes: usize) -> (RingRate, 
         .iter()
         .map(|t| place(Molecule::at(bounce(2.3 * t))))
         .collect();
-    let normals = motion.orbit(&start).unwrap().directions;
-    let target = normals.t().dot(&flat(&start));
-    let planes = PathConstraints::new(normals, target).unwrap();
-    let state = relaxed(&ring, &start, Some(&planes), &surface);
+    let held = planes(&motion, &start, false);
+    let state = relaxed(&ring, &start, held.as_ref(), &surface);
     let minimum = stationary(place(Molecule::WELL), &surface);
     let top = stationary(place(Molecule::SADDLE), &surface);
     let well = MetastableWell::new(minimum, motion, HBAR).unwrap();

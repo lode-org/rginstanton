@@ -5,10 +5,10 @@
 
 use std::slice::from_ref;
 
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, array};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, array, concatenate};
 use rginstanton::{
-    PathConstraints, PathSurface, PointSurface, RingAction, RingClosure, RingSearchOptions,
-    RingState, SaddleError, StationaryPoint, optimize_ring,
+    PathConstraints, PathSurface, PointSurface, RigidMotion, RingAction, RingClosure,
+    RingSearchOptions, RingState, SaddleError, StationaryPoint, optimize_ring,
 };
 
 pub const HBAR: f64 = 0.05;
@@ -52,16 +52,24 @@ pub fn flat(path: &[Array1<f64>]) -> Array1<f64> {
     path.iter().flatten().copied().collect()
 }
 
-/// The plane through `path` across its motion.
-pub fn phase(path: &[Array1<f64>]) -> PathConstraints {
-    let n = path.len();
-    let velocity: Vec<_> = (0..n)
-        .map(|j| &path[(j + 1) % n] - &path[(j + n - 1) % n])
-        .collect();
-    let velocity = flat(&velocity);
-    let normal = (&velocity / velocity.dot(&velocity).sqrt()).insert_axis(Axis(1));
-    let target = normal.t().dot(&flat(path));
-    PathConstraints::new(normal, target).unwrap()
+/// The planes through `path` that hold its place under the rigid motions
+/// `motion` and, when it is a `whole` ring, its phase.
+pub fn planes(motion: &RigidMotion, path: &[Array1<f64>], whole: bool) -> Option<PathConstraints> {
+    let mut normals = motion.orbit(path).unwrap().directions;
+    if whole {
+        let n = path.len();
+        let along: Vec<_> = (0..n)
+            .map(|j| &path[(j + 1) % n] - &path[(j + n - 1) % n])
+            .collect();
+        let mut along = flat(&along);
+        for _ in 0..2 {
+            along -= &normals.dot(&normals.t().dot(&along));
+        }
+        along /= along.dot(&along).sqrt();
+        normals = concatenate![Axis(1), normals, along.insert_axis(Axis(1))];
+    }
+    let target = normals.t().dot(&flat(path));
+    (normals.ncols() > 0).then(|| PathConstraints::new(normals, target).unwrap())
 }
 
 pub fn relaxed(
