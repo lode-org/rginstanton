@@ -246,6 +246,59 @@ pub(crate) fn agrees(change: f64, foretold: f64, action: f64) -> bool {
     foretold.abs() > roundoff && (change - foretold).abs() <= 0.5 * foretold.abs()
 }
 
+/// What the action of a model leaves out, to first order around one path.
+///
+/// Action and gradient with it are the measured ones at that path, so the
+/// model proposes no step from a stationary path, whatever its noise. This is
+/// the consistency that lets a search on models converge (Alexandrov, Dennis,
+/// Lewis and Torczon, Struct. Optim. 15, 16 (1998), doi:10.1007/BF01197433).
+#[derive(Debug, Clone)]
+pub(crate) struct ActionError {
+    path: Vec<Array1<f64>>,
+    action: f64,
+    gradient: Vec<Array1<f64>>,
+}
+
+impl ActionError {
+    /// Action and gradient at `path`, measured and of the model.
+    pub(crate) fn between(
+        path: &[Array1<f64>],
+        measured: (f64, &[Array1<f64>]),
+        modelled: (f64, &[Array1<f64>]),
+    ) -> Self {
+        Self {
+            path: path.to_vec(),
+            action: measured.0 - modelled.0,
+            gradient: measured
+                .1
+                .iter()
+                .zip(modelled.1)
+                .map(|(measured, modelled)| measured - modelled)
+                .collect(),
+        }
+    }
+
+    /// Add it to the action and the gradient of the model at `path`. The
+    /// action has `copies` of every node, the gradient is that of one.
+    pub(crate) fn correct(
+        &self,
+        path: &[Array1<f64>],
+        copies: f64,
+        (action, gradient): (&mut f64, &mut [Array1<f64>]),
+    ) {
+        let along: f64 = self
+            .gradient
+            .iter()
+            .zip(path.iter().zip(&self.path))
+            .map(|(error, (point, centre))| error.dot(&(point - centre)))
+            .sum();
+        *action += self.action + copies * along;
+        for (own, error) in gradient.iter_mut().zip(&self.gradient) {
+            *own += error;
+        }
+    }
+}
+
 /// The coordinates of all nodes in one vector.
 pub(crate) fn flat(q: &[Array1<f64>]) -> Array1<f64> {
     q.iter().flatten().copied().collect()
@@ -419,6 +472,45 @@ mod tests {
             (Array2::from_elem((1, 1), f64::NAN), array![0.0]),
         ] {
             assert!(PathConstraints::new(normals, target).is_err());
+        }
+    }
+
+    /// Each node counts twice in the action, as on a ring that is run back.
+    #[test]
+    fn a_corrected_action_is_exact_at_its_path_and_belongs_to_its_gradient() {
+        let copies = 2.0;
+        let model = |q: &[Array1<f64>]| {
+            let action = q.iter().map(|q| q[0].powi(3) + q[0] * q[1]).sum::<f64>() * copies;
+            let gradient: Vec<_> = q
+                .iter()
+                .map(|q| array![3.0 * q[0] * q[0] + q[1], q[0]])
+                .collect();
+            (action, gradient)
+        };
+        let path = [array![0.2, -0.1], array![0.5, 0.1]];
+        let measured = (1.7, [array![0.3, -0.2], array![0.0, 0.4]]);
+        let own = model(&path);
+        let error = ActionError::between(&path, (measured.0, &measured.1), (own.0, &own.1));
+        let corrected = |q: &[Array1<f64>]| {
+            let (mut action, mut gradient) = model(q);
+            error.correct(q, copies, (&mut action, &mut gradient));
+            (action, gradient)
+        };
+        let here = corrected(&path);
+        assert!((here.0 - measured.0).abs() < 1e-15);
+        assert!(separation(&here.1, &measured.1) < 1e-15);
+        let elsewhere = [array![0.4, 0.3], array![-0.2, 0.6]];
+        let gradient = corrected(&elsewhere).1;
+        let step = 1e-5;
+        for (j, c) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            let action = |step: f64| {
+                let mut moved = elsewhere.clone();
+                moved[j][c] += step;
+                corrected(&moved).0
+            };
+            let slope = (action(step) - action(-step)) / (2.0 * step);
+            // The third derivative of the model is 6, twice.
+            assert!((slope - copies * gradient[j][c]).abs() < 2.0 * step * step + 1e-10);
         }
     }
 

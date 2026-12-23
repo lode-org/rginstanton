@@ -7,6 +7,9 @@
 //! [`optimize_ring`](crate::optimize_ring) and
 //! [`optimize_ring_amplitude`](crate::optimize_ring_amplitude) then converge on
 //! the forces of the surface without a second derivative of it.
+//! [`optimize_learned_arc`](crate::optimize_learned_arc) and
+//! [`optimize_learned_ring`](crate::optimize_learned_ring) go further and look
+//! for the whole path on the model before they measure it.
 //!
 //! # Examples
 //!

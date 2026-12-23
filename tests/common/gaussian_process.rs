@@ -9,11 +9,11 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
-use rginstanton::{LearnedSurface, PointSurface, SaddleError, SurfaceVariance};
+use rginstanton::{LearnedSurface, PathSurface, PointSurface, SaddleError, SurfaceVariance};
 
 pub struct GaussianProcess {
     /// Energy far from all data.
-    mean: f64,
+    rest: f64,
     /// `s`, the standard deviation of the energy far from all data.
     amplitude: f64,
     /// `l`.
@@ -29,9 +29,9 @@ struct Data {
     points: Vec<Array1<f64>>,
     /// Rows of the Cholesky factor `L` of the covariance of the data `t`.
     factor: Vec<Vec<f64>>,
-    /// `L^-1 (t - mean)`.
+    /// `L^-1 (t - rest)`.
     reduced: Vec<f64>,
-    /// `L^-T L^-1 (t - mean)`.
+    /// `L^-T L^-1 (t - rest)`.
     weights: Vec<f64>,
 }
 
@@ -40,9 +40,10 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
 }
 
 impl GaussianProcess {
-    pub fn new(mean: f64, amplitude: f64, length: f64, noise: f64) -> Self {
+    /// `rest` is the energy far from all data.
+    pub fn new(rest: f64, amplitude: f64, length: f64, noise: f64) -> Self {
         Self {
-            mean,
+            rest,
             amplitude,
             length,
             noise,
@@ -107,28 +108,56 @@ impl GaussianProcess {
         }
         row
     }
+
+    /// Energy and gradient at `x`, and the Hessian when it is `bent`.
+    fn mean(&self, x: ArrayView1<'_, f64>, bent: bool) -> (f64, Array1<f64>, Array2<f64>) {
+        let data = self.data();
+        let (d, square) = (x.len(), self.length * self.length);
+        let (mut energy, mut gradient) = (self.rest, Array1::zeros(d));
+        let mut hessian = Array2::zeros((d, d));
+        for (y, weights) in data.points.iter().zip(data.weights.chunks_exact(d + 1)) {
+            let r = &x - y;
+            let k = self.amplitude * self.amplitude * (-0.5 * r.dot(&r) / square).exp();
+            let (level, slopes) = (weights[0], ArrayView1::from(&weights[1..]));
+            let value = level + r.dot(&slopes) / square;
+            let slope = (&slopes - &(&r * value)) * (k / square);
+            if bent {
+                for ((a, b), own) in hessian.indexed_iter_mut() {
+                    *own -= (slope[a] * r[b] + k / square * r[a] * slopes[b]) / square;
+                }
+                hessian
+                    .diag_mut()
+                    .scaled_add(-k * value / square, &Array1::ones(d));
+            }
+            energy += k * value;
+            gradient += &slope;
+        }
+        (energy, gradient, hessian)
+    }
 }
 
 impl PointSurface for GaussianProcess {
     fn eval(&self, x: ArrayView1<'_, f64>) -> Result<(f64, Array1<f64>), SaddleError> {
-        let data = self.data();
-        let square = self.length * self.length;
-        let (mut energy, mut gradient) = (self.mean, Array1::zeros(x.len()));
-        for (y, weights) in data
-            .points
-            .iter()
-            .zip(data.weights.chunks_exact(x.len() + 1))
-        {
-            let r = &x - y;
-            let k = self.amplitude * self.amplitude * (-0.5 * r.dot(&r) / square).exp();
-            let value =
-                weights[0] + r.iter().zip(&weights[1..]).map(|(r, w)| r * w).sum::<f64>() / square;
-            energy += k * value;
-            for ((slope, r), w) in gradient.iter_mut().zip(&r).zip(&weights[1..]) {
-                *slope += k / square * (w - r * value);
-            }
-        }
+        let (energy, gradient, _) = self.mean(x, false);
         Ok((energy, gradient))
+    }
+
+    fn hessian_vector(
+        &self,
+        x: ArrayView1<'_, f64>,
+        v: ArrayView1<'_, f64>,
+    ) -> Result<Option<Array1<f64>>, SaddleError> {
+        Ok(Some(self.mean(x, true).2.dot(&v)))
+    }
+}
+
+impl PathSurface for GaussianProcess {
+    fn search_hessians(
+        &self,
+        points: ArrayView2<'_, f64>,
+    ) -> Result<Vec<Array2<f64>>, SaddleError> {
+        let hessian = |x| self.mean(x, true).2;
+        Ok(points.rows().into_iter().map(hessian).collect())
     }
 }
 
@@ -161,7 +190,7 @@ impl LearnedSurface for GaussianProcess {
                 }
                 row.push(left.sqrt());
                 let datum = if a == 0 {
-                    energy - self.mean
+                    energy - self.rest
                 } else {
                     gradient[a - 1]
                 };

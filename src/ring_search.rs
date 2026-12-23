@@ -72,8 +72,8 @@ use crate::error::SaddleError;
 use crate::gaussian_segment::GaussianSegment;
 use crate::harmonic_reference::PotentialEvaluation;
 use crate::path_search::{
-    PathConstraints, PathSearchCounts, PathSearchStatus, PathSurface, Stepper, TrustRegion, blocks,
-    evaluate_points, flat, hessian_products, hessians_at, largest_norm, norm,
+    ActionError, PathConstraints, PathSearchCounts, PathSearchStatus, PathSurface, Stepper,
+    TrustRegion, blocks, evaluate_points, flat, hessian_products, hessians_at, largest_norm, norm,
 };
 use crate::ring::{RingAction, RingEvaluation};
 
@@ -218,17 +218,21 @@ impl RingSearch {
     }
 }
 
-/// The steps of one search.
-struct Search<'a, S: ?Sized> {
-    action: &'a RingAction,
+/// The steps of one search, on the surface or on a model of it.
+pub(crate) struct Search<'a, S: ?Sized> {
+    pub(crate) action: &'a RingAction,
     constraints: &'a PathConstraints,
     surface: &'a S,
-    options: RingSearchOptions,
+    pub(crate) options: RingSearchOptions,
     /// The links without a potential, when steps are refined.
     free: Vec<GaussianSegment>,
     /// Around the first path on the constraint planes.
     region: TrustRegion,
-    counts: PathSearchCounts,
+    /// Of the surface of this search, when it is a model.
+    error: Option<ActionError>,
+    /// Fractions of one step that are tried.
+    pub(crate) trials: usize,
+    pub(crate) counts: PathSearchCounts,
 }
 
 /// Find a stationary path of `action` near `initial`.
@@ -256,7 +260,7 @@ pub fn optimize_ring<S: PathSurface + ?Sized>(
 
 impl<'a, S: PathSurface + ?Sized> Search<'a, S> {
     /// A search from the stored nodes `initial`, and its first state.
-    fn begin(
+    pub(crate) fn begin(
         action: &'a RingAction,
         constraints: &'a PathConstraints,
         surface: &'a S,
@@ -291,10 +295,50 @@ impl<'a, S: PathSurface + ?Sized> Search<'a, S> {
                 centre: path.clone(),
                 radius: options.maximum_displacement,
             },
+            error: None,
+            trials: options.maximum_backtracks,
             counts: PathSearchCounts::default(),
         };
         let state = search.measure(path)?;
         Ok((search, state))
+    }
+
+    /// The same search from `measured` on a model of the surface, and its first
+    /// state: action and gradient are those of `measured`.
+    pub(crate) fn on_model<'b, M: PathSurface + ?Sized>(
+        &self,
+        model: &'b M,
+        measured: &RingState,
+        options: RingSearchOptions,
+    ) -> Result<(Search<'b, M>, RingState), SaddleError>
+    where
+        'a: 'b,
+    {
+        let (mut search, mut state) = Search::begin(
+            self.action,
+            self.constraints,
+            model,
+            options,
+            &measured.path,
+        )?;
+        let (exact, own) = (&measured.evaluation, &mut state.evaluation);
+        search.error = Some(ActionError::between(
+            &state.path,
+            (exact.action, &exact.gradient),
+            (own.action, &own.gradient),
+        ));
+        search.correct(&state.path, own);
+        state.residuals = search.residuals(&state.path, &state.evaluation);
+        Ok((search, state))
+    }
+
+    /// Add what the action of a model leaves out.
+    fn correct(&self, path: &[Array1<f64>], evaluation: &mut RingEvaluation) {
+        if let Some(error) = &self.error {
+            let copies = (self.action.links() / self.action.nodes()) as f64;
+            let values = (&mut evaluation.action, evaluation.gradient.as_mut_slice());
+            error.correct(path, copies, values);
+        }
     }
 
     fn residuals(&self, path: &[Array1<f64>], evaluation: &RingEvaluation) -> RingResiduals {
@@ -306,12 +350,13 @@ impl<'a, S: PathSurface + ?Sized> Search<'a, S> {
         }
     }
 
-    fn measure(&mut self, path: Vec<Array1<f64>>) -> Result<RingState, SaddleError> {
+    pub(crate) fn measure(&mut self, path: Vec<Array1<f64>>) -> Result<RingState, SaddleError> {
         let points = self.action.points(&path)?;
         let native = evaluate_points(self.surface, &points)?;
         self.counts.evaluations += points.len();
         self.counts.batches += 1;
-        let evaluation = self.action.evaluate(&path, &native)?;
+        let mut evaluation = self.action.evaluate(&path, &native)?;
+        self.correct(&path, &mut evaluation);
         Ok(RingState {
             residuals: self.residuals(&path, &evaluation),
             path,
@@ -324,7 +369,7 @@ impl<'a, S: PathSurface + ?Sized> Search<'a, S> {
     /// Norm of the gradient on the constraint planes over all nodes. A Newton
     /// step on the planes starts downhill in it, which it need not do in the
     /// largest force of a node or in the force of the constraints.
-    fn merit(&self, state: &RingState) -> f64 {
+    pub(crate) fn merit(&self, state: &RingState) -> f64 {
         norm(&flat(&self.constraints.tangent(&state.evaluation.gradient)))
     }
 
@@ -442,7 +487,7 @@ impl<S: PathSurface + ?Sized> Stepper for Search<'_, S> {
             step = self.refined_step(state, &points, &chain)?;
         }
         let mut scale = self.admitted(&step);
-        for _ in 0..options.maximum_backtracks {
+        for _ in 0..self.trials {
             let next = self.trial(state, &step, scale)?;
             if self.merit(&next) < current {
                 return Ok(Ok(self.accept(next)));

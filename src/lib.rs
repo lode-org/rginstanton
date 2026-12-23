@@ -21,6 +21,7 @@ pub mod gaussian_segment;
 pub mod goswami;
 pub mod harmonic_reference;
 pub mod harmonic_tail;
+pub mod learned_path;
 pub mod learned_surface;
 pub mod line_neb;
 pub mod lineb;
@@ -69,6 +70,7 @@ pub use harmonic_reference::{
     frequency_fitted_kinetic,
 };
 pub use harmonic_tail::{HarmonicTail, HarmonicTurningTail};
+pub use learned_path::{LearnedPathOptions, optimize_learned_arc, optimize_learned_ring};
 pub use learned_surface::{LearnedSurface, NodeUncertainty, SurfaceVariance, most_uncertain_nodes};
 pub use line_neb::*;
 pub use lineb::*;

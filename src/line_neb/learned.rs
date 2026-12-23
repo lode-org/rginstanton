@@ -10,7 +10,9 @@ use super::{
     EndpointBelowEnergy, InteriorRestoration, LineNebConfig, LineNebEvaluation, LineNebRule,
     LineNebSession, LineNebStatus, MeasuredBand, require_positive, segments, space_evenly, uneven,
 };
-use crate::learned_surface::{LearnedSurface, PointRows, SurfaceVariance, same_point};
+use crate::learned_surface::{
+    LearnedSurface, MODEL_TOLERANCE, PointRows, SurfaceVariance, same_point,
+};
 use crate::mass_metric::{MassMetric, MetricCovector};
 use crate::{BandSurface, SaddleError};
 
@@ -974,11 +976,6 @@ struct PartlyMeasured {
 
 /// Moves shorter than this do not tell two bands apart.
 const LEAST_MOVE: f64 = 1.0e-12;
-
-/// Tolerance of the forces on the model in units of that on the surface. A band
-/// that rests on the model just within the tolerance would leave no room for
-/// the error of the model; Koistinen et al. take a tenth too.
-const MODEL_TOLERANCE: f64 = 0.1;
 
 fn largest_row(rows: &Array2<f64>) -> f64 {
     rows.rows().into_iter().map(norm).fold(0.0, f64::max)

@@ -8,7 +8,7 @@ use std::f64::consts::{FRAC_PI_2, PI, SQRT_2};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, array};
 use rginstanton::{
     BandSurface, LineNebConfig, LineNebReport, LineNebSession, LineNebStatus, MeasuredBand,
-    PointSurface, SaddleError,
+    PathSurface, PointSurface, SaddleError,
 };
 
 /// A complex number as its two parts.
@@ -22,25 +22,53 @@ fn conjugate(a: Complex) -> Complex {
     [a[0], -a[1]]
 }
 
+/// A curve and its first two derivatives.
+type Curve = fn(f64) -> [f64; 3];
+
 /// A saddle whose tunnelling path at zero energy is known in closed form.
 ///
 /// With `w = u + iv = f(z)` and `f(z) = z + i b z^2 / 2` the potential is
-/// `V(z) = |f'(z)|^2 U(w)`, `U = 1 - u^2 / 2 + 2 v^2`. The map is conformal, so
-/// `sqrt(2 V) |dz| = sqrt(2 U) |dw|`: the path is the preimage of the straight
-/// line from `w = -sqrt(2)` to `sqrt(2)`, and its abbreviated action is `pi`
-/// for every `b`. The axes of `z` are turned by 0.37 against those of the
-/// mass-scaled coordinates.
+/// `V(z) = |f'(z)|^2 U(w)`, `U = U0(u) + 2 v^2`. The map is conformal, so
+/// `sqrt(2 V) |dz| = sqrt(2 U) |dw|`: the path is the preimage of the real axis
+/// of `w`, and its abbreviated action is the same for every `b`. The axes of
+/// `z` are turned by 0.37 against those of the mass-scaled coordinates.
 pub struct Saddle {
     bend: f64,
+    along: Curve,
     pub masses: Array1<f64>,
 }
 
 impl Saddle {
+    /// `U0 = 1 - u^2 / 2`: a path from `w = -sqrt(2)` to `sqrt(2)` with the
+    /// action `pi`.
     pub fn new(bend: f64) -> Self {
+        Self::on(bend, |u| [1.0 - 0.5 * u * u, -u, -1.0])
+    }
+
+    /// `U0 = u^2 (1 - u) / 2`: a bounce from the well at `w = 0` to `w = 1`,
+    /// with the action `8 / 15` there and back.
+    pub fn with_well(bend: f64) -> Self {
+        Self::on(bend, |u| {
+            [0.5 * u * u * (1.0 - u), u - 1.5 * u * u, 1.0 - 3.0 * u]
+        })
+    }
+
+    pub fn on(bend: f64, along: Curve) -> Self {
         Self {
             bend,
+            along,
             masses: array![2.0, 0.5],
         }
+    }
+
+    /// The curvature of the well and the direction in which it is softer, in
+    /// mass-scaled coordinates.
+    pub fn well(&self) -> (Array2<f64>, Array1<f64>) {
+        let [soft, stiff] = [Self::turn(), times([0.0, 1.0], Self::turn())];
+        let curvature = Array2::from_shape_fn((2, 2), |(i, j)| {
+            (self.along)(0.0)[2] * soft[i] * soft[j] + 4.0 * stiff[i] * stiff[j]
+        });
+        (curvature, soft.to_vec().into())
     }
 
     fn turn() -> Complex {
@@ -146,11 +174,12 @@ impl BandSurface for Saddle {
             let z = self.chart(row);
             let (w, stretch) = (self.map(z), self.stretch(z));
             let size = stretch[0] * stretch[0] + stretch[1] * stretch[1];
-            let height = 1.0 - 0.5 * w[0] * w[0] + 2.0 * w[1] * w[1];
+            let [height, slope, _] = (self.along)(w[0]);
+            let height = height + 2.0 * w[1] * w[1];
             energies[i] = size * height;
             // `dV/dx + i dV/dy`: the change of `|f'|^2` and that of `U`.
             let widening = times(stretch, [0.0, -2.0 * height * self.bend]);
-            let climb = times(conjugate(stretch), [-size * w[0], 4.0 * size * w[1]]);
+            let climb = times(conjugate(stretch), [size * slope, 4.0 * size * w[1]]);
             let gradient = times(
                 [widening[0] + climb[0], widening[1] + climb[1]],
                 Self::turn(),
@@ -167,6 +196,42 @@ impl PointSurface for Saddle {
     fn eval(&self, x: ArrayView1<'_, f64>) -> Result<(f64, Array1<f64>), SaddleError> {
         let point = MeasuredBand::measure(self, x.insert_axis(Axis(0)).to_owned())?;
         Ok((point.energies[0], point.gradients.row(0).to_owned()))
+    }
+}
+
+impl PathSurface for Saddle {
+    fn search_hessians(
+        &self,
+        points: ArrayView2<'_, f64>,
+    ) -> Result<Vec<Array2<f64>>, SaddleError> {
+        let hessian = |x: ArrayView1<'_, f64>| {
+            let z = self.chart(x);
+            let ([u, v], [a, c], b) = (self.map(z), self.stretch(z), self.bend);
+            let size = a * a + c * c;
+            let [height, slope, curvature] = (self.along)(u);
+            let height = height + 2.0 * v * v;
+            // The gradient of `U` in the plane of `z`, and that of `|f'|^2`.
+            let climb = [slope * a + 4.0 * v * c, 4.0 * v * a - slope * c];
+            let widening = [2.0 * b * c, -2.0 * a * b];
+            let bent = 2.0 * b * b * height;
+            let straight = [
+                bent + 2.0 * widening[0] * climb[0]
+                    + size * (curvature * a * a + 4.0 * c * c + 4.0 * b * v),
+                widening[0] * climb[1]
+                    + widening[1] * climb[0]
+                    + size * ((4.0 - curvature) * a * c - b * slope),
+                bent + 2.0 * widening[1] * climb[1]
+                    + size * (curvature * c * c + 4.0 * a * a - 4.0 * b * v),
+            ];
+            let [cos, sin] = Self::turn();
+            let turn = array![[cos, -sin], [sin, cos]];
+            let inner = array![[straight[0], straight[1]], [straight[1], straight[2]]];
+            let turned = turn.dot(&inner).dot(&turn.t());
+            Array2::from_shape_fn((2, 2), |(i, j)| {
+                0.5 * (turned[(i, j)] + turned[(j, i)]) * (self.masses[i] * self.masses[j]).sqrt()
+            })
+        };
+        Ok(points.rows().into_iter().map(hessian).collect())
     }
 }
 

@@ -160,6 +160,12 @@ pub fn most_uncertain_nodes(
     Ok(found)
 }
 
+/// Tolerance of the forces on a model in units of that on the surface. A path
+/// that rests on the model just within the tolerance would leave no room for
+/// the error of the model. Koistinen et al. (J. Chem. Phys. 147, 152720
+/// (2017), doi:10.1063/1.4986787) take a tenth too.
+pub(crate) const MODEL_TOLERANCE: f64 = 0.1;
+
 /// Whether two points agree to the rounding error of a transformation of
 /// coordinates.
 pub(crate) fn same_point(a: ArrayView1<'_, f64>, b: ArrayView1<'_, f64>) -> bool {
