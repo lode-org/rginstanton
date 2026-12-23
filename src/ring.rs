@@ -41,7 +41,7 @@ use rgsafemath_core::exact_sum_f64;
 
 use crate::cyclic_chain::require_twist;
 use crate::error::SaddleError;
-use crate::gaussian_segment::{GaussianSegment, symmetrized};
+use crate::gaussian_segment::{GaussianSegment, symmetric_part, symmetrized};
 use crate::harmonic_reference::{HarmonicReference, PotentialEvaluation, ReferenceDiscretization};
 use crate::mass_metric::MassMetric;
 
@@ -347,7 +347,11 @@ impl RingAction {
         })
     }
 
-    fn require_hessians(&self, hessians: &[Array2<f64>]) -> Result<(), SaddleError> {
+    /// The symmetric parts of the Hessians at [`Self::points`].
+    fn symmetric_hessians(
+        &self,
+        hessians: &[Array2<f64>],
+    ) -> Result<Vec<Array2<f64>>, SaddleError> {
         let points = self.point_count();
         if hessians.len() != points {
             return Err(SaddleError::Shape(format!(
@@ -355,17 +359,21 @@ impl RingAction {
                 hessians.len()
             )));
         }
-        Ok(())
+        hessians
+            .iter()
+            .map(|hessian| symmetric_part(hessian.view(), "Hessian on a ring"))
+            .collect()
     }
 
     /// The links of the fluctuations about a path of the whole ring, from the
-    /// Hessians at [`Self::points`]. With [`Self::twist`] they are the
-    /// [`CyclicChain`](crate::CyclicChain) of a determinant.
+    /// symmetric parts of the Hessians at [`Self::points`]: those of a model
+    /// are symmetric to its rounding only. With [`Self::twist`] the links are
+    /// the [`CyclicChain`](crate::CyclicChain) of a determinant.
     pub fn fluctuation_links(
         &self,
         hessians: &[Array2<f64>],
     ) -> Result<Vec<GaussianSegment>, SaddleError> {
-        self.require_hessians(hessians)?;
+        let hessians = self.symmetric_hessians(hessians)?;
         (0..self.links())
             .map(|i| {
                 self.reference.quadratic(
@@ -387,7 +395,7 @@ impl RingAction {
         if self.closure != RingClosure::Reflected {
             return self.fluctuation_links(hessians);
         }
-        self.require_hessians(hessians)?;
+        let hessians = self.symmetric_hessians(hessians)?;
         let link = |left: usize, right: usize| {
             self.reference
                 .quadratic(hessians[left].view(), hessians[right].view())
@@ -633,6 +641,28 @@ mod tests {
         }
     }
 
+    /// A model adds its Hessian up from terms that are larger than the sum.
+    #[test]
+    fn a_ring_has_the_fluctuations_of_its_symmetric_hessians() {
+        let hessians: Vec<_> = uneven().iter().map(hessian).collect();
+        let skew = array![[0.0, 1e-8], [-1e-8, 0.0]];
+        let odd: Vec<_> = hessians.iter().map(|own| own + &skew).collect();
+        for closure in [RingClosure::Reflected, RingClosure::Periodic] {
+            let ring = RingAction::new(curvature().view(), BOTH[0], 3.0, 4, closure).unwrap();
+            let count = |hessians: &[Array2<f64>]| {
+                let links = ring.fluctuation_links(hessians).unwrap();
+                let chain = CyclicChain::new(&links, None, None).unwrap();
+                chain.determinant().log_abs_det.unwrap()
+            };
+            assert!((count(&odd) - count(&hessians)).abs() < 1e-13);
+            let own = ring.stored_links(&odd).unwrap();
+            let even = ring.stored_links(&hessians).unwrap();
+            for (own, even) in own.iter().zip(&even) {
+                assert!((&own.a - &even.a).iter().all(|v| v.abs() < 1e-15));
+            }
+        }
+    }
+
     #[test]
     fn a_symmetry_of_the_particles_closes_the_weighted_path() {
         // Two atoms in a plane change places and move by half a cell.
@@ -693,6 +723,8 @@ mod tests {
         assert!(ring.ring(&vec![array![0.0]; 4]).is_err());
         assert!(ring.points(&vec![array![0.0, f64::NAN]; 4]).is_err());
         assert!(ring.fluctuation_links(&[curvature()]).is_err());
+        let skew = &curvature() + &array![[0.0, 1e-3], [-1e-3, 0.0]];
+        assert!(ring.fluctuation_links(&vec![skew; 4]).is_err());
         assert!(ring.with_energy_shift(f64::NAN).is_err());
     }
 }

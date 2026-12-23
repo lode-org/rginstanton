@@ -32,7 +32,7 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use crate::PointSurface;
 use crate::arc_tail::{ArcTailAction, ArcTailEvaluation};
 use crate::error::SaddleError;
-use crate::gaussian_segment::{GaussianSegment, exact_segment, require_symmetric};
+use crate::gaussian_segment::{GaussianSegment, exact_segment, require_symmetric, symmetrized};
 use crate::harmonic_reference::PotentialEvaluation;
 use crate::path_search::evaluate_points;
 
@@ -94,7 +94,8 @@ pub fn reference_force_gradient_quadratic(
         )));
     }
     let residual = &native - &reference;
-    link.a += &(&residual * (0.5 * step) + residual.dot(&residual) * (step.powi(3) / 24.0));
+    let added = &residual * (0.5 * step) + residual.dot(&residual) * (step.powi(3) / 24.0);
+    link.a += &symmetrized(added.view());
     if link.a.iter().any(|v| !v.is_finite()) {
         return Err(SaddleError::NonFinite("corrected link"));
     }
@@ -535,6 +536,14 @@ mod tests {
         let chain = CyclicChain::new(&links, None, None).unwrap();
         let exact = -(2.0 * (0.5_f64 * 1.7 * 4.0).sinh()).ln();
         chain.determinant().log_density(1.0).unwrap() - exact
+    }
+
+    #[test]
+    fn a_corrected_link_has_the_symmetric_part_of_its_hessian() {
+        let skew = array![[0.0, 1e-12], [-1e-12, 0.0]];
+        let native = well() * 1.5 + skew;
+        let link = reference_force_gradient_quadratic(native.view(), well().view(), 0.7).unwrap();
+        assert!((&link.a - &link.a.t()).iter().all(|v| v.abs() < 1e-15));
     }
 
     #[test]

@@ -39,7 +39,9 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
 use crate::error::SaddleError;
 use crate::exact_eigh;
-use crate::gaussian_segment::{GaussianSegment, exact_segment, from_modes, require_symmetric};
+use crate::gaussian_segment::{
+    GaussianSegment, exact_segment, from_modes, require_symmetric, symmetrized,
+};
 
 /// A potential value and its gradient at one point.
 #[derive(Debug, Clone, PartialEq)]
@@ -282,8 +284,8 @@ impl HarmonicReference {
         })
     }
 
-    /// The link's own quadratic for fluctuations, from the Hessians of the
-    /// potential at its two ends.
+    /// The link's own quadratic for fluctuations, from the symmetric parts of
+    /// the Hessians of the potential at its two ends.
     pub fn quadratic(
         &self,
         left_hessian: ArrayView2<'_, f64>,
@@ -298,33 +300,31 @@ impl HarmonicReference {
             )));
         }
         let half = 0.5 * self.kernel.duration;
-        let mut result = self.kernel.clone();
-        let (left, right) = if self.fitted {
-            (left_hessian.to_owned(), right_hessian.to_owned())
-        } else {
-            (
-                &left_hessian - &self.curvature,
-                &right_hessian - &self.curvature,
-            )
+        // The elimination of a chain takes a skew part for an error of its own.
+        let end = |hessian: ArrayView2<'_, f64>| {
+            let own = if self.fitted {
+                symmetrized(hessian)
+            } else {
+                symmetrized((&hessian - &self.curvature).view())
+            };
+            &self.kernel.a + &(own * half)
         };
-        result.a = &self.kernel.a + &(left * half);
-        let right_a = &self.kernel.a + &(right * half);
-        if result
-            .a
-            .iter()
-            .chain(right_a.iter())
-            .any(|v| !v.is_finite())
-        {
+        let (a, right_a) = (end(left_hessian), end(right_hessian));
+        if a.iter().chain(&right_a).any(|v| !v.is_finite()) {
             return Err(SaddleError::NonFinite("harmonic link Hessian"));
         }
-        result.right_a = Some(right_a);
-        Ok(result)
+        Ok(GaussianSegment {
+            a,
+            right_a: Some(right_a),
+            ..self.kernel.clone()
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SegmentChain;
     use ndarray::array;
 
     fn close(a: f64, b: f64, rel: f64) -> bool {
@@ -523,6 +523,30 @@ mod tests {
             1e-12
         ));
         assert!(reference.quadratic(array![[1.0]].view(), k.view()).is_err());
+    }
+
+    #[test]
+    fn a_link_has_the_symmetric_parts_of_its_hessians() {
+        let k = curvature();
+        let skew = array![[0.0, 1e-12], [-1e-12, 0.0]];
+        for kind in [
+            ReferenceDiscretization::SymmetricResidual,
+            ReferenceDiscretization::FrequencyFittedKinetic,
+        ] {
+            let reference = HarmonicReference::with_discretization(k.view(), 0.4, kind).unwrap();
+            let even = reference.quadratic(k.view(), k.view()).unwrap();
+            let (left, right) = (&k + &skew, &k - &skew);
+            let link = reference.quadratic(left.view(), right.view()).unwrap();
+            for (own, expected) in [
+                (&link.a, &even.a),
+                (link.right_endpoint(), even.right_endpoint()),
+            ] {
+                assert!((own - expected).iter().all(|v| v.abs() < 1e-15));
+            }
+            assert!(SegmentChain::new(&vec![link; 3]).is_ok());
+            let uneven = &k + &(&skew * 1e2);
+            assert!(reference.quadratic(uneven.view(), k.view()).is_err());
+        }
     }
 
     #[test]
