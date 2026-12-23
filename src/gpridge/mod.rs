@@ -1290,6 +1290,7 @@ impl PathSurface for Model {
     }
 }
 
+#[cfg(feature = "capi")]
 impl SearchSettings {
     pub(crate) fn from_fields(text: &str) -> Result<Option<Self>, SaddleError> {
         let fields: serde_json::Map<String, serde_json::Value> = serde_json::from_str(text)
