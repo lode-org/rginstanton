@@ -1,28 +1,78 @@
-//! Fixed-energy instanton paths, imaginary-time trajectories and harmonic rates.
+//! Instanton paths at a fixed energy or a fixed temperature, and harmonic
+//! quantum transition-state rates.
+//!
+//! - [`lineb`] finds the tunnelling path at a fixed energy by the line-integral
+//!   nudged elastic band, with its temperature and rate. [`line_neb`] is the
+//!   same band for a caller that owns the loop.
+//! - [`ring_search`] and [`arc_search`] find the closed path at a fixed
+//!   temperature, as a ring polymer or as an arc with a harmonic tail.
+//!   [`ring_rate`] and [`loop_rate`] give the rate through it.
+//! - [`learned_path`] and [`optimize_learned_line_neb`] search on a model that
+//!   learns the surface on the way.
+//!
+//! The manual is at <https://rginstanton.rgoswami.me/>.
+
 pub use rgsaddle::{BandSurface, PointSurface, SaddleError, Spline, SplineEnds, exact_eigh};
 pub use rgsaddle::{
     eigensolve, error, kabsch, linalg, minmode, projection, reparam, spline, spring, tangent,
 };
 #[macro_use]
 mod config;
+pub mod arc_newton;
 pub mod arc_path;
+pub mod arc_search;
 pub mod arc_tail;
 mod band;
+#[cfg(feature = "faer")]
+pub mod bath_reference;
+pub mod calibrated_model;
 #[cfg(feature = "capi")]
 pub mod capi;
+pub mod cyclic_chain;
+pub mod force_gradient;
 pub mod gaussian_segment;
 pub mod goswami;
 pub mod harmonic_reference;
 pub mod harmonic_tail;
+pub mod learned_path;
+pub mod learned_surface;
 pub mod line_neb;
 pub mod lineb;
+pub mod loop_rate;
 pub mod mass_metric;
+pub mod modelled_surface;
+pub mod path_correction;
+pub mod path_search;
+pub mod rigid_motion;
+pub mod ring;
+pub mod ring_amplitude;
+pub mod ring_rate;
+pub mod ring_search;
 pub mod segment_chain;
 mod sparse_hessian;
+pub mod spectral_determinant;
+pub mod weighted_surface;
+pub use arc_newton::{
+    ArcDuration, ArcNewtonStep, IndexOneKernel, arc_newton_step, index_one_kernel,
+};
 pub use arc_path::{
     ArcPath, FixedEnergyTrajectory, PathFrame, PathGeometry, TrajectoryPoint, arc_at_time,
 };
-pub use arc_tail::{ArcTailAction, ArcTailEvaluation};
+pub use arc_search::{
+    ArcResiduals, ArcSearch, ArcSearchOptions, ArcState, average_reflection, optimize_arc,
+    reflect_outgoing,
+};
+pub use arc_tail::{ArcQuadrature, ArcTailAction, ArcTailEvaluation};
+#[cfg(feature = "faer")]
+pub use bath_reference::{bounded_stationary_bath_reference, stationary_bath_reference};
+pub use calibrated_model::CalibratedModel;
+pub use cyclic_chain::{
+    CurvatureInfluence, CyclicChain, CyclicDeterminant, CyclicSolution, nodal_curvature_influence,
+};
+pub use force_gradient::{
+    ArcForceGradient, HessianDifferences, ReferenceForceGradient, reference_force_gradient,
+    reference_force_gradient_quadratic,
+};
 pub use gaussian_segment::{GaussianSegment, exact_segment};
 pub use goswami::{
     GoswamiFactor, GoswamiInput, OrbitFamily, ThermalGoswamiResult, TurningQuadrature,
@@ -35,13 +85,33 @@ pub use harmonic_reference::{
     frequency_fitted_kinetic,
 };
 pub use harmonic_tail::{HarmonicTail, HarmonicTurningTail};
+pub use learned_path::{LearnedPathOptions, optimize_learned_arc, optimize_learned_ring};
+pub use learned_surface::{LearnedSurface, NodeUncertainty, SurfaceVariance, most_uncertain_nodes};
 pub use line_neb::*;
 pub use lineb::*;
+pub use loop_rate::{
+    ArcRate, FamilyLoop, log_constrained_weight, log_family_rate, log_observable_jacobian,
+    log_plane_jacobian,
+};
 pub use mass_metric::{MassMetric, MetricCovector, MetricPoint, MetricTangent};
+pub use modelled_surface::ModelledSurface;
+pub use path_correction::{HarmonicLoop, HarmonicPathCorrection, PointCurvature};
+pub use path_search::{PathConstraints, PathSearchCounts, PathSearchStatus, PathSurface};
 pub use rgmin::laplace_quad::{DynamicTier, LaplaceQuadEstimate, LaplaceQuadOptions};
 #[cfg(test)]
 pub(crate) use rgsaddle::{IrcConfig, IrcDirection, IrcKind, IrcSession};
+pub use rigid_motion::{RigidMotion, RigidOrbit};
+pub use ring::{RingAction, RingClosure, RingEvaluation};
+pub use ring_amplitude::{
+    RingAmplitudeOptions, RingAmplitudeSample, RingAmplitudeSearch, optimize_ring_amplitude,
+};
+pub use ring_rate::{MetastableWell, RingRate, StationaryPoint};
+pub use ring_search::{RingResiduals, RingSearch, RingSearchOptions, RingState, optimize_ring};
 pub use segment_chain::{Inertia, RestrictedDeterminant, SegmentChain};
+pub use spectral_determinant::{
+    LogDetPlus, SoftModePartition, scaled_bessel_i0, shifted_log_det_plus, soft_mode_partition,
+};
+pub use weighted_surface::WeightedSurface;
 
 /// Connect a native rgpot engine to the fixed-energy solver.
 #[cfg(feature = "rgpot")]

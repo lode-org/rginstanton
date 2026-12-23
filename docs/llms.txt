@@ -11,7 +11,9 @@
 ## Capabilities
 
 - Ring-polymer instanton (RPI) optimization and semiclassical tunneling rates
-- Linear-interpolation / Local-Instanton Nudged Elastic Band (LI-NEB) workflows
+- Line-integral nudged elastic band (LI-NEB) for tunneling paths at a fixed energy
+- Decay rates from ring polymers and from arcs with harmonic tails, with one linear-time elimination for searches and determinants
+- Path searches on a learned model that the surface itself accepts
 - Active-learning GPRidge surrogate acceleration for instanton and NEB searches
 - Off-stationary molecular Ward rigid-column Hessian completion and support-subset rate evaluation
 - Fixed-energy microcanonical instantons and Goswami quadrature integration
@@ -22,7 +24,8 @@
 - [Overview & home](https://rginstanton.rgoswami.me/index.html)
 - [Get started guide](https://rginstanton.rgoswami.me/guide.html)
 - [LI-NEB tutorial](https://rginstanton.rgoswami.me/lineb.html)
-- [Linear NEB details](https://rginstanton.rgoswami.me/line-neb.html)
+- [Host-stepped LI-NEB](https://rginstanton.rgoswami.me/line-neb.html)
+- [Instantons at a fixed temperature](https://rginstanton.rgoswami.me/thermal.html)
 - [GPRidge active learning](https://rginstanton.rgoswami.me/gpridge-active.html)
 - [Goswami quadrature](https://rginstanton.rgoswami.me/goswami.html)
 - [Theory](https://rginstanton.rgoswami.me/theory.html)

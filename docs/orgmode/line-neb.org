@@ -122,7 +122,16 @@ converged after 941 steps (8478 surface rows), action 1.248581
 period 4.017039, temperature 0.248940 (hbar = k_B = 1)
 #+end_src
 
-The converged path lies on =x=, where the mass is 1, and the images in the example bow off that line only so the session has work to do. The exact action of this barrier along =x=, between its turning points =x = +/- 1/sqrt(2)=, is 1.30102. The one-dimensional integral of =ds / sqrt(2 (V - E))= between those turning points is the half period, 2.00215, the time of one crossing. The exact period is twice that integral, 4.00431, as =tau(E) / 2 = -dW/dE= on the [[file:theory.org][Theory and comparison]] page. The printed period 4.017039 is ~FixedEnergyTrajectory::period~ of the spline, which is also twice the time of one crossing. The nine-image trapezoid sits below the exact action because the weight =sqrt(2 (V - E)) / hbar=, with =hbar = 1=, rises as a square root from each turning point. The trapezoid chords lie under that square-root weight, so the sum sits below the integral. More images close that gap.
+The converged path lies on =x=, where the mass is 1, and the images in the example bow off that line only so the session has work to do. The exact action of this barrier along =x=, between its turning points =x = +/- 1/sqrt(2)=, is 1.30102. The one-dimensional integral of =ds / sqrt(2 (V - E))= between those turning points is the half period, 2.00215, the time of one crossing. The exact period is twice that integral, 4.00431, as =tau(E) / 2 = -dW/dE= on the [[file:theory.org][Theory and comparison]] page. The printed period 4.017039 is ~FixedEnergyTrajectory::period~ of the spline, which is also twice the time of one crossing. The nine-image trapezoid sits below the exact action because the weight =sqrt(2 (V - E)) / hbar=, with =hbar = 1=, rises as a square root from each turning point. The trapezoid chords lie under that square-root weight, so the sum sits below the integral.
+
+More images close that gap, and ~LineNebAction::LinearPotential~ closes most of it with nine: it integrates a potential that is linear on each link exactly, up to the turning points. ~LineNebConfig::orbit~ uses the same links for the closed orbit along a converged band. It returns the action of the orbit, twice that of the band, its period and temperature, its Euclidean action, and its positions at equal times. With the settings of the example:
+
+| Images | Trapezoid | Linear potential | Period of ~orbit~ |
+|--------+-----------+------------------+-------------------|
+| 9 | 1.248581 | 1.295093 | 3.982609 |
+| 17 | 1.282566 | 1.299680 | 3.987407 |
+| 33 | 1.294507 | 1.300703 | 3.996081 |
+| exact | 1.30102 | 1.30102 | 4.00431 |
 
 * Step by step
 ** 1. Seed the band
@@ -130,9 +139,11 @@ The converged path lies on =x=, where the mass is 1, and the images in the examp
 
 ~FixedEnergySeed~ is non-exhaustive: build it with ~Default~ and ~with_saddle_energy~, ~with_target_energy~, ~with_images~, and ~with_max_evaluations~. The default energies are equal and are refused until both are set. A spent budget is ~SaddleError::Invalid~ with a message that starts =work budget exhausted=.
 
-The opening step off the saddle, and the first bracket of each energy slice, is the square root of machine epsilon times a distance along the path. The opening step uses the distance from the saddle, along the mode of that branch, at which the energy has fallen by a tenth of the first energy drop. A slice uses the distance between the last two images already placed on its branch. Both are measured on the surface in mass-scaled coordinates, so translating the saddle and the surface together leaves the seed unchanged, and a change of length unit scales the step with the coordinates. A mode along which the energy never falls to that level is ~SaddleError::Invalid~. The step is fixed for a given saddle, mode, masses, and ~FixedEnergySeed~.
+The opening step off the saddle, and the first bracket of each energy slice, is the square root of machine epsilon times a distance along the path. The opening step uses the distance from the saddle, along the mode of that branch, at which the energy has fallen by a tenth of the first energy drop or rises again. A slice uses the distance between the last two images already placed on its branch. Both are measured on the surface in mass-scaled coordinates, so translating the saddle and the surface together leaves the seed unchanged, and a change of length unit scales the step with the coordinates. The step is fixed for a given saddle, mode, masses, and ~FixedEnergySeed~.
 
-On the double well the seed is the minimum-energy path along =x=, which is already the tunnelling path, so a session started on it converges in one step and records 18 surface rows.
+A branch stays in a valley that bends. When the energy along a line rises again above the next level, the branch turns to the force at the last point before the rise and goes on from there. A mode along which the energy does not fall is ~SaddleError::Invalid~.
+
+On the double well the seed is the minimum-energy path along =x=, which is already the tunnelling path, so a session started on it converges in one step and records 9 surface rows.
 
 ** 2. Configure the session
 ~LineNebConfig~ is non-exhaustive. Start from ~LineNebConfig::default~ and chain the ~with_*~ setters listed in the parameter list below. ~LineNebSession::new~ takes the configuration and the band in physical coordinates. It refuses fewer than three images, a mass count that differs from the coordinate count, a coincident pair of neighbouring images, and a spring constant, restraint, force tolerance or time step that is not positive and finite.
@@ -152,10 +163,15 @@ Each interior image moves under the action force perpendicular to the improved t
 - ~max_interior_spring~ :: Largest absolute component of the tangential spring force on the interior images.
 - ~max_endpoint_optimized~ :: Largest absolute component of the endpoint force, projected spring plus restraint.
 - ~action~ :: Abbreviated action after the step.
+- ~transverse_force_sum~ :: Sum over the interior images of the norm of the transverse action force.
+- ~endpoint_energy_error~ :: Largest distance of an end image from the fixed energy, =|V - E|=.
+- ~enters_barrier~ :: Whether the energy rises from each end image towards its neighbour, so that the end is a turning point of the motion between them.
 - ~iteration~ :: Steps completed, counting this one.
 - ~surface_rows~ :: Image rows passed to ~BandSurface::eval~ this step.
 
 With one coordinate per image the transverse force is zero by construction and the endpoints can already sit on =E=, so the spring residual is what keeps an unevenly spaced band from stopping early.
+
+~Converged~ is a statement about forces, and they do not tell on which side of its contour an end image lies. A band that starts on the far side of a well crosses the allowed region first and can come to rest there. Take a converged band as a tunnelling path only when ~enters_barrier~ holds too. ~LineNebConfig::orbit~ refuses any other.
 
 ** 5. Choose the endpoint policy
 Equations 19 to 22 of Ásgeirsson, Arnaldsson, and Jónsson @@rst::cite:`asgeirssonEfficientEvaluationAtom2018`@@ define the endpoint steepest descent direction. The session works in mass-scaled coordinates, with ~f_hat~ the unit mass-scaled force and ~g_sp~ the spring:
@@ -176,12 +192,46 @@ Set the session policy with ~with_endpoint_below_energy~:
 - ~EndpointBelowEnergy::Restrained~ is the default and follows the paper's scheme. The session gives an endpoint below =E= zero action weight, as at a turning point, while the restraint returns it to the contour. The session continues, and ~LineNebReport::action~ equals ~fixed_energy_action~ again when both endpoints are at or above =E=. A converged restrained session can still sit slightly below =E= when the band approaches the contour from below, because convergence tests the force residual rather than the energy. ~fixed_energy_action~ then still returns ~SaddleError::Invalid~.
 - ~EndpointBelowEnergy::Strict~ stops immediately and never substitutes a turning point weight. It returns ~SaddleError::Invalid~, so the error enum is unchanged. The message names the endpoint (=first= or =last=), the signed difference =V - E=, and the one-based session step. ~LineNebEndpointViolation~ carries those three fields, ~LineNebSession::endpoint_violation~ reads them, and ~LineNebEndpointViolation::from_error~ recovers them from the error. The failed step leaves the stored band in place, and a retry starts from that band with the quick-min velocity reset.
 
-** 6. Integrate along the path
+** 6. Choose the action and the spacing
+~with_action~ sets the quadrature of the action, as in the table above. ~with_rule~ sets how the images are spaced and which tangents they use. A band at rest has no transverse action force under any of the rules:
+
+- ~LineNebRule::Nudged~ is the default, with springs along the improved tangent.
+- ~LineNebRule::EqualArc~ is a string. No spring acts between interior images. They are placed at equal lengths of the polyline through them, as in the simplified string method @@rst::cite:`eSimplifiedImprovedString2007`@@.
+- ~LineNebRule::Smoothed~ takes the forces of Zhang and co-workers @@rst::cite:`zhangAcceleratingInstantonTheory2025`@@: essentially non-oscillatory tangents @@rst::cite:`hartenUniformlyHighOrder1987`@@, action forces averaged in size over neighbouring images, and springs and restraints that follow the band. It needs the momentum trapezoid. An image whose own action force vanishes, such as one on the top of a symmetric barrier, keeps moving a little about its place, so do not ask for too small a ~force_tol~. The defaults of ~SmoothedForces~ are the published values in atomic units.
+
+Steps and surface rows of the example with each choice, from the bowed seed to the same tolerance:
+
+| Images | Nudged, trapezoid | Nudged, linear potential | Equal arcs, trapezoid | Equal arcs, linear potential |
+|--------+-------------------+--------------------------+-----------------------+------------------------------|
+| 9 | 941 / 8478 | 881 / 7938 | 1010 / 9108 | 974 / 8793 |
+| 17 | 2866 / 48739 | 2899 / 49300 | 3006 / 51153 | 2961 / 50388 |
+
+An image next to a turning point can leave the barrier in a step. By default that step fails and the band stays where it was. ~with_interior_below_energy(InteriorBelowEnergy::Restore(..))~ brings such an image back with a few Newton steps along its gradient and measures only the images it moved.
+
+~with_geometric_scaling~ multiplies the normal force on an image by a factor that keeps it finite close to a turning point, where the action force grows without bound. A fine band then needs a smaller ~time_step~.
+
+** 7. Integrate along the path
 ~FixedEnergyTrajectory~ splines a converged path in mass-weighted coordinates from a ~MassMetric~ and integrates the motion on the inverted potential along it, the dynamics Ásgeirsson, Arnaldsson, and Jónsson use to find the temperature at which the path is an instanton. ~FixedEnergyTrajectory::from_gradients~ takes positions and gradients the host already has. ~FixedEnergyTrajectory::from_images~ calls the surface once per image. ~from_gradients~ requires finite positions and gradients and positive finite masses, and returns ~SaddleError::NonFinite~ or ~SaddleError::Invalid~ rather than building a path from a bad input. ~from_images~ runs the checks that need only positions and masses (shape, finiteness, positive masses, nonzero arc length) before its first surface call, so a surface is never evaluated on input it would refuse.
 
 Both splines are a ~Spline~ with ~SplineEnds::Natural~, zero curvature at the end knots; string reparametrization keeps the not-a-knot spline. ~Spline::new~ with ~SplineEnds::NotAKnot~ uses the same knot, shape, and finiteness checks as ~SplineEnds::Natural~ and returns the same typed error. ~Spline::sample~ returns a ~SplineSample~ with the value and the first two derivatives.
 
 ~half~ takes a fixed time step and a step budget. It runs from the left turning point until the path ends or the velocity turns back. The returned vector starts with that turning point and then holds one ~TrajectoryPoint~ per step, so its length is the number of steps plus one. Each point carries the time, the normalized arc and its velocity. ~period~ is twice the time of that half trajectory, and ~arc_at_time~ interpolates the arc between stored points. A spent step budget is ~SaddleError::Invalid~ with a message that starts =work budget exhausted=. The period is the imaginary-time period of the orbit, so the path is an instanton at the temperature =hbar / (k_B period)=, the value the example prints with both constants set to one.
+
+* Drive the band with your own optimizer
+~MeasuredBand::measure~ holds the positions, energies and gradients of a band, and ~LineNebConfig::evaluate~ returns its action and its forces in the mass-scaled chart, the ones a session follows. A host that has an optimizer needs no session. With ~LineNebRule::Smoothed~ it calls ~LineNebConfig::scheduled~ from time to time for the spring constant and the restraints that fit the band.
+
+* Fewer evaluations with a model
+~optimize_learned_line_neb~ moves the band on a model of the surface and measures the surface on the way. The model implements ~LearnedSurface~: it learns values and returns energies and gradients. With the Cargo feature =gpridge= the model of [[file:gpridge-active.org][GPRidge]] is one. Every image of the band that is returned was measured, and only those values decide on convergence, so an error of the model costs evaluations and not accuracy.
+
+~BandMeasurement~ says what is measured of a proposed band, in one of the two ways of Koistinen and co-workers @@rst::cite:`koistinenNudgedElasticBand2017`@@: ~AllImages~, in one batch, or ~LeastKnown(n)~, the =n= images with the least certain forces. Surface rows for a band of ten images over a bent saddle at the force tolerance 1e-4, with a Gaussian process as the model, from [[file:../../tests/learned_band.rs][tests/learned_band.rs]]:
+
+| Rule | Session | ~AllImages~ | ~LeastKnown(1)~ | ~LeastKnown(3)~ |
+|------+---------+-------------+-----------------+-----------------|
+| ~Nudged~ | 1040 | 31 | 25 | 26 |
+| ~EqualArc~ | 1190 | 33 | 25 | 26 |
+| ~Smoothed~ | 2450 | 32 | 24 | 25 |
+
+The outcome is a ~LearnedBand~ with the last measured band, its forces, the counts of the work, and a ~LearnedBandStatus~: ~Converged~, ~OutsideBarrier~ for a stationary band that does not enter the barrier from its ends, ~RoundLimit~, or ~Stuck~ with the reason. Start from the seed of step 1 rather than from a band whose images lie close to the contour, on which most searches end as ~Stuck~.
 
 * Parameters
 Each field has a setter named ~with_~ followed by the field name, for instance ~with_spring_k~. ~LineNebConfig~ starts from ~LineNebConfig::default()~:
@@ -190,10 +240,15 @@ Each field has a setter named ~with_~ followed by the field name, for instance ~
 - ~masses~, default =None= (unit mass on every coordinate) :: One positive mass per physical coordinate.
 - ~spring_k~, default 1 :: Uniform spring constant in the mass-scaled chart.
 - ~endpoint_kappa~, default 1 :: Coefficient of the endpoint energy restraint.
+- ~endpoint_kappa_last~, default =None= (repeats ~endpoint_kappa~) :: Coefficient of the last image when its slope calls for another one.
 - ~force_tol~, default 1e-3 :: Tolerance on each of the three report maxima.
 - ~time_step~, default 0.1 :: Fixed time step of the eOn quick-min variant.
 - ~reduced_planck~, default 1 :: Reduced Planck constant in the host's units.
 - ~endpoint_below_energy~, default ~EndpointBelowEnergy::Restrained~ :: Policy for an endpoint below =E=.
+- ~interior_below_energy~, default ~InteriorBelowEnergy::Refuse~ :: Policy for an interior image that a step carries to or below =E=.
+- ~action~, default ~LineNebAction::MomentumTrapezoid~ :: Quadrature of the action along each link.
+- ~rule~, default ~LineNebRule::Nudged~ :: Tangents, springs and spacing of the band.
+- ~geometric_scaling~, default =false= :: Keep the step of an image near a turning point finite.
 
 ~FixedEnergySeed~ starts from ~FixedEnergySeed::default()~:
 
@@ -201,6 +256,26 @@ Each field has a setter named ~with_~ followed by the field name, for instance ~
 - ~target_energy~, default 0 (must be set below the saddle) :: Energy both branches descend to.
 - ~images~, default 9 :: Images on the joined path, both ends included, at least 3.
 - ~max_evaluations~, default 10,000 :: Surface calls shared by every slice on both branches.
+
+~InteriorRestoration~ starts from ~InteriorRestoration::default()~:
+
+- ~max_step~, default 0.05 :: Longest move of one image in one correction, in the mass-scaled chart.
+- ~max_corrections~, default 4 :: Corrections before the step is given up.
+- ~energy_tol~, default 1e-9 :: Resolution of the energy.
+
+~LearnedBandOptions~ starts from ~LearnedBandOptions::default()~:
+
+- ~measurement~, default ~BandMeasurement::AllImages~ :: Which images of a proposed band are measured.
+- ~max_rounds~, default 64 :: Rounds of a proposal and its measurement.
+- ~max_model_steps~, default 2000 :: Steps on the model for one proposal.
+- ~max_attempts~, default 4 :: Proposals of one round, each at most half as long as the one before.
+- ~recovery_steps~, default 8 :: Steps on the surface itself in a round without a better band.
+- ~max_displacement~, default 0.1 :: Longest move of an image in one proposal, in the mass-scaled chart.
+- ~max_distance~, default =None= :: Largest distance of a proposed image from the measured points, by the model's own measure.
+- ~max_endpoint_corrections~, default 12 :: Newton steps that bring the end images to the fixed energy.
+- ~endpoint_energy_tol~, default 1e-6 :: Largest =|V - E|= of an end image of a converged band.
+- ~max_interior_corrections~, default 4 :: Newton steps that bring an interior image back above =E=.
+- ~require_descent~, default =true= :: Whether a band is better only if its largest force is smaller.
 
 The defaults are values in units where =hbar = 1=. A host in other units sets every field it relies on.
 
@@ -213,7 +288,9 @@ Every failure is a ~SaddleError~:
 - ~SaddleError::Invalid~ from ~fixed_energy_mep_seed~ with the message =fixed-energy MEP seed input is inconsistent=: fewer than three images, mismatched saddle, mode and mass lengths, a mass that is not positive and finite, or a target energy that is non-finite or that sits at or above the saddle energy. The default seed energies trigger it until both are set.
 - ~SaddleError::Invalid~ from ~fixed_energy_mep_seed~ with the message =fixed-energy MEP seed mode must be nonzero=: the mode has zero length.
 - ~SaddleError::Invalid~ starting =work budget exhausted=: the seed or ~FixedEnergyTrajectory::half~ used its budget. Raise ~max_evaluations~ or the step budget, or take a larger trajectory time step.
-- ~SaddleError::Invalid~ when the energy along the mode never falls to the length-scale level, or a slice meets a stationary point or never crosses its level: check the saddle, the mode and the saddle energy.
+- ~SaddleError::Invalid~ when the energy does not fall along the mode, or a slice meets a stationary point or never crosses its level: check the saddle, the mode and the saddle energy.
+- ~SaddleError::Invalid~ from a step because an interior image must lie above the fixed energy: the step carried it out of the barrier. Lower ~time_step~, or set ~InteriorBelowEnergy::Restore~.
+- ~SaddleError::Stalled~ from a string that folds back on itself: its images cannot be placed at equal distances. Start from a path without a loop, or use ~LineNebRule::Nudged~.
 - ~SaddleError::Invalid~ from ~fixed_energy_action~: an endpoint below =E=, an interior image at or below =E=, a segment of zero length, or a mass or reduced Planck constant that is not positive and finite.
 - ~SaddleError::Invalid~ naming the =first= or =last= endpoint: a strict session found that endpoint below =E=. Read ~LineNebSession::endpoint_violation~, then retry, lower the time step, or switch to the restrained policy.
 - ~SaddleError::Shape~ from the session: fewer than three nonempty images, or a mass array whose length differs from the coordinate count. ~fixed_energy_action~ returns that ~SaddleError::Shape~. It also returns ~SaddleError::Shape~ when the energy length differs from the band. ~fixed_energy_action_force~ returns the ~SaddleError::Shape~ errors of ~fixed_energy_action~, and ~SaddleError::Shape~ when a gradient array differs in shape from the positions. ~FixedEnergyTrajectory::from_gradients~ returns ~SaddleError::Shape~ for that gradient mismatch. ~FixedEnergyTrajectory~ returns ~SaddleError::Shape~ for fewer than two nonempty images.
@@ -223,4 +300,4 @@ Every failure is a ~SaddleError~:
 A session that keeps reporting ~LineNebStatus::Running~ is still a valid band. Lower ~time_step~ for a stiff action, or loosen ~force_tol~.
 
 * Next
-The [[file:lineb.org][LI-NEB tutorial]] runs the same optimization in one call and adds the rate. [[file:theory.org][Theory and comparison]] derives the period and the temperature from the action. The [[file:reference.org][API reference]] lists every entry point. The tests in [[file:../../tests/line_neb.rs][tests/line_neb.rs]] exercise each behaviour on this page.
+The [[file:lineb.org][LI-NEB tutorial]] runs the same optimization in one call and adds the rate. [[file:thermal.org][Instantons at a fixed temperature]] fixes the temperature in place of the energy. [[file:theory.org][Theory and comparison]] derives the period and the temperature from the action. The [[file:reference.org][API reference]] lists every entry point. The tests in [[file:../../tests/line_neb.rs][tests/line_neb.rs]] exercise each behaviour on this page.
