@@ -257,7 +257,7 @@ impl MetastableWell {
     ) -> Result<RingRate, SaddleError> {
         let about = RingFluctuations::new(ring, path, hessians, &self.motion)?;
         let moving = &about.held;
-        let phase_speed = phase_speed(ring, &about.nodes);
+        let phase_speed = phase_speed(&momenta(ring, &about.nodes));
         let resting = self.resting(ring)?;
         let chain = moving.chain()?;
         let still = resting.chain()?;
@@ -293,7 +293,7 @@ impl MetastableWell {
     }
 
     /// The action of the ring collapsed to the minimum.
-    fn collapsed(&self, ring: &RingAction) -> Result<RingEvaluation, SaddleError> {
+    pub(crate) fn collapsed(&self, ring: &RingAction) -> Result<RingEvaluation, SaddleError> {
         let at_minimum = PotentialEvaluation {
             energy: self.minimum.energy,
             gradient: Array1::zeros(self.minimum.position.len()),
@@ -327,21 +327,42 @@ impl MetastableWell {
     }
 }
 
-/// Length of the velocity of all nodes: the mean square of the momenta at the
-/// two ends of every link.
-fn phase_speed(ring: &RingAction, nodes: &[Array1<f64>]) -> f64 {
+/// The momenta with which every link leaves its first node and arrives at its
+/// second one.
+fn momenta(ring: &RingAction, nodes: &[Array1<f64>]) -> Vec<[Array1<f64>; 2]> {
     let kernel = ring.reference().kernel();
-    let squares: f64 = nodes
+    nodes
         .iter()
         .enumerate()
         .map(|(j, q)| {
             let next = &nodes[(j + 1) % nodes.len()];
-            let leaving = kernel.l.dot(next) - kernel.a.dot(q);
-            let arriving = kernel.right_endpoint().dot(next) - kernel.l.t().dot(q);
-            leaving.dot(&leaving) + arriving.dot(&arriving)
+            [
+                kernel.l.dot(next) - kernel.a.dot(q),
+                kernel.right_endpoint().dot(next) - kernel.l.t().dot(q),
+            ]
         })
-        .sum();
+        .collect()
+}
+
+/// Length of the velocity of all nodes: the mean square of the momenta at the
+/// two ends of every link.
+fn phase_speed(momenta: &[[Array1<f64>; 2]]) -> f64 {
+    let squares: f64 = momenta.iter().flatten().map(|p| p.dot(p)).sum();
     (0.5 * squares).sqrt()
+}
+
+/// The derivative of the logarithm of the phase speed in every node.
+pub(crate) fn phase_speed_slopes(ring: &RingAction, nodes: &[Array1<f64>]) -> Vec<Array1<f64>> {
+    let kernel = ring.reference().kernel();
+    let momenta = momenta(ring, nodes);
+    let share = 0.5 / phase_speed(&momenta).powi(2);
+    let mut slopes = vec![Array1::zeros(ring.dimension()); nodes.len()];
+    for (j, [leaving, arriving]) in momenta.iter().enumerate() {
+        slopes[j].scaled_add(-share, &(kernel.a.dot(leaving) + kernel.l.dot(arriving)));
+        let next = kernel.l.t().dot(leaving) + kernel.right_endpoint().dot(arriving);
+        slopes[(j + 1) % nodes.len()].scaled_add(share, &next);
+    }
+    slopes
 }
 
 #[cfg(test)]

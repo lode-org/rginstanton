@@ -78,7 +78,18 @@ pub fn relaxed(
     planes: Option<&PathConstraints>,
     surface: &impl PathSurface,
 ) -> RingState {
-    let options = RingSearchOptions::default().with_force_tolerance(1e-11);
+    relaxed_within(ring, start, planes, surface, 1e-11)
+}
+
+/// The stationary ring next to `start`, up to forces of `bound`.
+pub fn relaxed_within(
+    ring: &RingAction,
+    start: &[Array1<f64>],
+    planes: Option<&PathConstraints>,
+    surface: &impl PathSurface,
+    bound: f64,
+) -> RingState {
+    let options = RingSearchOptions::default().with_force_tolerance(bound);
     let found = optimize_ring(ring, start, planes, surface, &options, |_| ()).unwrap();
     let residuals = &found.state.residuals;
     assert!(found.converged(), "{:?} {residuals:?}", found.status);
@@ -92,8 +103,17 @@ pub fn hessians(points: &[Array1<f64>], surface: &impl PathSurface) -> Vec<Array
 }
 
 pub fn stationary(position: Array1<f64>, surface: &impl PathSurface) -> StationaryPoint {
+    stationary_within(position, surface, 1e-13)
+}
+
+/// The point `position`, where no element of the gradient reaches `bound`.
+pub fn stationary_within(
+    position: Array1<f64>,
+    surface: &impl PathSurface,
+    bound: f64,
+) -> StationaryPoint {
     let (energy, gradient) = surface.eval(position.view()).unwrap();
-    assert!(gradient.iter().all(|g| g.abs() < 1e-13), "{gradient}");
+    assert!(gradient.iter().all(|g| g.abs() < bound), "{gradient}");
     let hessian = hessians(from_ref(&position), surface).remove(0);
     StationaryPoint {
         position,

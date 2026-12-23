@@ -43,6 +43,7 @@ pub mod mass_metric;
 pub mod modelled_surface;
 pub mod path_correction;
 pub mod path_search;
+pub mod rate_response;
 pub mod rigid_motion;
 pub mod ring;
 pub mod ring_amplitude;
@@ -98,6 +99,7 @@ pub use mass_metric::{MassMetric, MetricCovector, MetricPoint, MetricTangent};
 pub use modelled_surface::ModelledSurface;
 pub use path_correction::{HarmonicLoop, HarmonicPathCorrection, PointCurvature};
 pub use path_search::{PathConstraints, PathSearchCounts, PathSearchStatus, PathSurface};
+pub use rate_response::{RateResponse, curvature_trace_gradients};
 pub use rgmin::laplace_quad::{DynamicTier, LaplaceQuadEstimate, LaplaceQuadOptions};
 #[cfg(test)]
 pub(crate) use rgsaddle::{IrcConfig, IrcDirection, IrcKind, IrcSession};

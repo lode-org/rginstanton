@@ -81,6 +81,9 @@ pub struct RingFluctuations {
     /// The nodes of the whole ring.
     pub(crate) nodes: Vec<Array1<f64>>,
     pub(crate) held: HeldLoop,
+    /// Length of `q_(j+1) - q_(j-1)` over all nodes across the rigid motions,
+    /// of which the plane of the phase has the direction.
+    pub(crate) along: f64,
 }
 
 /// The direction in which a stationary ring is unstable.
@@ -207,6 +210,7 @@ impl RingFluctuations {
                 orbit,
                 planes,
             },
+            along: length,
         })
     }
 
