@@ -35,7 +35,13 @@ sh tests/reference/generate.sh PATH_TO_GPRIDGE PATH_TO_EIGEN_INCLUDE [NAME...]
 cargo test --release --test reference -- --nocapture
 ```
 
-The second command prints the agreement of each unit.
+The second command prints the agreement of each unit. `gp` includes headers of
+the whole library, so it needs the complete source tree with its subprojects:
+
+```sh
+git clone --branch v1.5.4 https://github.com/TheochemUI/gpridge
+(cd gpridge && meson subprojects download)
+```
 
 The published tangents come from
 [i-pi-GPR-LINEB](https://github.com/Phyzch/i-pi-GPR-LINEB) at commit
@@ -90,6 +96,9 @@ bands and paths were found independently, each to its own tolerance.
 | `lineIntegralOrbit` | 24 | 0 |
 | stationary bands, trapezoid | 38 | 9.2e-12 |
 | stationary bands, linear potential | 38 | 5.3e-11 |
+| `optimizeGPLineIntegralNEB`, exact model | 26 | 2.8e-10 |
+| `optimizeGPLineIntegralNEB`, Gaussian process | 26 | 2.9e-9 |
+| `selectGPBandNodes` | 6 | 0 |
 | `PotentialPath`, actions and links | 156 | 2.4e-16 |
 | `PotentialPath`, search | 49 | 4.4e-15 |
 | `ReflectedPotentialPath`, action | 7 | 2.4e-16 |

@@ -19,7 +19,7 @@ fn values() -> Reference {
     Reference::parse(include_str!("bands.txt"))
 }
 
-struct Surface(fn(ArrayView1<'_, f64>) -> (f64, Array1<f64>));
+pub struct Surface(pub fn(ArrayView1<'_, f64>) -> (f64, Array1<f64>));
 
 impl BandSurface for Surface {
     fn eval(
@@ -196,7 +196,7 @@ fn an_interior_back_in_the_barrier() {
 }
 
 /// `sech^2 x + 2 (y - 0.3 x^2)^2`: the valley floor bends.
-fn bent(q: ArrayView1<'_, f64>) -> (f64, Array1<f64>) {
+pub fn bent(q: ArrayView1<'_, f64>) -> (f64, Array1<f64>) {
     let (sech, off) = (q[0].cosh().recip(), q[1] - 0.3 * q[0] * q[0]);
     let slope = -2.0 * sech * sech * q[0].tanh() - 2.4 * q[0] * off;
     (sech * sech + 2.0 * off * off, array![slope, 4.0 * off])
