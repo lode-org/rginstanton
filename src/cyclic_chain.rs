@@ -2,13 +2,19 @@
 //!
 //! A loop of `N` links has `N` nodes: the last link ends on the first node
 //! again, up to an orthogonal `twist`, `q_N = T q_0`. Its second variation is
-//! block tridiagonal plus corner blocks. [`CyclicChain`] eliminates nodes
-//! `1 .. N - 1` as the open chain of [`SegmentChain`] and keeps what is left
-//! on node `0`, together with any linear constraints on the nodes, as one
-//! small symmetric border. The cost is linear in `N`, as in the block
-//! elimination of a ring polymer by Winter and Richardson (J. Chem. Theory
-//! Comput. 15, 2816 (2019), doi:10.1021/acs.jctc.8b01267); the border adds
-//! the constraints and the signs of the spectrum.
+//! block tridiagonal plus corner blocks. [`CyclicChain`] opens the loop at one
+//! node, eliminates the others as the open chain of [`SegmentChain`] and keeps
+//! what is left on that node, together with any linear constraints on the
+//! nodes, as one small symmetric border. The cost is linear in `N`, as in the
+//! block elimination of a ring polymer by Winter and Richardson (J. Chem.
+//! Theory Comput. 15, 2816 (2019), doi:10.1021/acs.jctc.8b01267); the border
+//! adds the constraints and the signs of the spectrum.
+//!
+//! Constraints usually hold what costs nothing, like the phase of a path. The
+//! open chain does not know them and is held at the node of the border alone,
+//! so this is the node that such a direction moves most. An instanton that is
+//! opened in its well instead has a pivot as small as the tail of its velocity
+//! there, and the border loses as many digits.
 //!
 //! By Haynsworth's additivity (Linear Algebra Appl. 1, 73 (1968),
 //! doi:10.1016/0024-3795(68)90050-5) the inertia of the loop is that of the
@@ -35,14 +41,18 @@
 //! # Ok::<(), SaddleError>(())
 //! ```
 
-use ndarray::{Array1, Array2, ArrayView2, s};
+use std::borrow::Cow;
+
+use ndarray::{Array1, Array2, ArrayView2, Axis, concatenate, s};
 use rgsafemath_core::exact_sum_f64;
 use rgsafemath_core::ndarray_ext::gemm_dot2_nd;
 
 use crate::error::SaddleError;
 use crate::exact_eigh;
 use crate::gaussian_segment::{GaussianSegment, exceeds, frobenius, symmetrized};
-use crate::segment_chain::{Inertia, Pivot, SegmentChain, magnitude, require_reduced_planck};
+use crate::segment_chain::{
+    Inertia, Pivot, SegmentChain, magnitude, require_links, require_reduced_planck,
+};
 
 /// Determinant of a closed chain on the complement of its constraints.
 #[derive(Debug, Clone, PartialEq)]
@@ -105,10 +115,13 @@ pub struct CyclicSolution {
 #[derive(Debug, Clone)]
 pub struct CyclicChain<'a> {
     segments: &'a [GaussianSegment],
+    /// Node of the border. The open chain begins after it and ends before its
+    /// image, so it meets the nodes `0 .. first` as their images.
+    first: usize,
     open: SegmentChain,
     twist: Option<Array2<f64>>,
     normals: Array2<f64>,
-    /// Coupling of the interior nodes to node 0 and to the constraints.
+    /// Coupling of the open chain to its border and to the constraints.
     coupling: Array2<f64>,
     /// The open chain's response to that coupling.
     response: Array2<f64>,
@@ -197,6 +210,85 @@ pub(crate) fn require_normals(
     Ok(normals.to_owned())
 }
 
+/// The node at which a loop with these constraints is opened.
+///
+/// It is the one where the shortest part of a constrained direction, over all
+/// their combinations, is longest. A single node of `d` coordinates holds no
+/// more than `d` directions, and the first node stays unless another one gains
+/// a factor of two in the square.
+fn opening(normals: ArrayView2<'_, f64>, d: usize) -> Result<usize, SaddleError> {
+    let k = normals.ncols();
+    if k == 0 {
+        return Ok(0);
+    }
+    let (mut first, mut hold) = (0, 0.0);
+    for (j, block) in normals.axis_chunks_iter(Axis(0), d).enumerate() {
+        let own = exact_eigh(block.t().dot(&block).view())?.0[k.saturating_sub(d)];
+        if j == 0 {
+            hold = 2.0 * own + 64.0 * f64::EPSILON;
+        } else if own > hold {
+            (first, hold) = (j, own);
+        }
+    }
+    Ok(first)
+}
+
+/// The links of a loop from the node `first` to its image.
+fn links_from<'a>(
+    segments: &'a [GaussianSegment],
+    first: usize,
+    twist: Option<&Array2<f64>>,
+) -> Cow<'a, [GaussianSegment]> {
+    if first == 0 {
+        return Cow::Borrowed(segments);
+    }
+    let image = |link: &GaussianSegment| {
+        let Some(t) = twist else {
+            return link.clone();
+        };
+        let turned = |block: &Array2<f64>| symmetrized(t.dot(block).dot(&t.t()).view());
+        GaussianSegment {
+            a: turned(&link.a),
+            l: turned(&link.l),
+            right_a: link.right_a.as_ref().map(turned),
+            ..*link
+        }
+    };
+    let (before, after) = segments.split_at(first);
+    after
+        .iter()
+        .cloned()
+        .chain(before.iter().map(image))
+        .collect()
+}
+
+/// `turn` on the rows of every node.
+fn turned_nodes(x: ArrayView2<'_, f64>, turn: Option<ArrayView2<'_, f64>>) -> Array2<f64> {
+    let mut out = x.to_owned();
+    if let Some(turn) = turn {
+        for mut node in out.axis_chunks_iter_mut(Axis(0), turn.nrows()) {
+            let image = gemm_dot2_nd(turn, node.view());
+            node.assign(&image);
+        }
+    }
+    out
+}
+
+/// The nodal rows `x` from the row `start` on. The rows before it follow as
+/// those of the images of their nodes.
+fn rows_from(x: ArrayView2<'_, f64>, start: usize, twist: Option<&Array2<f64>>) -> Array2<f64> {
+    let (before, after) = x.split_at(Axis(0), start);
+    let images = turned_nodes(before, twist.map(|t| t.view()));
+    concatenate![Axis(0), after, images]
+}
+
+/// The inverse of [`rows_from`].
+fn rows_in_order(x: ArrayView2<'_, f64>, start: usize, twist: Option<&Array2<f64>>) -> Array2<f64> {
+    let (after, images) = x.split_at(Axis(0), x.nrows() - start);
+    let before = turned_nodes(images, twist.map(|t| t.t()));
+    concatenate![Axis(0), before, after]
+}
+
 impl<'a> CyclicChain<'a> {
     /// Factor the loop of `segments` in path order. `twist` is orthogonal in
     /// the metric of the nodes; without one the loop is periodic. `normals`
@@ -207,50 +299,53 @@ impl<'a> CyclicChain<'a> {
         twist: Option<ArrayView2<'_, f64>>,
         normals: Option<ArrayView2<'_, f64>>,
     ) -> Result<Self, SaddleError> {
-        let open = SegmentChain::new(segments)?;
-        let d = open.block_dimension();
-        let interior = open.interior_dimension();
-        let total = interior + d;
+        let d = require_links(segments)?;
+        let total = segments.len() * d;
         let twist = twist
             .map(|t| require_twist(t, d).map(|()| t.to_owned()))
             .transpose()?;
         let normals = require_normals(normals, total)?;
         let k = normals.ncols();
+        let first = opening(normals.view(), d)?;
+        let links = links_from(segments, first, twist.as_ref());
+        let held = rows_from(normals.view(), first * d, twist.as_ref());
+        let open = SegmentChain::new(&links)?;
+        let interior = open.interior_dimension();
         let turned = |block: &Array2<f64>| match &twist {
             Some(t) => gemm_dot2_nd(block.view(), t.view()),
             None => block.clone(),
         };
-        let (first, last) = (&segments[0], &segments[segments.len() - 1]);
-        let mut closing = turned(last.right_endpoint());
+        let (leaving, arriving) = (&links[0], &links[links.len() - 1]);
+        let mut closing = turned(arriving.right_endpoint());
         if let Some(t) = &twist {
             closing = gemm_dot2_nd(t.t(), closing.view());
         }
-        closing += &first.a;
+        closing += &leaving.a;
         let mut border = Array2::<f64>::zeros((d + k, d + k));
         border.slice_mut(s![..d, ..d]).assign(&closing);
         border
             .slice_mut(s![..d, d..])
-            .assign(&normals.slice(s![..d, ..]));
+            .assign(&held.slice(s![..d, ..]));
         border
             .slice_mut(s![d.., ..d])
-            .assign(&normals.slice(s![..d, ..]).t());
+            .assign(&held.slice(s![..d, ..]).t());
         let mut coupling = Array2::<f64>::zeros((interior, d + k));
         let mut response = coupling.clone();
-        let outgoing = turned(&last.l);
+        let outgoing = turned(&arriving.l);
         let correction = if interior == 0 {
-            // Both ends of the only link are node 0.
+            // Both ends of the only link are one node.
             let mut own = Array2::<f64>::zeros((d + k, d + k));
             own.slice_mut(s![..d, ..d])
                 .assign(&(&outgoing + &outgoing.t()));
             own
         } else {
             let mut head = coupling.slice_mut(s![..d, ..d]);
-            head -= &first.l.t();
+            head -= &leaving.l.t();
             let mut foot = coupling.slice_mut(s![interior - d.., ..d]);
             foot -= &outgoing;
             coupling
                 .slice_mut(s![.., d..])
-                .assign(&normals.slice(s![d.., ..]));
+                .assign(&held.slice(s![d.., ..]));
             response = open.solve_columns(coupling.view())?;
             gemm_dot2_nd(coupling.t(), response.view())
         };
@@ -314,6 +409,7 @@ impl<'a> CyclicChain<'a> {
         };
         Ok(Self {
             segments,
+            first,
             open,
             twist,
             normals,
@@ -370,11 +466,13 @@ impl<'a> CyclicChain<'a> {
                 "the restricted closed chain is singular or unresolved".into(),
             ));
         }
+        let start = self.first * d;
+        let given = rows_from(sources, start, self.twist.as_ref());
         let mut right = Array2::<f64>::zeros((d + k, sources.ncols()));
         right
             .slice_mut(s![..d, ..])
-            .assign(&sources.slice(s![..d, ..]));
-        let mut interior = self.open.solve_columns(sources.slice(s![d.., ..]))?;
+            .assign(&given.slice(s![..d, ..]));
+        let mut interior = self.open.solve_columns(given.slice(s![d.., ..]))?;
         let mut size = frobenius(interior.view());
         if !interior.is_empty() {
             right -= &gemm_dot2_nd(self.coupling.t(), interior.view());
@@ -389,6 +487,7 @@ impl<'a> CyclicChain<'a> {
             .slice_mut(s![..d, ..])
             .assign(&solved.slice(s![..d, ..]));
         values.slice_mut(s![d.., ..]).assign(&interior);
+        let values = rows_in_order(values.view(), start, self.twist.as_ref());
         size += frobenius(values.view());
         let multipliers = solved.slice(s![d.., ..]).to_owned();
         let mut residual = self.apply(values.view())? - sources;
@@ -466,6 +565,13 @@ impl<'a> CyclicChain<'a> {
             let block = own + &gemm_dot2_nd(carried.view(), local.t());
             blocks.push(symmetrized(block.view()));
         }
+        let images = blocks.len() - self.first;
+        if let Some(t) = &self.twist {
+            for block in &mut blocks[images..] {
+                *block = symmetrized(t.t().dot(&*block).dot(t).view());
+            }
+        }
+        blocks.rotate_right(self.first);
         Ok(blocks)
     }
 }
@@ -613,6 +719,20 @@ mod tests {
         out
     }
 
+    /// Two orthonormal constraints that move the third node most.
+    fn leaning() -> Array2<f64> {
+        let mut out = Array2::<f64>::zeros((8, 2));
+        for (i, value) in [0.1, 0.2, 0.0, -0.3, 0.9, 0.0, 0.2, 0.1]
+            .into_iter()
+            .enumerate()
+        {
+            out[(i, 0)] = value;
+            // The next coordinate of the same node, and its opposite.
+            out[(i ^ 1, 1)] = if i % 2 == 0 { value } else { -value };
+        }
+        out
+    }
+
     /// The operator as a dense matrix, from its action on the unit vectors.
     fn dense(chain: &CyclicChain<'_>) -> Array2<f64> {
         chain
@@ -719,10 +839,13 @@ mod tests {
     #[test]
     fn constraints_and_twist_agree_with_the_dense_bordered_matrix() {
         let segments = uneven();
-        let n = planes();
-        for twist in [None, Some(rotation(0.7))] {
+        for (twist, (n, first)) in [None, Some(rotation(0.7))]
+            .into_iter()
+            .flat_map(|twist| [(planes(), 0), (leaning(), 2)].map(|n| (twist.clone(), n)))
+        {
             let view = twist.as_ref().map(|t| t.view());
             let chain = CyclicChain::new(&segments, view, Some(n.view())).unwrap();
+            assert_eq!(chain.first, first);
             let k = dense(&chain);
             assert!((&k - &k.t()).iter().all(|v| v.abs() < 1e-13));
             let (values, vectors) = exact_eigh(bordered(&k, &n).view()).unwrap();
@@ -763,6 +886,52 @@ mod tests {
                 let exact = inverse.slice(s![2 * j..2 * j + 2, 2 * j..2 * j + 2]);
                 assert!((block - &exact).iter().all(|v| v.abs() < 1e-12));
             }
+        }
+    }
+
+    /// A loop of springs whose zero mode is the velocity of the bounce
+    /// `sech^2(t / 2)`, on the plane across it. The velocity moves the well by
+    /// `exp(-15)` only: opened there, the loop has a pivot of its square.
+    #[test]
+    fn an_instanton_has_one_determinant_wherever_it_begins() {
+        let (count, step) = (200, 0.15_f64);
+        for start in [0, 91, 100] {
+            let velocity = |j: usize| -> f64 {
+                let place = ((j + start) % count) as f64 + 0.5 - 0.5 * count as f64;
+                let half = [-1.0, 0.0, 1.0].map(|k| 0.5 * step * (place + k * count as f64));
+                half.map(|t| t.tanh() * t.cosh().powi(-2)).iter().sum()
+            };
+            let end = |j: usize| {
+                let beside = velocity(j + count - 1) + velocity(j + 1);
+                array![[0.5 * beside / velocity(j) / step]]
+            };
+            let segments: Vec<_> = (0..count)
+                .map(|j| GaussianSegment {
+                    a: end(j),
+                    l: array![[1.0 / step]],
+                    log_det_l: -step.ln(),
+                    duration: step,
+                    minimum_caustic_distance: f64::INFINITY,
+                    right_a: Some(end(j + 1)),
+                })
+                .collect();
+            let normal = Array2::from_shape_fn((count, 1), |(j, _)| velocity(j));
+            let normal = &normal / frobenius(normal.view());
+            let chain = CyclicChain::new(&segments, None, Some(normal.view())).unwrap();
+            assert!(
+                chain
+                    .apply(normal.view())
+                    .unwrap()
+                    .iter()
+                    .all(|v| v.abs() < 1e-14)
+            );
+            let (values, _) = exact_eigh(bordered(&dense(&chain), &normal).view()).unwrap();
+            // The border adds the values one and minus one.
+            let expected: f64 = values.iter().map(|v| v.abs().ln()).sum();
+            let expected = expected + count as f64 * step.ln();
+            let found = chain.determinant();
+            assert!(close(found.log_abs_det.unwrap(), expected, 1e-12));
+            assert_eq!((found.inertia.negative, found.inertia.zero), (1, 0));
         }
     }
 

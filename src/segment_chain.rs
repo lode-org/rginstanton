@@ -138,6 +138,41 @@ pub(crate) fn magnitude(matrix: &Array2<f64>) -> f64 {
     matrix.iter().fold(0.0_f64, |a, v| a.max(v.abs()))
 }
 
+/// Links that can form a chain, and the dimension of their nodes.
+pub(crate) fn require_links(segments: &[GaussianSegment]) -> Result<usize, SaddleError> {
+    let Some(first) = segments.first() else {
+        return Err(SaddleError::Invalid(
+            "at least one segment is required".into(),
+        ));
+    };
+    let dimension = first.a.nrows();
+    for segment in segments {
+        require_symmetric(segment.a.view(), "segment endpoint block")?;
+        require_symmetric(
+            segment.right_endpoint().view(),
+            "segment right endpoint block",
+        )?;
+        require_symmetric(segment.l.view(), "segment coupling block")?;
+        if segment.a.nrows() != dimension
+            || segment.right_endpoint().nrows() != dimension
+            || segment.l.nrows() != dimension
+        {
+            return Err(SaddleError::Shape(format!(
+                "segment blocks do not all have dimension {dimension}"
+            )));
+        }
+        if !(segment.log_det_l.is_finite()
+            && segment.duration > 0.0
+            && segment.duration.is_finite())
+        {
+            return Err(SaddleError::Invalid(
+                "segment normalization or duration is not usable".into(),
+            ));
+        }
+    }
+    Ok(dimension)
+}
+
 /// The factored fluctuation operator of a chain of links.
 #[derive(Debug, Clone)]
 pub struct SegmentChain {
@@ -159,40 +194,9 @@ impl SegmentChain {
     /// refused as unresolved; that is a statement about this elimination
     /// order, not a count of zero modes.
     pub fn new(segments: &[GaussianSegment]) -> Result<Self, SaddleError> {
-        let Some(first) = segments.first() else {
-            return Err(SaddleError::Invalid(
-                "at least one segment is required".into(),
-            ));
-        };
-        let dimension = first.a.nrows();
-        let mut log_det_l_terms = Vec::with_capacity(segments.len());
-        let mut duration_terms = Vec::with_capacity(segments.len());
-        for segment in segments {
-            require_symmetric(segment.a.view(), "segment endpoint block")?;
-            require_symmetric(
-                segment.right_endpoint().view(),
-                "segment right endpoint block",
-            )?;
-            require_symmetric(segment.l.view(), "segment coupling block")?;
-            if segment.a.nrows() != dimension
-                || segment.right_endpoint().nrows() != dimension
-                || segment.l.nrows() != dimension
-            {
-                return Err(SaddleError::Shape(format!(
-                    "segment blocks do not all have dimension {dimension}"
-                )));
-            }
-            if !(segment.log_det_l.is_finite()
-                && segment.duration > 0.0
-                && segment.duration.is_finite())
-            {
-                return Err(SaddleError::Invalid(
-                    "segment normalization or duration is not usable".into(),
-                ));
-            }
-            log_det_l_terms.push(segment.log_det_l);
-            duration_terms.push(segment.duration);
-        }
+        let dimension = require_links(segments)?;
+        let log_det_l_terms: Vec<_> = segments.iter().map(|link| link.log_det_l).collect();
+        let duration_terms: Vec<_> = segments.iter().map(|link| link.duration).collect();
         let log_det_l = exact_sum_f64(&log_det_l_terms);
         let duration = exact_sum_f64(&duration_terms);
         let mut pivots: Vec<Pivot> = Vec::with_capacity(segments.len().saturating_sub(1));

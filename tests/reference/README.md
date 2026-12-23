@@ -90,9 +90,9 @@ the loop.
 | `FixedTimeArc` | 819 | 5.7e-14 |
 | `ReflectionEvenBand` | 22 | 0 |
 | `HarmonicPathCorrection` | 60 | 6.4e-15 |
-| rate of a `FixedTimeArc` | 105 | 2.3e-14 |
+| rate of a `FixedTimeArc` | 105 | 3.2e-14 |
 | `SaddleFamilyRate` | 9 | 3.6e-15 |
-| `ConstrainedFamilyRate` | 7 | 9.8e-15 |
+| `ConstrainedFamilyRate` | 7 | 1.6e-14 |
 | `ConstrainedQuantumProfile` | 6 | 2.2e-15 |
 | `JacobiAction` | 10 | 1.4e-16 |
 | `LineIntegralNEB`, both quadratures and scaled forces | 132 | 3.7e-16 |
