@@ -97,6 +97,13 @@ impl<'a> Unit<'a> {
         self.check(key, &[actual]);
     }
 
+    /// The logarithm `key` of a determinant, weight or rate. The difference of
+    /// two logarithms is the relative difference of what they stand for, also
+    /// where they pass through zero.
+    pub fn logarithm(&mut self, key: &str, actual: f64) {
+        self.within(key, &[actual], 1.0);
+    }
+
     /// As [`Self::check`], up to the sign of the whole vector.
     pub fn direction(&mut self, key: &str, actual: &Array1<f64>) {
         let sign = actual.dot(&self.values.vector(key)).signum();

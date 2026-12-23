@@ -57,8 +57,10 @@ uv run --with numpy python tests/reference/published_tangents.py \
 ## Agreement
 
 The largest difference of any entry, divided by the largest entry of the
-matrix it belongs to (by the entry itself for the soft modes). The stationary
-bands and paths were found independently, each to its own tolerance.
+matrix it belongs to (by the entry itself for the soft modes). Logarithms are
+compared by their plain difference, which is the relative difference of the
+determinant, weight or rate they stand for. The stationary bands and paths were
+found independently, each to its own tolerance.
 `GPArcTailOptimizer` cannot reduce the forces below the noise of its process
 and is stopped at 6e-7; the loop found here with a process is compared with
 that search and with the loop of the exact model. From one start GPRidge gives
@@ -69,11 +71,11 @@ the loop.
 |---|---|---|
 | `exactSegment` | 349 | 1.2e-15 |
 | `frequencyFittedKinetic` | 30 | 1.1e-15 |
-| `HarmonicReference` | 72 | 2.9e-15 |
+| `HarmonicReference` | 72 | 3.3e-16 |
 | `stationaryBathReference` | 16 | 9.2e-16 |
 | `boundedStationaryBathReference` | 32 | 1.2e-14 |
-| `gaussian::Factorization`, restriction, density ratio | 156 | 5.4e-14 |
-| `GaussianTwistedTrace` | 4 | 1.2e-15 |
+| `gaussian::Factorization`, restriction, density ratio | 156 | 3.5e-14 |
+| `GaussianTwistedTrace` | 4 | 1.1e-14 |
 | `GaussianTwistedRestriction` | 697 | 2.9e-14 |
 | `nodalCurvatureRateInfluence` | 46 | 6.4e-15 |
 | `ArcTailAction` | 84 | 4.5e-16 |
@@ -82,17 +84,17 @@ the loop.
 | `ArcTailForceGradient`, products | 105 | 4.2e-16 |
 | `ArcTailForceGradient`, differences | 21 | 3.7e-17 |
 | `referenceForceGradientQuadratic` | 8 | 1.5e-16 |
-| `ArcTailNewton`, both durations | 58 | 1.0e-14 |
+| `ArcTailNewton`, both durations | 58 | 9.6e-15 |
 | `IndexTargetedArc` | 4 | 0 |
-| `ArcTailOptimizer` | 69 | 8.8e-13 |
-| `FixedTimeArc` | 819 | 6.4e-16 |
+| `ArcTailOptimizer` | 69 | 5.2e-13 |
+| `FixedTimeArc` | 819 | 5.7e-14 |
 | `ReflectionEvenBand` | 22 | 0 |
-| `HarmonicPathCorrection` | 60 | 3.8e-15 |
-| rate of a `FixedTimeArc` | 105 | 6.7e-15 |
-| `SaddleFamilyRate` | 9 | 1.5e-15 |
-| `ConstrainedFamilyRate` | 7 | 3.0e-14 |
-| `ConstrainedQuantumProfile` | 6 | 9.6e-16 |
-| `JacobiAction` | 10 | 0 |
+| `HarmonicPathCorrection` | 60 | 6.4e-15 |
+| rate of a `FixedTimeArc` | 105 | 2.3e-14 |
+| `SaddleFamilyRate` | 9 | 3.6e-15 |
+| `ConstrainedFamilyRate` | 7 | 9.8e-15 |
+| `ConstrainedQuantumProfile` | 6 | 2.2e-15 |
+| `JacobiAction` | 10 | 1.4e-16 |
 | `LineIntegralNEB`, both quadratures and scaled forces | 132 | 3.7e-16 |
 | `LineIntegralNEB`, smoothed forces and schedule | 48 | 2.5e-16 |
 | `lineIntegralENOTangents` | 75 | 3.7e-15 |
@@ -117,7 +119,7 @@ the loop.
 | `ReflectedPotentialPath`, search | 76 | 5.5e-12 |
 | `TwistedConstraintNewton` | 54 | 2.1e-14 |
 | `AmplitudeContinuation` | 165 | 3.1e-15 |
-| `HarmonicTurningTail` | 28 | 7.2e-15 |
+| `HarmonicTurningTail` | 28 | 1.4e-14 |
 | `scaledBesselI0`, `softModePartition` | 25 | 1.7e-15 |
-| `shiftedLogDetPlus` | 2 | 8.7e-14 |
-| `stochasticLogDet`, against `rgmin::slq` | 2 | 1.6e-16 |
+| `shiftedLogDetPlus` | 2 | 5.5e-13 |
+| `stochasticLogDet`, against `rgmin::slq` | 2 | 1.8e-15 |

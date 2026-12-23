@@ -48,7 +48,7 @@ fn a_loop_without_its_zero_mode() {
         Ok(2.0 * (2.0 * (nodes * angle).sinh()).ln())
     };
     let found = shifted_log_det_plus(log_det, &[0.0], 1e-4, 1e-2, 8).unwrap();
-    unit.number("chain.log_det_plus", found.value);
+    unit.logarithm("chain.log_det_plus", found.value);
     unit.within("chain.log_det_plus.error", &[found.error], found.value);
 }
 
@@ -69,6 +69,6 @@ fn a_determinant_from_products_alone() {
         .with_max_samples(4)
         .with_max_lanczos_steps(6);
     let found = slq_logdet_deflated(6, &mut apply, SlqDeflation::default(), config).unwrap();
-    unit.number("stochastic.log_det", found.logabs_det);
+    unit.logarithm("stochastic.log_det", found.logabs_det);
     unit.within("stochastic.standard_error", &[found.stochastic_se], 1.0);
 }

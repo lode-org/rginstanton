@@ -15,7 +15,7 @@ fn check_link(unit: &mut Unit<'_>, key: &str, link: &GaussianSegment) {
     unit.check(&format!("{key}.a"), &link.a);
     unit.check(&format!("{key}.right_a"), link.right_endpoint());
     unit.check(&format!("{key}.l"), &link.l);
-    unit.number(&format!("{key}.log_det_l"), link.log_det_l);
+    unit.logarithm(&format!("{key}.log_det_l"), link.log_det_l);
     unit.number(&format!("{key}.duration"), link.duration);
 }
 
@@ -133,8 +133,8 @@ fn open_chains() {
     for name in ["stable", "saddle"] {
         let key = |what: &str| format!("{name}.open.{what}");
         let chain = SegmentChain::new(&links(&values, name)).unwrap();
-        unit.number(&key("log_abs_det_k"), chain.log_abs_det_k());
-        unit.number(&key("log_abs_d"), chain.log_abs_d());
+        unit.logarithm(&key("log_abs_det_k"), chain.log_abs_det_k());
+        unit.logarithm(&key("log_abs_d"), chain.log_abs_d());
         check_inertia(&values, &format!("{name}.open"), chain.inertia());
         let solution = chain
             .solve_columns(values.matrix(&key("sources")).view())
@@ -145,7 +145,7 @@ fn open_chains() {
         }
         let normal = values.vector(&key("normal"));
         let restricted = chain.restrict_unit_normal(normal.view()).unwrap();
-        unit.number(&key("restricted.log_abs_d"), restricted.log_abs_d);
+        unit.logarithm(&key("restricted.log_abs_d"), restricted.log_abs_d);
         unit.number(&key("restricted.sign"), f64::from(restricted.sign));
         unit.number(
             &key("restricted.inverse_quadratic"),
@@ -157,7 +157,7 @@ fn open_chains() {
             values.has(&key("log_kernel"))
         );
         if chain.inertia().is_positive() {
-            unit.number(
+            unit.logarithm(
                 &key("log_kernel"),
                 chain.log_fixed_endpoint_kernel(hbar).unwrap(),
             );
@@ -165,7 +165,7 @@ fn open_chains() {
             let whole = exact_segment(hessian.view(), chain.duration()).unwrap();
             let whole = SegmentChain::new(&[whole]).unwrap();
             let action = values.number(&key("density_ratio.action"));
-            unit.number(
+            unit.logarithm(
                 &key("density_ratio"),
                 restricted.log_density_ratio(&whole, action, hbar).unwrap(),
             );
@@ -187,7 +187,7 @@ fn closed_chains() {
             let at = format!("{name}.{closure}");
             let twist = values.matrix(&format!("{at}.twist"));
             let free = CyclicChain::new(&links, Some(twist.view()), None).unwrap();
-            trace.number(
+            trace.logarithm(
                 &format!("{at}.trace.log_abs_det"),
                 free.determinant().log_abs_det.unwrap(),
             );
@@ -197,7 +197,7 @@ fn closed_chains() {
                 let planes = normals.slice(s![.., ..count]);
                 let chain = CyclicChain::new(&links, Some(twist.view()), Some(planes)).unwrap();
                 let found = chain.determinant();
-                unit.number(&key("log_abs_det"), found.log_abs_det.unwrap());
+                unit.logarithm(&key("log_abs_det"), found.log_abs_det.unwrap());
                 check_inertia(&values, &format!("{at}.restricted.{count}"), found.inertia);
                 let solution = chain.solve(features.view()).unwrap();
                 unit.check(&key("values"), &solution.values);
@@ -208,7 +208,7 @@ fn closed_chains() {
                 );
                 assert_eq!(found.inertia.is_positive(), values.has(&key("covariance")));
                 if found.inertia.is_positive() {
-                    unit.number(&key("log_density"), found.log_density(hbar).unwrap());
+                    unit.logarithm(&key("log_density"), found.log_density(hbar).unwrap());
                     unit.check(
                         &key("covariance"),
                         &chain.covariance(features.view(), hbar).unwrap(),
@@ -250,15 +250,15 @@ fn one_link_closed_on_itself() {
     let links = [link];
     let twist = values.matrix("single.twist");
     let free = CyclicChain::new(&links, Some(twist.view()), None).unwrap();
-    unit.number(
+    unit.logarithm(
         "single.trace.log_abs_det",
         free.determinant().log_abs_det.unwrap(),
     );
     let normal = values.matrix("single.normal");
     let chain = CyclicChain::new(&links, Some(twist.view()), Some(normal.view())).unwrap();
     let found = chain.determinant();
-    unit.number("single.restricted.log_abs_det", found.log_abs_det.unwrap());
-    unit.number(
+    unit.logarithm("single.restricted.log_abs_det", found.log_abs_det.unwrap());
+    unit.logarithm(
         "single.restricted.log_density",
         found.log_density(values.number("hbar")).unwrap(),
     );

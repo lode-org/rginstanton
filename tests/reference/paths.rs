@@ -195,7 +195,7 @@ fn ring_actions() {
             unit.check(&format!("{at}.a"), &link.a);
             unit.check(&format!("{at}.right_a"), link.right_endpoint());
             unit.check(&format!("{at}.l"), &link.l);
-            unit.number(&format!("{at}.log_det_l"), link.log_det_l);
+            unit.logarithm(&format!("{at}.log_det_l"), link.log_det_l);
         }
     }
 }

@@ -46,7 +46,7 @@ fn saddle_family_rates() {
         log_jacobian: 0.0,
         fluctuations: fluctuations(&values, "well", None),
     };
-    line.number("well.log_det", well.fluctuations.log_abs_det.unwrap());
+    line.logarithm("well.log_det", well.fluctuations.log_abs_det.unwrap());
     let (mut lines, mut surfaces) = (Vec::new(), Vec::new());
     for i in 0..3 {
         let key = |name: &str| format!("saddle.{i}.{name}");
@@ -71,18 +71,18 @@ fn saddle_family_rates() {
                 log_jacobian: log_plane_jacobian(normals, &turns, targets, point.view()).unwrap(),
                 fluctuations: fluctuations(&values, &format!("saddle.{i}"), Some(normals)),
             };
-            unit.number(&key(&format!("{planes}.log_jacobian")), member.log_jacobian);
+            unit.logarithm(&key(&format!("{planes}.log_jacobian")), member.log_jacobian);
             let log_det = member.fluctuations.log_abs_det.unwrap();
-            unit.number(&key(&format!("{planes}.log_det")), log_det);
+            unit.logarithm(&key(&format!("{planes}.log_det")), log_det);
             family.push(member);
         }
     }
     let rate = |family: &[FamilyLoop], equivalent: f64| {
         log_family_rate(&well, family, values.number("hbar"), equivalent).unwrap()
     };
-    line.number("line.log_rate", rate(&lines, 2.0));
-    line.number("line.log_rate_of_first", rate(&lines[..1], 1.0));
-    surface.number("surface.log_rate", rate(&surfaces, 2.0));
+    line.logarithm("line.log_rate", rate(&lines, 2.0));
+    line.logarithm("line.log_rate_of_first", rate(&lines[..1], 1.0));
+    surface.logarithm("surface.log_rate", rate(&surfaces, 2.0));
 }
 
 #[test]
@@ -94,7 +94,7 @@ fn constrained_densities() {
     let normals = values.matrix("density.normals");
     for (kept, name) in [(1, "one"), (2, "both")] {
         let log_jacobian = log_observable_jacobian(gradients.slice(s![.., ..kept])).unwrap();
-        unit.number(&format!("density.{name}.log_jacobian"), log_jacobian);
+        unit.logarithm(&format!("density.{name}.log_jacobian"), log_jacobian);
         let family: Vec<_> = (0..3)
             .map(|i| FamilyLoop {
                 action: values.number(&format!("density.{i}.action")),
@@ -108,10 +108,10 @@ fn constrained_densities() {
             })
             .collect();
         let all = log_constrained_weight(&family, hbar).unwrap();
-        unit.number(&format!("density.{name}.log_weight"), all);
+        unit.logarithm(&format!("density.{name}.log_weight"), all);
         if kept == 1 {
             let first = log_constrained_weight(&family[..1], hbar).unwrap();
-            unit.number("density.one.log_weight_of_first", first);
+            unit.logarithm("density.one.log_weight_of_first", first);
             let free_energy = (first - all) / values.number("density.beta");
             unit.number("density.free_energy", free_energy);
         }

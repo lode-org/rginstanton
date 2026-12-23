@@ -122,7 +122,7 @@ fn check_evaluation(unit: &mut Unit<'_>, key: &str, found: &ArcTailEvaluation) {
     unit.number(&format!("{key}.action"), found.action);
     unit.number(&format!("{key}.duration_gradient"), found.duration_gradient);
     unit.number(&format!("{key}.duration_hessian"), found.duration_hessian);
-    unit.number(
+    unit.logarithm(
         &format!("{key}.log_normalization"),
         found.log_kernel_normalization,
     );
@@ -297,7 +297,7 @@ fn check_search(unit: &mut Unit<'_>, key: &str, found: &ArcSearch, force: f64) {
     unit.check(&key("path"), state.path.iter().flatten());
     unit.number(&key("duration"), state.arc_duration);
     unit.number(&key("action"), state.evaluation.action);
-    unit.number(
+    unit.logarithm(
         &key("log_normalization"),
         state.evaluation.log_kernel_normalization,
     );
@@ -544,14 +544,14 @@ fn rates_of_a_bounce() {
         let rate = state.rate(&action, &hessians, third, Some(normal.view()));
         let rate = rate.unwrap();
         let key = |what: &str| format!("fixed.1.{name}.{what}");
-        unit.number(&key("log_ratio"), rate.log_determinant_ratio);
+        unit.logarithm(&key("log_ratio"), rate.log_determinant_ratio);
         check_inertia(&values, &format!("fixed.1.{name}"), rate.inertia);
         let velocity = action.nodal_velocity(options.quadrature, &state.path, state.arc_duration);
         let velocity = velocity.unwrap();
         unit.check(&key("velocity"), &velocity);
         let mean = normal.dot(&velocity).abs();
         let log_rate = rate.log_rate + (mean / rate.phase_speed).ln();
-        unit.number(&key("log_rate"), log_rate);
+        unit.logarithm(&key("log_rate"), log_rate);
     }
 }
 
@@ -584,7 +584,7 @@ fn path_corrections() {
                 .collect();
             changes[1].strength = values.number(&key("strength"));
             let found = HarmonicPathCorrection::new(&reference, &changes, normals).unwrap();
-            unit.number(
+            unit.logarithm(
                 &key("log_ratio"),
                 found.log_abs_determinant_ratio().unwrap(),
             );
@@ -673,9 +673,9 @@ fn turning_tails() {
             .unwrap();
         unit.number(&key("action"), found.action);
         unit.number(&key("abbreviated_action"), found.abbreviated_action);
-        unit.number(&key("log_energy"), found.log_energy);
+        unit.logarithm(&key("log_energy"), found.log_energy);
         unit.number(&key("log_energy_derivative"), found.log_energy_derivative);
-        unit.number(&key("log_diagonal_kernel"), found.log_diagonal_kernel);
+        unit.logarithm(&key("log_diagonal_kernel"), found.log_diagonal_kernel);
         unit.check(&key("momentum"), &found.momentum);
         unit.check(&key("turning_point"), &found.turning_point);
     }
