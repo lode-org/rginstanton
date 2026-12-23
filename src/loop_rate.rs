@@ -145,6 +145,31 @@ pub fn log_observable_jacobian(gradients: ArrayView2<'_, f64>) -> Result<f64, Sa
     Ok(-orthonormalized(gradients)?.1)
 }
 
+impl FamilyLoop {
+    /// Logarithm of the weight of this loop in its partition function, with
+    /// its action counted from `origin`, when it has `unstable` negative
+    /// directions.
+    fn log_weight(
+        &self,
+        origin: f64,
+        reduced_planck: f64,
+        unstable: usize,
+    ) -> Result<f64, SaddleError> {
+        if !(self.weight > 0.0 && self.weight.is_finite()) {
+            return Err(SaddleError::Invalid(
+                "a loop of a family needs a positive weight".into(),
+            ));
+        }
+        let logarithm = self.weight.ln() + self.log_jacobian
+            - (self.action - origin) / reduced_planck
+            + self.fluctuations.log_gaussian(reduced_planck, unstable)?;
+        if !logarithm.is_finite() {
+            return Err(SaddleError::NonFinite("weight of a loop in its family"));
+        }
+        Ok(logarithm)
+    }
+}
+
 /// The sum over the loops of a family, with actions counted from `origin`,
 /// when each has `unstable` negative directions.
 fn log_family_sum(
@@ -170,18 +195,7 @@ fn log_family_sum(
                 "the loops of a family need the same nodes, planes and duration".into(),
             ));
         }
-        if !(member.weight > 0.0 && member.weight.is_finite()) {
-            return Err(SaddleError::Invalid(
-                "a loop of a family needs a positive weight".into(),
-            ));
-        }
-        let logarithm = member.weight.ln() + member.log_jacobian
-            - (member.action - origin) / reduced_planck
-            + own.log_gaussian(reduced_planck, unstable)?;
-        if !logarithm.is_finite() {
-            return Err(SaddleError::NonFinite("weight of a loop in its family"));
-        }
-        logarithms.push(logarithm);
+        logarithms.push(member.log_weight(origin, reduced_planck, unstable)?);
     }
     Ok(log_sum_exp_certified(&logarithms))
 }
@@ -209,40 +223,40 @@ pub fn log_constrained_weight(
 /// Logarithm of the decay rate through a family of saddle loops, in the
 /// inverse units of their duration.
 ///
-/// `well` holds the fluctuations of the loop that rests in the well, at the
-/// action `well_action`, on the same nodes and without planes. The weights
-/// of `family` integrate over the kept coordinates, the starting time
-/// included. Each loop must have exactly one negative direction on its
-/// planes. `equivalent` counts the families that symmetry makes equal to
-/// this one.
+/// `well` is the loop that rests in the well, on the same nodes. A well that
+/// the surface holds in place has no planes, a unit weight and no Jacobian;
+/// the free motions of a molecule are held and weighted as those of the
+/// saddles are. The weights of `family` integrate over the kept coordinates,
+/// the starting time included. Each loop must have exactly one negative
+/// direction on its planes, and the well none. `equivalent` counts the
+/// families that symmetry makes equal to this one.
 ///
 /// Whether the loops are stationary on their planes and the family is
 /// complete cannot be seen from these numbers.
 pub fn log_family_rate(
-    well: &CyclicDeterminant,
-    well_action: f64,
+    well: &FamilyLoop,
     family: &[FamilyLoop],
     reduced_planck: f64,
     equivalent: f64,
 ) -> Result<f64, SaddleError> {
-    if !(equivalent > 0.0 && equivalent.is_finite() && well_action.is_finite()) {
+    if !(equivalent > 0.0 && equivalent.is_finite() && well.action.is_finite()) {
         return Err(SaddleError::Invalid(
             "a rate needs a finite well action and a positive number of families".into(),
         ));
     }
-    if well.codimension != 0
-        || family.iter().any(|member| {
-            let own = &member.fluctuations;
-            own.dimension + own.codimension != well.dimension || !same_duration(own, well)
-        })
-    {
+    let rest = &well.fluctuations;
+    if family.iter().any(|member| {
+        let own = &member.fluctuations;
+        own.dimension + own.codimension != rest.dimension + rest.codimension
+            || !same_duration(own, rest)
+    }) {
         return Err(SaddleError::Invalid(
             "the family and its well need the same nodes and duration".into(),
         ));
     }
-    let total = log_family_sum(family, well_action, reduced_planck, 1)?;
-    let resting = well.log_gaussian(reduced_planck, 0)?;
-    Ok(total - resting + equivalent.ln() - well.duration.ln())
+    let total = log_family_sum(family, well.action, reduced_planck, 1)?;
+    let resting = well.log_weight(well.action, reduced_planck, 0)?;
+    Ok(total - resting + equivalent.ln() - rest.duration.ln())
 }
 
 /// Decay rate of a well through one stationary loop.
@@ -329,13 +343,13 @@ impl ArcTailAction {
         }
     }
 
-    /// Fluctuations of the loop that rests in the well, on the links of an
-    /// arc of `quadrature`.
+    /// The loop that rests in the well, on the links of an arc of
+    /// `quadrature`.
     fn resting_loop(
         &self,
         quadrature: ArcQuadrature,
         arc_duration: f64,
-    ) -> Result<CyclicDeterminant, SaddleError> {
+    ) -> Result<FamilyLoop, SaddleError> {
         let (n, d) = (self.arc_weights().len() + 1, self.dimension());
         let still = PotentialEvaluation {
             energy: 0.0,
@@ -349,7 +363,12 @@ impl ArcTailAction {
             Some(&vec![self.well_curvature().clone(); n]),
         )?;
         let chain = CyclicChain::new(&resting.fluctuation_segments, None, None)?;
-        Ok(chain.determinant().clone())
+        Ok(FamilyLoop {
+            action: 0.0,
+            weight: 1.0,
+            log_jacobian: 0.0,
+            fluctuations: chain.determinant().clone(),
+        })
     }
 }
 
@@ -415,7 +434,8 @@ impl ArcState {
         let fluctuations = chain.determinant().clone();
         let phase_speed = normal.column(0).dot(&velocity).abs();
         let well = action.resting_loop(quadrature, self.arc_duration)?;
-        let (Some(own), Some(resting)) = (fluctuations.log_abs_det, well.log_abs_det) else {
+        let rest = &well.fluctuations;
+        let (Some(own), Some(resting)) = (fluctuations.log_abs_det, rest.log_abs_det) else {
             return Err(SaddleError::Solver(
                 "the fluctuations of the loop are singular or unresolved".into(),
             ));
@@ -423,12 +443,12 @@ impl ArcState {
         let inertia = fluctuations.inertia;
         let family = [FamilyLoop {
             action: evaluation.action,
-            weight: well.duration,
+            weight: rest.duration,
             log_jacobian: phase_speed.ln(),
             fluctuations,
         }];
         Ok(ArcRate {
-            log_rate: log_family_rate(&well, 0.0, &family, action.reduced_planck(), 1.0)?,
+            log_rate: log_family_rate(&well, &family, action.reduced_planck(), 1.0)?,
             phase_speed,
             log_determinant_ratio: own - resting,
             inertia,
@@ -476,12 +496,17 @@ mod tests {
         chain.determinant().clone()
     }
 
-    fn well() -> CyclicDeterminant {
-        fluctuations(&Array2::from_diag(&array![3.0, 4.0, 5.0]), None)
+    fn well() -> FamilyLoop {
+        FamilyLoop {
+            action: WELL_ACTION,
+            weight: 1.0,
+            log_jacobian: 0.0,
+            fluctuations: fluctuations(&Array2::from_diag(&array![3.0, 4.0, 5.0]), None),
+        }
     }
 
     fn rate(family: &[FamilyLoop], equivalent: f64) -> Result<f64, SaddleError> {
-        log_family_rate(&well(), WELL_ACTION, family, HBAR, equivalent)
+        log_family_rate(&well(), family, HBAR, equivalent)
     }
 
     /// Saddles on a circle in the plane of the first two coordinates, stiff
@@ -967,7 +992,6 @@ mod tests {
         // A loop with a negative direction has no thermal density, and one
         // without has no rate.
         assert!(log_constrained_weight(from_ref(&good), HBAR).is_err());
-        let family = [good.clone()];
-        assert!(log_family_rate(&good.fluctuations, 0.0, &family, HBAR, 1.0).is_err());
+        assert!(log_family_rate(&good, from_ref(&good), HBAR, 1.0).is_err());
     }
 }

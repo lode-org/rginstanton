@@ -40,8 +40,13 @@ fn saddle_family_rates() {
     let values = values();
     let mut line = Unit::new("SaddleFamilyRate", &values, 1e-13);
     let mut surface = Unit::new("ConstrainedFamilyRate", &values, 1e-13);
-    let well = fluctuations(&values, "well", None);
-    line.number("well.log_det", well.log_abs_det.unwrap());
+    let well = FamilyLoop {
+        action: values.number("well.action"),
+        weight: 1.0,
+        log_jacobian: 0.0,
+        fluctuations: fluctuations(&values, "well", None),
+    };
+    line.number("well.log_det", well.fluctuations.log_abs_det.unwrap());
     let (mut lines, mut surfaces) = (Vec::new(), Vec::new());
     for i in 0..3 {
         let key = |name: &str| format!("saddle.{i}.{name}");
@@ -73,8 +78,7 @@ fn saddle_family_rates() {
         }
     }
     let rate = |family: &[FamilyLoop], equivalent: f64| {
-        let (action, hbar) = (values.number("well.action"), values.number("hbar"));
-        log_family_rate(&well, action, family, hbar, equivalent).unwrap()
+        log_family_rate(&well, family, values.number("hbar"), equivalent).unwrap()
     };
     line.number("line.log_rate", rate(&lines, 2.0));
     line.number("line.log_rate_of_first", rate(&lines[..1], 1.0));
