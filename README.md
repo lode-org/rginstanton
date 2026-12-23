@@ -19,9 +19,11 @@ The extraction source is the registry archive `rgsaddle-0.8.0.crate`, SHA-256 `7
 
 ## Publishing a release
 
-Build the candidate with CI and run the **Publish distributions** workflow manually on the candidate ref with the proposed tag (for example, `v0.1.0`). A manual run stages the Cargo archive, Python source distribution and wheels for inspection. Publishing a GitHub release attaches the distributions from the successful staging run on the same tag and commit. When the tag has no staging run, the release workflow stages its own tested build.
+Build the candidate with CI and run the **Publish distributions** workflow manually on the candidate ref with the proposed tag (for example, `v0.1.0`). A manual run stages the Cargo archive, Python source distribution and wheels for inspection and uploads nothing.
 
-To publish the staged Python files, select the version tag for the staging run. Then run **Publish distributions** on `main` with the same tag and the staging run's numeric ID in `verified_run`. The workflow checks the source repository, workflow, tag, commit and successful result before uploading the tested files to PyPI.
+Pushing a version tag builds, tests and stages the same distributions and uploads them to PyPI and crates.io. The tag has to match the versions in `Cargo.toml` and `pyproject.toml`. A GitHub release for the tag attaches the distributions of that run. When the tag has no successful run, the release stages its own tested build.
+
+To publish the Python files of a manual staging run, select the version tag for the staging run. Then run **Publish distributions** on `main` with the same tag and the staging run's numeric ID in `verified_run`. The workflow checks the source repository, workflow, tag, commit and successful result before uploading the tested files to PyPI.
 
 For the first crates.io publication, configure a scoped `CARGO_REGISTRY_TOKEN` with permission to publish the crate in the `crates-io` GitHub environment. Once the crate exists, configure its trusted publisher for this repository, workflow `release.yml` and environment `crates-io`, then remove the bootstrap secret. For PyPI, configure the trusted publisher with the same repository and workflow and environment `pypi`. A new PyPI project can use a pending publisher. The workflow compares the published registry digests with the staged files.
 
