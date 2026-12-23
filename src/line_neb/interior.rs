@@ -1,6 +1,6 @@
 //! Interior images that a step carries out of the barrier.
 
-use ndarray::{Array2, ArrayView1};
+use ndarray::{Array1, Array2, ArrayView1};
 
 use super::MeasuredBand;
 use super::rule::norm;
@@ -118,27 +118,42 @@ impl InteriorRestoration {
             }
             let mut probes = Array2::zeros((crossed.len(), band.positions.ncols()));
             for (mut probe, &j) in probes.rows_mut().into_iter().zip(&crossed) {
-                let slope = metric.weight_covector(MetricCovector::new(band.gradients.row(j)))?;
                 let margin = (4.0 * self.energy_tol).max(0.1 * (source_energies[j] - energy));
-                let mut step = &slope * ((energy + margin - band.energies[j]) / slope.dot(&slope));
-                let length = norm(step.view());
-                if !length.is_finite() {
-                    return Ok(restored);
+                let rise = energy + margin - band.energies[j];
+                match linear_rise(metric, band, j, rise, self.max_step)? {
+                    Some(point) => probe.assign(&point),
+                    None => return Ok(restored),
                 }
-                if length > self.max_step {
-                    step *= self.max_step / length;
-                }
-                let moved = metric.weight_point(MetricPoint::new(band.positions.row(j)))? + step;
-                probe.assign(&metric.unweight_point(MetricPoint::new(moved.view()))?);
             }
             let moved = MeasuredBand::measure(surface, probes)?;
             restored.calls += 1;
             restored.rows += crossed.len();
-            for (row, &j) in crossed.iter().enumerate() {
-                band.positions.row_mut(j).assign(&moved.positions.row(row));
-                band.energies[j] = moved.energies[row];
-                band.gradients.row_mut(j).assign(&moved.gradients.row(row));
-            }
+            band.replace(&crossed, &moved);
         }
     }
+}
+
+/// Where a potential linear around image `j` has changed by `rise`, but no
+/// farther than `max_step` in the mass-scaled chart. `None` when the image has
+/// no gradient to follow.
+pub(super) fn linear_rise(
+    metric: &MassMetric,
+    band: &MeasuredBand,
+    j: usize,
+    rise: f64,
+    max_step: f64,
+) -> Result<Option<Array1<f64>>, SaddleError> {
+    let slope = metric.weight_covector(MetricCovector::new(band.gradients.row(j)))?;
+    let mut step = &slope * (rise / slope.dot(&slope));
+    let length = norm(step.view());
+    if !length.is_finite() {
+        return Ok(None);
+    }
+    if length > max_step {
+        step *= max_step / length;
+    }
+    let moved = metric.weight_point(MetricPoint::new(band.positions.row(j)))? + step;
+    metric
+        .unweight_point(MetricPoint::new(moved.view()))
+        .map(Some)
 }

@@ -3,12 +3,15 @@
 //! A search on a [`LearnedSurface`] moves its path on the model, measures the
 //! surface itself at the points it chooses, and hands the values back to the
 //! model. The model proposes; whether a path is stationary is decided on the
-//! surface alone.
+//! surface alone. [`optimize_learned_line_neb`](crate::optimize_learned_line_neb)
+//! is such a search.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
-use crate::PointSurface;
 use crate::error::SaddleError;
+use crate::{BandSurface, PointSurface};
 
 /// A model of a surface that takes in measurements of it.
 ///
@@ -158,10 +161,57 @@ pub fn most_uncertain_nodes(
 
 /// Whether two points agree to the rounding error of a transformation of
 /// coordinates.
-fn same_point(a: ArrayView1<'_, f64>, b: ArrayView1<'_, f64>) -> bool {
+pub(crate) fn same_point(a: ArrayView1<'_, f64>, b: ArrayView1<'_, f64>) -> bool {
     let largest = |v: ArrayView1<'_, f64>| v.iter().fold(1.0_f64, |m, x| m.max(x.abs()));
     let bound = 128.0 * f64::EPSILON * largest(a).max(largest(b));
     a.len() == b.len() && a.iter().zip(&b).all(|(x, y)| (x - y).abs() <= bound)
+}
+
+/// The points of a [`PointSurface`] as rows of a band.
+pub(crate) struct PointRows<'a, S: ?Sized> {
+    surface: &'a S,
+    rows: AtomicUsize,
+}
+
+impl<'a, S: ?Sized> PointRows<'a, S> {
+    pub(crate) fn new(surface: &'a S) -> Self {
+        Self {
+            surface,
+            rows: AtomicUsize::new(0),
+        }
+    }
+
+    /// Rows evaluated so far.
+    pub(crate) fn rows(&self) -> usize {
+        self.rows.load(Ordering::Relaxed)
+    }
+}
+
+impl<S: PointSurface + ?Sized> BandSurface for PointRows<'_, S> {
+    fn eval(
+        &self,
+        positions: ArrayView2<'_, f64>,
+        energies: &mut Array1<f64>,
+        gradients: &mut Array2<f64>,
+    ) -> Result<(), SaddleError> {
+        let values = self.surface.eval_batch(positions)?;
+        self.rows.fetch_add(positions.nrows(), Ordering::Relaxed);
+        if values.len() != positions.nrows()
+            || values.iter().any(|(_, g)| g.len() != positions.ncols())
+        {
+            return Err(SaddleError::Shape(format!(
+                "a model returns {} values for {} points of {} coordinates",
+                values.len(),
+                positions.nrows(),
+                positions.ncols()
+            )));
+        }
+        for (row, (energy, gradient)) in values.into_iter().enumerate() {
+            energies[row] = energy;
+            gradients.row_mut(row).assign(&gradient);
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

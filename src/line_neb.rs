@@ -56,9 +56,14 @@ use crate::reparam::{Reparametrization, reparametrize};
 use crate::{BandSurface, SaddleError};
 
 mod interior;
+mod learned;
 mod orbit;
 mod rule;
 pub use interior::{InteriorBelowEnergy, InteriorRestoration, RestoredInterior};
+pub use learned::{
+    BandMeasurement, LearnedBand, LearnedBandCounts, LearnedBandOptions, LearnedBandState,
+    LearnedBandStatus, optimize_learned_line_neb,
+};
 pub use orbit::LineNebOrbit;
 pub use rule::{LineNebRule, SmoothedForces, nonoscillatory_tangents};
 use rule::{average_sizes, norm};
@@ -442,6 +447,24 @@ impl MeasuredBand {
             energies,
             gradients,
         })
+    }
+
+    /// The energy and the gradient of each image.
+    pub fn samples(&self) -> Vec<(f64, Array1<f64>)> {
+        self.energies
+            .iter()
+            .zip(self.gradients.rows())
+            .map(|(energy, gradient)| (*energy, gradient.to_owned()))
+            .collect()
+    }
+
+    /// Put the rows of `moved` in place of the given images.
+    fn replace(&mut self, images: &[usize], moved: &Self) {
+        for (row, &j) in images.iter().enumerate() {
+            self.positions.row_mut(j).assign(&moved.positions.row(row));
+            self.energies[j] = moved.energies[row];
+            self.gradients.row_mut(j).assign(&moved.gradients.row(row));
+        }
     }
 
     fn require_gradients(&self) -> Result<(), SaddleError> {
@@ -1620,6 +1643,15 @@ impl LineNebSession {
             iteration: 0,
             endpoint_violation: None,
         })
+    }
+
+    /// Put the images of `band` in place of those of the last step and keep
+    /// the velocity. The values of `band` are those of the surface.
+    fn resume(&mut self, band: &MeasuredBand) -> Result<(), SaddleError> {
+        self.q = self.metric.weight_point_rows(band.positions.view())?;
+        self.held = Some(band.clone());
+        self.solver.forget_evaluation();
+        Ok(())
     }
 
     /// Current physical positions, including the movable endpoints.
