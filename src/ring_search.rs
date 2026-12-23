@@ -72,7 +72,7 @@ use crate::error::SaddleError;
 use crate::gaussian_segment::GaussianSegment;
 use crate::harmonic_reference::PotentialEvaluation;
 use crate::path_search::{
-    PathConstraints, PathSearchCounts, PathSearchStatus, PathSurface, Stepper, blocks,
+    PathConstraints, PathSearchCounts, PathSearchStatus, PathSurface, Stepper, TrustRegion, blocks,
     evaluate_points, flat, hessian_products, hessians_at, largest_norm, norm,
 };
 use crate::ring::{RingAction, RingEvaluation};
@@ -90,6 +90,9 @@ pub struct RingSearchOptions {
     pub constraint_tolerance: f64,
     /// Longest displacement of a node in one step.
     pub maximum_step: f64,
+    /// Radius around the first path, node by node, that the search does not
+    /// leave: the trust region of a search on a model.
+    pub maximum_displacement: f64,
     pub maximum_iterations: usize,
     /// Halvings of one step before the search gives up.
     pub maximum_backtracks: usize,
@@ -112,6 +115,7 @@ impl Default for RingSearchOptions {
             force_tolerance: 1e-7,
             constraint_tolerance: 1e-10,
             maximum_step: 0.1,
+            maximum_displacement: f64::INFINITY,
             maximum_iterations: 64,
             maximum_backtracks: 24,
             full_stationarity: true,
@@ -125,6 +129,7 @@ with_setters!(RingSearchOptions {
     with_force_tolerance => force_tolerance: val f64,
     with_constraint_tolerance => constraint_tolerance: val f64,
     with_maximum_step => maximum_step: val f64,
+    with_maximum_displacement => maximum_displacement: val f64,
     with_maximum_iterations => maximum_iterations: val usize,
     with_maximum_backtracks => maximum_backtracks: val usize,
     with_full_stationarity => full_stationarity: val bool,
@@ -145,6 +150,8 @@ impl RingSearchOptions {
         .into_iter()
         .all(positive)
             || self.maximum_backtracks == 0
+            || self.maximum_displacement.is_nan()
+            || self.maximum_displacement <= 0.0
         {
             return refuse("a ring search needs positive tolerances and step limits");
         }
@@ -219,6 +226,8 @@ struct Search<'a, S: ?Sized> {
     options: RingSearchOptions,
     /// The links without a potential, when steps are refined.
     free: Vec<GaussianSegment>,
+    /// Around the first path on the constraint planes.
+    region: TrustRegion,
     counts: PathSearchCounts,
 }
 
@@ -278,6 +287,10 @@ impl<'a, S: PathSurface + ?Sized> Search<'a, S> {
             surface,
             options,
             free,
+            region: TrustRegion {
+                centre: path.clone(),
+                radius: options.maximum_displacement,
+            },
             counts: PathSearchCounts::default(),
         };
         let state = search.measure(path)?;
@@ -329,6 +342,7 @@ impl<'a, S: PathSurface + ?Sized> Search<'a, S> {
             .map(|(point, displacement)| point + &(displacement * scale))
             .collect();
         self.constraints.enforce(&mut path);
+        let path = self.region.admit(path);
         self.measure(path)
     }
 
@@ -394,6 +408,9 @@ impl<S: PathSurface + ?Sized> Stepper for Search<'_, S> {
         state: &RingState,
     ) -> Result<Result<RingState, PathSearchStatus>, SaddleError> {
         let options = self.options;
+        if self.region.bounds(&state.path) {
+            return Ok(Err(PathSearchStatus::TrustBoundary));
+        }
         let points = self.action.points(&state.path)?;
         self.counts.search_hessians += points.len();
         let links = self
@@ -459,6 +476,7 @@ mod tests {
     use super::*;
     use crate::PointSurface;
     use crate::harmonic_reference::ReferenceDiscretization;
+    use crate::path_search::separation;
     use crate::ring::RingClosure;
     use ndarray::{ArrayView2, array};
     use std::f64::consts::PI;
@@ -778,6 +796,12 @@ mod tests {
         let ended = optimize_ring(&action, &start, None, &surface, &short, |_| ()).unwrap();
         assert_eq!(ended.status, PathSearchStatus::IterationLimit);
         assert_eq!(ended.state.counts.steps, 1);
+        let radius = 0.05;
+        let near = tight().with_maximum_displacement(radius);
+        let held = optimize_ring(&action, &start, None, &surface, &near, |_| ()).unwrap();
+        assert_eq!(held.status, PathSearchStatus::TrustBoundary);
+        let distance = separation(&held.state.path, &start);
+        assert!((distance - radius).abs() < 1e-12, "{distance}");
         // Already stationary: the constant path in the well.
         let rest = vec![array![0.0, 0.0]; 40];
         let still = optimize_ring(&action, &rest, None, &surface, &tight(), |_| ()).unwrap();
@@ -798,6 +822,8 @@ mod tests {
             tight().with_force_tolerance(0.0),
             tight().with_constraint_tolerance(f64::NAN),
             tight().with_maximum_step(-1.0),
+            tight().with_maximum_displacement(0.0),
+            tight().with_maximum_displacement(f64::NAN),
             tight().with_hessian_step(f64::INFINITY),
             tight().with_maximum_backtracks(0),
             tight().with_refine_above(1.0),
