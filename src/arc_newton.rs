@@ -35,6 +35,7 @@ pub enum ArcDuration {
 
 /// A joint step of the nodes and the arc duration.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct ArcNewtonStep {
     pub displacement: Vec<Array1<f64>>,
     /// The forces of the constraints at the predicted stationary point.
@@ -166,6 +167,7 @@ pub(crate) fn constrained_step(
 
 /// Links whose loop has one negative direction on the constraint planes.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct IndexOneKernel {
     pub segments: Vec<GaussianSegment>,
     /// Multiple of the identity that was added to the loop.

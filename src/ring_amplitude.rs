@@ -152,6 +152,7 @@ impl RingAmplitudeOptions {
 
 /// The stationary path on one plane of constant amplitude.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct RingAmplitudeSample {
     /// Target of the constraint.
     pub amplitude: f64,
@@ -167,6 +168,7 @@ pub struct RingAmplitudeSample {
 
 /// The planes that were searched and the reason there are no more.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct RingAmplitudeSearch {
     /// In the order of the searches; there is at least one.
     pub samples: Vec<RingAmplitudeSample>,

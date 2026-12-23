@@ -56,6 +56,7 @@ use crate::segment_chain::{
 
 /// Determinant of a closed chain on the complement of its constraints.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct CyclicDeterminant {
     /// `log |det K| - sum_i log det L_i`; absent when an eigenvalue of the
     /// border is zero within its arithmetic error.
@@ -104,6 +105,7 @@ impl CyclicDeterminant {
 
 /// Response of a constrained loop to nodal sources.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct CyclicSolution {
     /// `X` with `K X + N Lambda = F` and `N^T X = 0`, one column per source.
     pub values: Array2<f64>,
@@ -578,6 +580,7 @@ impl<'a> CyclicChain<'a> {
 
 /// How a Gaussian rate responds to the Hessian of one node.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct CurvatureInfluence {
     /// Derivative of the logarithm of the rate in each Hessian entry.
     pub gradient: Array2<f64>,

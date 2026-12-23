@@ -215,6 +215,7 @@ with_setters!(ArcSearchOptions {
 
 /// How far a loop is from stationary.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct ArcResiduals {
     /// Largest norm of a node's action gradient per unit of its time.
     pub force: f64,
@@ -228,6 +229,7 @@ pub struct ArcResiduals {
 
 /// One accepted loop of a search.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct ArcState {
     pub path: Vec<Array1<f64>>,
     /// The surface at the nodes.
@@ -243,6 +245,7 @@ pub struct ArcState {
 
 /// The last accepted loop of a search and the reason it is the last.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct ArcSearch {
     pub state: ArcState,
     pub status: PathSearchStatus,

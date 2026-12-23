@@ -261,6 +261,7 @@ pub fn log_family_rate(
 
 /// Decay rate of a well through one stationary loop.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct ArcRate {
     /// Logarithm of the rate, in the inverse units of the period.
     pub log_rate: f64,

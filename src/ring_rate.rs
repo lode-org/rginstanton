@@ -154,6 +154,7 @@ impl StationaryPoint {
 
 /// The rate through one stationary ring.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct RingRate {
     /// Logarithm of the rate, in the inverse units of the duration.
     pub log_rate: f64,

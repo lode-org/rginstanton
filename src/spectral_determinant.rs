@@ -84,6 +84,7 @@ pub fn scaled_bessel_i0(z: f64) -> Result<f64, SaddleError> {
 
 /// Classical configurational integral of one periodic mode.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct SoftModePartition {
     /// The integral over one period.
     pub partition: f64,
@@ -136,6 +137,7 @@ pub fn soft_mode_partition(
 
 /// An extrapolated logarithm of a determinant.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct LogDetPlus {
     /// The value at zero shift of the quadratic fit.
     pub value: f64,

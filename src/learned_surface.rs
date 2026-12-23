@@ -61,6 +61,7 @@ pub struct SurfaceVariance {
 
 /// A node of a path and its part in the uncertainty of the path's forces.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct NodeUncertainty {
     /// Row of the node.
     pub node: usize,

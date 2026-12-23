@@ -125,6 +125,7 @@ impl PathConstraints {
 
 /// Work done by a search.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PathSearchCounts {
     /// Points at which the surface was evaluated.
     pub evaluations: usize,
@@ -139,6 +140,7 @@ pub struct PathSearchCounts {
 
 /// Why a search ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PathSearchStatus {
     Converged,
     IterationLimit,

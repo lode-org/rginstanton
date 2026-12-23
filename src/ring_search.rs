@@ -183,6 +183,7 @@ impl RingSearchOptions {
 
 /// How far a ring is from stationary.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct RingResiduals {
     /// Largest norm of a node's action gradient per unit of its time.
     pub force: f64,
@@ -194,6 +195,7 @@ pub struct RingResiduals {
 
 /// One accepted path of a search.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct RingState {
     /// The stored nodes.
     pub path: Vec<Array1<f64>>,
@@ -207,6 +209,7 @@ pub struct RingState {
 
 /// The last accepted path of a search and the reason it is the last.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct RingSearch {
     pub state: RingState,
     pub status: PathSearchStatus,

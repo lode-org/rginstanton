@@ -53,6 +53,7 @@ const ROTATION_TOLERANCE: f64 = 1e-10;
 
 /// Motions of a system that change none of its energies.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub enum RigidMotion {
     /// None: the surface holds the system in its place.
     #[default]
@@ -67,6 +68,7 @@ pub enum RigidMotion {
 
 /// The orbit of a path under the rigid motions of its system.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct RigidOrbit {
     /// Orthonormal directions of the orbit, one per column, over the
     /// coordinates of all nodes.

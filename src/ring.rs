@@ -47,6 +47,7 @@ use crate::mass_metric::MassMetric;
 
 /// Where the last link of a ring ends.
 #[derive(Debug, Clone, Default, PartialEq)]
+#[non_exhaustive]
 pub enum RingClosure {
     /// On the first node.
     #[default]
@@ -110,6 +111,7 @@ impl RingClosure {
 
 /// The action of a ring and its derivatives.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct RingEvaluation {
     /// Action of the whole ring.
     pub action: f64,

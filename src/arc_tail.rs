@@ -28,6 +28,7 @@ use crate::harmonic_reference::{HarmonicReference, PotentialEvaluation};
 
 /// How the potential enters the links of the arc.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ArcQuadrature {
     /// Exact bridges of the well plus the trapezoid of what the potential
     /// has beyond it: [`ArcTailAction::evaluate`].
@@ -40,6 +41,7 @@ pub enum ArcQuadrature {
 
 /// Action of an arc-and-tail loop and its derivatives.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct ArcTailEvaluation {
     /// How the potential entered the arc.
     pub quadrature: ArcQuadrature,

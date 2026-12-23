@@ -38,6 +38,7 @@ use crate::path_search::evaluate_points;
 
 /// What the correction adds to the potential at one node.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct ReferenceForceGradient {
     /// `h^2 |r|^2 / 24`.
     pub potential: f64,
@@ -133,6 +134,7 @@ with_setters!(HessianDifferences {
 /// The residual gradients of an arc and the response of the potential to
 /// them, which is all that the correction needs from the surface.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct ArcForceGradient {
     /// `r = grad V - K q` at each node.
     pub residual_gradients: Vec<Array1<f64>>,
