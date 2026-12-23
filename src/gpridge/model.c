@@ -130,6 +130,60 @@ int rginstanton_gp_mean_hessian_batch(gpr_model_t model, const double *x, size_t
 #endif
 }
 
+/* The products H(x_i) v_i at n_points points. */
+int rginstanton_gp_mean_hessian_action(gpr_model_t model, const double *x, size_t nx,
+                                       const double *v, size_t nv, double *hv, size_t nhv,
+                                       int n_points, int dof) {
+#if defined(GPR_C_ABI_MINOR) && GPR_C_ABI_MINOR >= 20
+    gpr_derivative_options_t opts = gpr_derivative_options_defaults();
+    gpr_derivative_report_t rep = {0};
+    rep.struct_size = sizeof(rep);
+    return gpr_model_mean_hessian_action_batch_checked(model, &opts, x, nx, n_points, dof, v, nv,
+                                                       1, hv, nhv, &rep);
+#else
+    (void)model;
+    (void)x;
+    (void)nx;
+    (void)v;
+    (void)nv;
+    (void)hv;
+    (void)nhv;
+    (void)n_points;
+    (void)dof;
+    return -10; /* GPR_ERR_UNSUPPORTED */
+#endif
+}
+
+/* Covariance of all energies and gradients at n_points points: every energy
+ * first, then component 0 of every gradient, and so on. */
+int rginstanton_gp_posterior_covariance(gpr_model_t model, const double *x, size_t nx, double *cov,
+                                        size_t ncov, int n_points, int dof) {
+#if defined(GPR_C_ABI_MINOR) && GPR_C_ABI_MINOR >= 27
+    gpr_derivative_options_t opts = gpr_derivative_options_defaults();
+    gpr_derivative_report_t rep = {0};
+    rep.struct_size = sizeof(rep);
+    return gpr_model_posterior_covariance_batch_checked(model, &opts, x, nx, n_points, dof, cov,
+                                                        ncov, &rep);
+#else
+    (void)model;
+    (void)x;
+    (void)nx;
+    (void)cov;
+    (void)ncov;
+    (void)n_points;
+    (void)dof;
+    return -10; /* GPR_ERR_UNSUPPORTED */
+#endif
+}
+
+/* The number of length scales of the kernel, one for all pairs of species or
+ * one for each. They are written when `out` has room for them. */
+int rginstanton_gp_length_scales(gpr_model_t model, double *out, int room) {
+    int count = gpr_model_n_lengthscales(model);
+    if (count > room) return count;
+    return gpr_model_get_lengthscales(model, out) == 0 ? count : -1;
+}
+
 int rginstanton_gp_hessian_trace_variance(gpr_model_t model, const double *x, size_t nx,
                                           const double *a, size_t na, double *var_out,
                                           size_t n_var, int n_points, int dof) {

@@ -1,6 +1,6 @@
 //! Fit and update the `TheochemUI/gpridge` atomic energy/gradient model for
 //! active-learning LI-NEB bands and curvature queries.
-use crate::{PointSurface, SaddleError};
+use crate::{LearnedSurface, PathSurface, PointSurface, SaddleError, SurfaceVariance};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use rgsafemath_core::ndarray_ext::gemv_dot2_nd;
 use rgsafemath_core::{exact_dot_f64, exact_sum_f64};
@@ -109,6 +109,9 @@ impl QuadraticPrior {
     }
 }
 
+/// Energy and gradient of one state.
+type StateValue = (f64, Array1<f64>);
+
 /// Coupled two-state quadratic diabatic prior (`V_1`, `V_2`, constant coupling `delta`)
 /// for empirical-valence-bond / avoided-crossing GP residual priors.
 ///
@@ -148,10 +151,7 @@ impl TwoStateQuadraticPrior {
     }
 
     /// Evaluate both diabatic states `((V_1(x), grad V_1(x)), (V_2(x), grad V_2(x)))`.
-    pub fn eval_diabatic(
-        &self,
-        x: &[f64],
-    ) -> Result<((f64, Array1<f64>), (f64, Array1<f64>)), SaddleError> {
+    pub fn eval_diabatic(&self, x: &[f64]) -> Result<(StateValue, StateValue), SaddleError> {
         let dof = self.reactant.reference.len();
         if x.len() != dof || self.product.reference.len() != dof {
             return Err(SaddleError::Shape(
@@ -303,6 +303,27 @@ unsafe extern "C" {
         n_points: i32,
         dof: i32,
     ) -> i32;
+    fn rginstanton_gp_mean_hessian_action(
+        model: *mut c_void,
+        x: *const f64,
+        nx: usize,
+        v: *const f64,
+        nv: usize,
+        hv: *mut f64,
+        nhv: usize,
+        n_points: i32,
+        dof: i32,
+    ) -> i32;
+    fn rginstanton_gp_posterior_covariance(
+        model: *mut c_void,
+        x: *const f64,
+        nx: usize,
+        cov: *mut f64,
+        ncov: usize,
+        n_points: i32,
+        dof: i32,
+    ) -> i32;
+    fn rginstanton_gp_length_scales(model: *mut c_void, out: *mut f64, room: i32) -> i32;
     fn rginstanton_gp_hessian_trace_variance(
         model: *mut c_void,
         x: *const f64,
@@ -343,7 +364,8 @@ struct Archive {
     e: Vec<f64>,
     g: Vec<f64>,
     seen: HashSet<Vec<u64>>,
-    held_rows: usize,
+    /// Rows that the posterior holds, in ascending order.
+    held: Vec<usize>,
 }
 
 impl Archive {
@@ -353,7 +375,7 @@ impl Archive {
             e: Vec::new(),
             g: Vec::new(),
             seen: HashSet::new(),
-            held_rows: 0,
+            held: Vec::new(),
         }
     }
 
@@ -371,6 +393,82 @@ impl Archive {
         self.g.extend_from_slice(grad);
         true
     }
+
+    fn row(&self, row: usize) -> &[f64] {
+        let dof = self.x.len() / self.e.len();
+        &self.x[row * dof..(row + 1) * dof]
+    }
+
+    /// The rows of a fit in ascending order: those closest to `focus`, or the
+    /// newest ones without it, and of two equally close rows the newer one.
+    /// The window grows to the number of points in `focus`, so that a
+    /// measurement at each of them stays in the fit.
+    fn window(&self, limit: Option<usize>, focus: Option<ArrayView2<'_, f64>>) -> Vec<usize> {
+        let rows = self.len();
+        let limit = limit.map_or(rows, |limit| limit.max(focus.map_or(0, |f| f.nrows())));
+        if rows <= limit {
+            return (0..rows).collect();
+        }
+        let Some(focus) = focus else {
+            return (rows - limit..rows).collect();
+        };
+        let apart = |row: usize| {
+            let squared = |point: ArrayView1<'_, f64>| -> f64 {
+                let pairs = self.row(row).iter().zip(point);
+                pairs.map(|(a, b)| (a - b) * (a - b)).sum()
+            };
+            focus
+                .rows()
+                .into_iter()
+                .map(squared)
+                .fold(f64::INFINITY, f64::min)
+        };
+        let mut order: Vec<(f64, usize)> = (0..rows).map(|row| (apart(row), row)).collect();
+        order.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+        let mut chosen: Vec<usize> = order.into_iter().take(limit).map(|(_, row)| row).collect();
+        chosen.sort_unstable();
+        chosen
+    }
+}
+
+/// The pairs of atoms whose inverse distances are the coordinates of the
+/// kernel: mobile atoms with each other and with the fixed atoms near them.
+struct Pairs {
+    /// Species of every mobile atom.
+    mobile: Vec<usize>,
+    /// Species and place of every fixed atom that the kernel sees.
+    fixed: Vec<(usize, [f64; 3])>,
+    /// Number of species.
+    species: usize,
+}
+
+impl Pairs {
+    /// Species pairs, the most length scales a kernel has.
+    fn kinds(&self) -> usize {
+        self.species * (self.species + 1) / 2
+    }
+
+    /// `sqrt(2) / (l r)` of every pair, with one length scale `l` for all or
+    /// one for each pair of species, row by row of the upper triangle.
+    fn features(&self, x: &[f64], lengths: &[f64]) -> Vec<f64> {
+        let place = |atom: usize| [x[3 * atom], x[3 * atom + 1], x[3 * atom + 2]];
+        let feature = |(s, a): (usize, [f64; 3]), (t, b): (usize, [f64; 3])| {
+            let (low, high) = (s.min(t), s.max(t));
+            let kind = low * (2 * self.species - low + 1) / 2 + high - low;
+            let length = lengths[if lengths.len() == 1 { 0 } else { kind }];
+            let r = (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2]);
+            std::f64::consts::SQRT_2 / (length * r)
+        };
+        let mut features = Vec::new();
+        for (i, &species) in self.mobile.iter().enumerate() {
+            let own = (species, place(i));
+            for (j, &other) in self.mobile[..i].iter().enumerate() {
+                features.push(feature(own, (other, place(j))));
+            }
+            features.extend(self.fixed.iter().map(|&atom| feature(own, atom)));
+        }
+        features
+    }
 }
 
 /// Persistent `TheochemUI/gpridge` model supporting batched prediction,
@@ -381,6 +479,7 @@ pub struct Model {
     archive: Mutex<Archive>,
     pub predictions: AtomicI64,
     dof: i32,
+    pairs: Pairs,
     prior: Option<QuadraticPrior>,
     local_window: Option<usize>,
     judged_append_sigmas: Option<f64>,
@@ -482,6 +581,26 @@ impl Model {
             return Err(native_error("initialization"));
         }
         let handle = Handle(ptr);
+        // The library chooses the fixed atoms once, around the reference.
+        let near = |place: &[f64]| {
+            settings.active_frozen_radius.is_none_or(|radius| {
+                let within = |atom: &[f64]| {
+                    let squared = atom.iter().zip(place).map(|(a, b)| (a - b) * (a - b));
+                    squared.sum::<f64>() < radius * radius
+                };
+                !(radius > 0.0 && radius.is_finite()) || x_slice[..dof].chunks_exact(3).any(within)
+            })
+        };
+        let pairs = Pairs {
+            mobile: types[..z.len()].iter().map(|&t| t as usize).collect(),
+            fixed: types[z.len()..]
+                .iter()
+                .zip(fixed_positions.chunks_exact(3))
+                .filter(|(_, place)| near(place))
+                .map(|(&t, place)| (t as usize, [place[0], place[1], place[2]]))
+                .collect(),
+            species: species.len(),
+        };
         let mut archive = Archive::new();
         for (row, (energy, grad)) in coords.rows().into_iter().zip(samples.iter()) {
             let row_std = row.as_standard_layout();
@@ -518,12 +637,13 @@ impl Model {
         {
             return Err(native_error("training"));
         }
-        archive.held_rows = archive.len();
+        archive.held = (0..archive.len()).collect();
         Ok(Self {
             handle: Mutex::new(handle),
             archive: Mutex::new(archive),
             predictions: AtomicI64::new(0),
             dof: d,
+            pairs,
             prior,
             local_window: settings.local_window.filter(|&w| w > 0),
             judged_append_sigmas: settings
@@ -544,7 +664,9 @@ impl Model {
     /// residuals lie within `sigmas * std` of the live posterior are appended
     /// in place via `gpr_model_append_fixed_checked` (Cholesky block update);
     /// contradicted rows or windowed refits retrain cleanly on the selected
-    /// rows nearest to `focus_band`.
+    /// rows nearest to `focus_band`. A window smaller than the band grows to
+    /// it. Without new rows the model is only refitted when another set of rows
+    /// is nearest.
     pub fn update_observations(
         &self,
         coords: ArrayView2<f64>,
@@ -589,7 +711,8 @@ impl Model {
             );
         }
         let added = archive.len() - before;
-        if added == 0 {
+        let selected = archive.window(self.local_window, focus_band);
+        if added == 0 && selected == archive.held {
             return Ok((0, false));
         }
 
@@ -598,11 +721,11 @@ impl Model {
             .lock()
             .map_err(|_| SaddleError::Surface("GPRidge model lock poisoned".into()))?;
 
-        // Fast judged Cholesky append when archive fits in local_window and
-        // the live posterior holds the prefix `0..before`.
-        let within_window = self.local_window.is_none_or(|limit| archive.len() <= limit);
-        if within_window
-            && archive.held_rows == before
+        // Fast judged Cholesky append when every row fits in the window and the
+        // live posterior holds all rows before the new ones.
+        if added > 0
+            && selected.len() == archive.len()
+            && archive.held.len() == before
             && let Some(sigmas) = self.judged_append_sigmas
         {
             let x_new = &archive.x[before * dof..];
@@ -661,7 +784,7 @@ impl Model {
                     )
                 };
                 if rc_app == 0 {
-                    archive.held_rows = archive.len();
+                    archive.held = selected;
                     return Ok((added, false));
                 }
                 if rc_app != GPR_ERR_UNSUPPORTED {
@@ -670,40 +793,12 @@ impl Model {
             }
         }
 
-        // Cold refit: either on all rows or the `local_window` rows nearest to `focus_band`.
-        let selected: Vec<usize> = match (self.local_window, focus_band) {
-            (Some(limit), Some(focus)) if archive.len() > limit => {
-                let mut dists: Vec<(f64, usize)> = (0..archive.len())
-                    .map(|r| {
-                        let xr = &archive.x[r * dof..(r + 1) * dof];
-                        let mut best = f64::INFINITY;
-                        for frow in focus.rows() {
-                            let mut d2 = 0.0;
-                            for (a, b) in xr.iter().zip(frow.iter()) {
-                                let diff = a - b;
-                                d2 += diff * diff;
-                            }
-                            best = best.min(d2);
-                        }
-                        (best, r)
-                    })
-                    .collect();
-                dists.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
-                let mut idx: Vec<usize> = dists.into_iter().take(limit).map(|(_, r)| r).collect();
-                idx.sort_unstable();
-                idx
-            }
-            (Some(limit), None) if archive.len() > limit => {
-                ((archive.len() - limit)..archive.len()).collect()
-            }
-            _ => (0..archive.len()).collect(),
-        };
-
+        // Cold refit on the rows of the window.
         let mut x_fit = Vec::with_capacity(selected.len() * dof);
         let mut e_fit = Vec::with_capacity(selected.len());
         let mut g_fit = Vec::with_capacity(selected.len() * dof);
         for &r in &selected {
-            x_fit.extend_from_slice(&archive.x[r * dof..(r + 1) * dof]);
+            x_fit.extend_from_slice(archive.row(r));
             e_fit.push(archive.e[r]);
             g_fit.extend_from_slice(&archive.g[r * dof..(r + 1) * dof]);
         }
@@ -723,15 +818,128 @@ impl Model {
             )
         } != 0
         {
-            archive.held_rows = 0;
+            archive.held.clear();
             return Err(native_error("training"));
         }
-        archive.held_rows = if selected.len() == archive.len() {
-            archive.len()
-        } else {
-            0
-        };
+        archive.held = selected;
         Ok((added, true))
+    }
+
+    /// Distance of each of `points` from the closest geometry of the fit, in
+    /// the metric of the kernel: energies at the distance `d` have the prior
+    /// correlation `exp(-d^2 / 2)`, and the searches of the library take a
+    /// geometry farther than 1 from every observation for unknown.
+    ///
+    /// `d^2 = 2 sum_p ((1/r_p - 1/r'_p) / l_p)^2`, over the pairs `p` of two
+    /// mobile atoms and of a mobile atom with a fixed one that the kernel sees
+    /// ([`SearchSettings::active_frozen_radius`]).
+    pub fn feature_distances(
+        &self,
+        points: ArrayView2<'_, f64>,
+    ) -> Result<Array1<f64>, SaddleError> {
+        let dof = self.dof as usize;
+        if points.ncols() != dof {
+            return Err(SaddleError::Shape(
+                "GPRidge distance query dimension mismatch".into(),
+            ));
+        }
+        let archive = self
+            .archive
+            .lock()
+            .map_err(|_| SaddleError::Surface("GPRidge archive lock poisoned".into()))?;
+        let mut lengths = vec![0.0; self.pairs.kinds()];
+        let count = {
+            let handle = self
+                .handle
+                .lock()
+                .map_err(|_| SaddleError::Surface("GPRidge model lock poisoned".into()))?;
+            let room = i32::try_from(lengths.len())
+                .map_err(|_| SaddleError::Shape("GPRidge species pairs exceed i32".into()))?;
+            unsafe { rginstanton_gp_length_scales(handle.0, lengths.as_mut_ptr(), room) }
+        };
+        if count != 1 && usize::try_from(count) != Ok(lengths.len()) {
+            return Err(native_error("length scales"));
+        }
+        lengths.truncate(count as usize);
+        if lengths.iter().any(|l| !(l.is_finite() && *l > 0.0)) {
+            return Err(SaddleError::NonFinite("GPRidge length scales"));
+        }
+        let known: Vec<Vec<f64>> = archive
+            .held
+            .iter()
+            .map(|&row| self.pairs.features(archive.row(row), &lengths))
+            .collect();
+        let closest = |point: ArrayView1<'_, f64>| {
+            let own = self.pairs.features(&point.to_vec(), &lengths);
+            let squared = |other: &Vec<f64>| -> f64 {
+                own.iter().zip(other).map(|(a, b)| (a - b) * (a - b)).sum()
+            };
+            known
+                .iter()
+                .map(squared)
+                .fold(f64::INFINITY, f64::min)
+                .sqrt()
+        };
+        Ok(points.rows().into_iter().map(closest).collect())
+    }
+
+    /// Covariance of the energies and gradients of the surface at `points`
+    /// under the model (ABI 1.27+).
+    ///
+    /// With `n` points of `d` coordinates the matrix has `n (1 + d)` rows: the
+    /// energies of all points come first, then component 0 of all gradients,
+    /// and so on, so the energy of point `i` is row `i` and component `c` of
+    /// its gradient row `(1 + c) n + i`. `a^T C a` is the variance of the sum
+    /// of these values with the weights `a`.
+    ///
+    /// It holds neither the noise of a measurement nor the calibration of
+    /// [`Self::predict_variance_batch`], and an entry on the diagonal can be
+    /// negative by rounding.
+    pub fn posterior_covariance(
+        &self,
+        points: ArrayView2<'_, f64>,
+    ) -> Result<Array2<f64>, SaddleError> {
+        let (n, dof) = points.dim();
+        if dof != self.dof as usize {
+            return Err(SaddleError::Shape(
+                "GPRidge covariance query dimension mismatch".into(),
+            ));
+        }
+        let order = n * (1 + dof);
+        let mut covariance = Array2::zeros((order, order));
+        if n == 0 {
+            return Ok(covariance);
+        }
+        let points = points.as_standard_layout();
+        let count = i32::try_from(n)
+            .map_err(|_| SaddleError::Shape("GPRidge covariance count exceeds i32".into()))?;
+        let handle = self
+            .handle
+            .lock()
+            .map_err(|_| SaddleError::Surface("GPRidge model lock poisoned".into()))?;
+        let status = unsafe {
+            rginstanton_gp_posterior_covariance(
+                handle.0,
+                points.as_ptr(),
+                points.len(),
+                covariance.as_mut_ptr(),
+                covariance.len(),
+                count,
+                self.dof,
+            )
+        };
+        if status == GPR_ERR_UNSUPPORTED {
+            return Err(SaddleError::Surface(
+                "a joint covariance needs GPRidge with the C interface 1.27 or later".into(),
+            ));
+        }
+        if status != 0 {
+            return Err(native_error("posterior covariance"));
+        }
+        if covariance.iter().any(|v: &f64| !v.is_finite()) {
+            return Err(SaddleError::NonFinite("GPRidge posterior covariance"));
+        }
+        Ok(covariance)
     }
 
     /// Posterior energy and gradient variances across `points` (`(n_queries, dof)`).
@@ -995,6 +1203,90 @@ impl PointSurface for Model {
             out.push((e, g));
         }
         Ok(out)
+    }
+
+    fn hessian_vector(
+        &self,
+        x: ArrayView1<'_, f64>,
+        v: ArrayView1<'_, f64>,
+    ) -> Result<Option<Array1<f64>>, SaddleError> {
+        let dof = self.dof as usize;
+        if x.len() != dof || v.len() != dof {
+            return Err(SaddleError::Shape(
+                "GPRidge Hessian product dimension mismatch".into(),
+            ));
+        }
+        let (x, direction) = (x.to_vec(), v.to_vec());
+        let mut product = Array1::zeros(dof);
+        let handle = self
+            .handle
+            .lock()
+            .map_err(|_| SaddleError::Surface("GPRidge model lock poisoned".into()))?;
+        let status = unsafe {
+            rginstanton_gp_mean_hessian_action(
+                handle.0,
+                x.as_ptr(),
+                x.len(),
+                direction.as_ptr(),
+                direction.len(),
+                product.as_mut_ptr(),
+                product.len(),
+                1,
+                self.dof,
+            )
+        };
+        if status == GPR_ERR_UNSUPPORTED {
+            return Ok(None);
+        }
+        if status != 0 {
+            return Err(native_error("Hessian product"));
+        }
+        if let Some(prior) = &self.prior {
+            product += &gemv_dot2_nd(prior.hessian.view(), v);
+        }
+        if product.iter().any(|v| !v.is_finite()) {
+            return Err(SaddleError::NonFinite("GPRidge Hessian product"));
+        }
+        Ok(Some(product))
+    }
+}
+
+/// The variances include the noise of a measurement and the calibration of the
+/// library, and the distances are [`Model::feature_distances`].
+impl LearnedSurface for Model {
+    fn learn(
+        &self,
+        points: ArrayView2<'_, f64>,
+        values: &[(f64, Array1<f64>)],
+        focus: ArrayView2<'_, f64>,
+    ) -> Result<(), SaddleError> {
+        self.update_observations(points, values, Some(focus))?;
+        Ok(())
+    }
+
+    fn variances(
+        &self,
+        points: ArrayView2<'_, f64>,
+    ) -> Result<Option<SurfaceVariance>, SaddleError> {
+        let (energies, gradients) = self.predict_variance_batch(points)?;
+        Ok(Some(SurfaceVariance {
+            energies,
+            gradients,
+        }))
+    }
+
+    fn distances(&self, points: ArrayView2<'_, f64>) -> Result<Option<Array1<f64>>, SaddleError> {
+        self.feature_distances(points).map(Some)
+    }
+}
+
+/// The Hessians of the posterior mean.
+impl PathSurface for Model {
+    fn search_hessians(
+        &self,
+        points: ArrayView2<'_, f64>,
+    ) -> Result<Vec<Array2<f64>>, SaddleError> {
+        self.mean_hessian_batch(points)
     }
 }
 
@@ -1272,5 +1564,230 @@ mod tests {
         let valid = TwoStateQuadraticPrior::new(p1.clone(), p1, 0.1).unwrap();
         assert!(valid.eval_diabatic(&[0.0, 1.0]).is_err());
         assert!(valid.adiabatic_lower(&[f64::INFINITY]).is_err());
+    }
+
+    unsafe extern "C" {
+        fn gpr_model_prediction_supported_checked(
+            model: *mut c_void,
+            x: *const f64,
+            nx: usize,
+            dof: i32,
+            supported: *mut i32,
+        ) -> i32;
+    }
+
+    const FIXED: [i32; 3] = [8, 78, 78];
+    const PLACES: [f64; 9] = [0.0, 2.1, 0.0, 0.3, -2.0, 0.4, 5.5, 0.2, 0.0];
+
+    /// `sum exp(-r^2 / 2)` over the pairs of two mobile atoms and the fixed
+    /// ones, with its gradient.
+    fn hills(x: ArrayView1<'_, f64>) -> (f64, Array1<f64>) {
+        let (mut energy, mut gradient) = (0.0, Array1::zeros(6));
+        let mut pair = |atom: usize, other: Option<usize>, place: [f64; 3]| {
+            let r: [f64; 3] = std::array::from_fn(|k| x[3 * atom + k] - place[k]);
+            let value = (-0.5 * r.iter().map(|r| r * r).sum::<f64>()).exp();
+            energy += value;
+            for (k, r) in r.iter().enumerate() {
+                gradient[3 * atom + k] -= value * r;
+                if let Some(other) = other {
+                    gradient[3 * other + k] += value * r;
+                }
+            }
+        };
+        pair(0, Some(1), [x[3], x[4], x[5]]);
+        for atom in 0..2 {
+            for place in PLACES.chunks_exact(3) {
+                pair(atom, None, [place[0], place[1], place[2]]);
+            }
+        }
+        (energy, gradient)
+    }
+
+    /// Geometries on the way of the first atom past the second one.
+    fn passage(rows: usize) -> Array2<f64> {
+        Array2::from_shape_fn((rows, 6), |(i, k)| {
+            let t = i as f64 / (rows - 1) as f64;
+            [
+                -0.9 + 1.8 * t,
+                0.3 * t,
+                0.2,
+                0.1 + 0.2 * t,
+                0.9 - 0.1 * t,
+                -1.1,
+            ][k]
+        })
+    }
+
+    fn fitted(rows: usize, settings: &SearchSettings) -> Model {
+        let coords = passage(rows);
+        let samples: Vec<_> = coords.rows().into_iter().map(hills).collect();
+        Model::fit(&[1, 8], &FIXED, &PLACES, coords.view(), &samples, settings).unwrap()
+    }
+
+    /// The library says whether it knows a geometry, which is the case up to
+    /// the distance 1, with an allowance of `sqrt(eps)` for rounding. A fixed
+    /// atom farther away than the active radius does not count.
+    #[test]
+    fn the_library_knows_what_is_closer_than_one() {
+        let limit = 1.0 + f64::EPSILON.sqrt();
+        for (active_frozen_radius, seen) in [(None, 3), (Some(4.0), 2)] {
+            let model = fitted(
+                6,
+                &SearchSettings {
+                    active_frozen_radius,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(model.pairs.fixed.len(), seen);
+            let start = passage(6).row(0).to_owned();
+            let known = |x: &Array1<f64>| {
+                let handle = model.handle.lock().unwrap();
+                let mut supported = -1;
+                let status = unsafe {
+                    gpr_model_prediction_supported_checked(
+                        handle.0,
+                        x.as_ptr(),
+                        x.len(),
+                        model.dof,
+                        &mut supported,
+                    )
+                };
+                assert_eq!(status, 0);
+                supported == 1
+            };
+            let distance = |x: &Array1<f64>| {
+                let point = x.view().insert_axis(ndarray::Axis(0));
+                model.feature_distances(point).unwrap()[0]
+            };
+            assert_eq!(distance(&start), 0.0);
+            // Each mobile atom moves towards each fixed one and the other.
+            for atom in 0..2 {
+                let other = 3 - 3 * atom;
+                let goals = PLACES.chunks_exact(3).map(ArrayView1::from);
+                let goals = goals.chain([start.slice(ndarray::s![other..other + 3])]);
+                for (place, goal) in goals.enumerate() {
+                    let at = |t: f64| {
+                        let mut x = start.clone();
+                        for k in 0..3 {
+                            x[3 * atom + k] += t * (goal[k] - start[3 * atom + k]);
+                        }
+                        x
+                    };
+                    let end = 1.0 - 1e-6;
+                    for x in (0..=40).map(|i| at(end * f64::from(i) / 40.0)) {
+                        assert_eq!(known(&x), distance(&x) <= limit, "{atom} {place}");
+                    }
+                    // Only an atom of the kernel has to stop the approach.
+                    if (seen..3).contains(&place) {
+                        continue;
+                    }
+                    let (mut inside, mut outside) = (0.0, end);
+                    assert!(known(&at(inside)) && !known(&at(outside)));
+                    while outside - inside > 1e-14 {
+                        let middle = 0.5 * (inside + outside);
+                        *if known(&at(middle)) {
+                            &mut inside
+                        } else {
+                            &mut outside
+                        } = middle;
+                    }
+                    let last = distance(&at(inside));
+                    assert!((last - limit).abs() < 1e-10, "{atom} {place}: {last}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hessian_products_are_those_of_the_mean() {
+        let model = fitted(6, &SearchSettings::default());
+        let x = array![0.1, 0.25, 0.15, 0.2, 0.8, -1.0];
+        let v = array![0.3, -0.5, 0.2, 0.6, 0.1, -0.4];
+        let product = model.hessian_vector(x.view(), v.view()).unwrap().unwrap();
+        let point = x.view().insert_axis(ndarray::Axis(0));
+        let direct = model.mean_hessian_batch(point).unwrap()[0].dot(&v);
+        let slope = |t: f64| model.eval((&x + &(t * &v)).view()).unwrap().1;
+        let h = 1e-3;
+        let central = |h: f64| (slope(h) - slope(-h)) / (2.0 * h);
+        let differences = (4.0 * central(h) - central(2.0 * h)) / 3.0;
+        let largest = |v: &Array1<f64>| v.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+        let scale = largest(&direct);
+        assert!(largest(&(&product - &direct)) < 1e-12 * scale);
+        assert!(
+            largest(&(&product - &differences)) < 1e-8 * scale,
+            "{:e}",
+            largest(&(&product - &differences)) / scale
+        );
+    }
+
+    /// The gradient rows of the joint covariance are derivatives of its
+    /// energy rows.
+    #[test]
+    fn a_joint_covariance_differentiates_its_energies() {
+        let model = fitted(5, &SearchSettings::default());
+        let x = [0.35, 0.5, 0.1, 0.3, 1.0, -0.8];
+        let y = [-0.4, 0.3, 0.4, 0.0, 0.7, -1.2];
+        let h = 1e-3;
+        // The point, its neighbours at +-h and +-2h along every coordinate,
+        // and another point.
+        let mut points = vec![x];
+        for k in 0..6 {
+            for step in [h, -h, 2.0 * h, -2.0 * h] {
+                let mut moved = x;
+                moved[k] += step;
+                points.push(moved);
+            }
+        }
+        points.push(y);
+        let points = Array2::from_shape_fn((points.len(), 6), |(i, k)| points[i][k]);
+        let n = points.nrows();
+        let covariance = model.posterior_covariance(points.view()).unwrap();
+        assert_eq!(covariance.dim(), (7 * n, 7 * n));
+        let last = n - 1;
+        for k in 0..6 {
+            let near = |step: usize| 1 + 4 * k + step;
+            // With the energy and with every component of the gradient there.
+            for other in (0..7).map(|c| c * n + last) {
+                let difference = |plus: usize, minus: usize, h: f64| {
+                    (covariance[(near(plus), other)] - covariance[(near(minus), other)]) / (2.0 * h)
+                };
+                let slope = (4.0 * difference(0, 1, h) - difference(2, 3, 2.0 * h)) / 3.0;
+                let exact = covariance[((1 + k) * n, other)];
+                let scale =
+                    (covariance[((1 + k) * n, (1 + k) * n)] * covariance[(other, other)]).sqrt();
+                assert!(
+                    (slope - exact).abs() < 1e-7 * scale,
+                    "{k} {other}: {slope} {exact} {scale}"
+                );
+            }
+        }
+        let asymmetry = &covariance - &covariance.t();
+        assert!(asymmetry.iter().all(|v| v.abs() < 1e-12));
+    }
+
+    #[test]
+    fn a_window_follows_the_path() {
+        let settings = SearchSettings {
+            local_window: Some(3),
+            ..Default::default()
+        };
+        // The first, middle and last of nine geometries.
+        let model = fitted(3, &settings);
+        let all = passage(9);
+        let learn = |points: ArrayView2<'_, f64>, focus: ArrayView2<'_, f64>| {
+            let samples: Vec<_> = points.rows().into_iter().map(hills).collect();
+            let learned = model.update_observations(points, &samples, Some(focus));
+            (learned.unwrap(), model.archive.lock().unwrap().held.clone())
+        };
+        let (first, rest) = all.view().split_at(ndarray::Axis(0), 3);
+        // Four of the others are new; the last three are closest to the end.
+        let end = rest.slice(ndarray::s![4.., ..]);
+        assert_eq!(learn(rest, end), ((4, true), vec![2, 5, 6]));
+        assert_eq!(learn(first, first), ((2, true), vec![0, 7, 8]));
+        assert_eq!(learn(first, first), ((0, false), vec![0, 7, 8]));
+        // Known geometries elsewhere, and a path of more points than the
+        // window has rows.
+        assert_eq!(learn(end, end), ((0, true), vec![2, 5, 6]));
+        assert_eq!(learn(first, all.view()), ((0, true), (0..9).collect()));
     }
 }
