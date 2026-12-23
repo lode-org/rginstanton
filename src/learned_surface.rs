@@ -22,7 +22,8 @@ pub trait LearnedSurface: PointSurface {
     ///
     /// The model keeps what it was given before; a point may come twice. The
     /// rows of `focus` are the points a search asks for next. A model that
-    /// cannot keep everything keeps what was measured closest to them.
+    /// cannot keep everything keeps what was measured closest to them. There
+    /// may be no new point, only another focus.
     fn learn(
         &self,
         points: ArrayView2<'_, f64>,

@@ -25,6 +25,7 @@ pub mod line_neb;
 pub mod lineb;
 pub mod loop_rate;
 pub mod mass_metric;
+pub mod modelled_surface;
 pub mod path_correction;
 pub mod path_search;
 pub mod ring;
@@ -74,6 +75,7 @@ pub use loop_rate::{
     log_plane_jacobian,
 };
 pub use mass_metric::{MassMetric, MetricCovector, MetricPoint, MetricTangent};
+pub use modelled_surface::ModelledSurface;
 pub use path_correction::{HarmonicLoop, HarmonicPathCorrection, PointCurvature};
 pub use path_search::{PathConstraints, PathSearchCounts, PathSearchStatus, PathSurface};
 pub use rgmin::laplace_quad::{DynamicTier, LaplaceQuadEstimate, LaplaceQuadOptions};
