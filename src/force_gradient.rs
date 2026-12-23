@@ -255,9 +255,9 @@ impl ArcForceGradient {
             self.hessian_actions += active.len();
             let fine: Vec<Array1<f64>> = active
                 .iter()
-                .zip(measured.chunks_exact(2))
-                .map(|(&j, pair)| {
-                    (&pair[0].gradient - &pair[1].gradient) * (norms[j] / (2.0 * step))
+                .zip(measured.as_chunks().0)
+                .map(|(&j, [ahead, behind])| {
+                    (&ahead.gradient - &behind.gradient) * (norms[j] / (2.0 * step))
                 })
                 .collect();
             if let Some(coarse) = &coarse {

@@ -582,22 +582,23 @@ impl Model {
         }
         let handle = Handle(ptr);
         // The library chooses the fixed atoms once, around the reference.
-        let near = |place: &[f64]| {
+        let (atoms, _) = x_slice[..dof].as_chunks();
+        let near = |place: &[f64; 3]| {
             settings.active_frozen_radius.is_none_or(|radius| {
-                let within = |atom: &[f64]| {
+                let within = |atom: &[f64; 3]| {
                     let squared = atom.iter().zip(place).map(|(a, b)| (a - b) * (a - b));
                     squared.sum::<f64>() < radius * radius
                 };
-                !(radius > 0.0 && radius.is_finite()) || x_slice[..dof].chunks_exact(3).any(within)
+                !(radius > 0.0 && radius.is_finite()) || atoms.iter().any(within)
             })
         };
         let pairs = Pairs {
             mobile: types[..z.len()].iter().map(|&t| t as usize).collect(),
             fixed: types[z.len()..]
                 .iter()
-                .zip(fixed_positions.chunks_exact(3))
+                .zip(fixed_positions.as_chunks().0)
                 .filter(|(_, place)| near(place))
-                .map(|(&t, place)| (t as usize, [place[0], place[1], place[2]]))
+                .map(|(&t, &place)| (t as usize, place))
                 .collect(),
             species: species.len(),
         };
@@ -1597,8 +1598,8 @@ mod tests {
         };
         pair(0, Some(1), [x[3], x[4], x[5]]);
         for atom in 0..2 {
-            for place in PLACES.chunks_exact(3) {
-                pair(atom, None, [place[0], place[1], place[2]]);
+            for &place in PLACES.as_chunks().0 {
+                pair(atom, None, place);
             }
         }
         (energy, gradient)
@@ -1664,7 +1665,7 @@ mod tests {
             // Each mobile atom moves towards each fixed one and the other.
             for atom in 0..2 {
                 let other = 3 - 3 * atom;
-                let goals = PLACES.chunks_exact(3).map(ArrayView1::from);
+                let goals = PLACES.as_chunks::<3>().0.iter().map(ArrayView1::from);
                 let goals = goals.chain([start.slice(ndarray::s![other..other + 3])]);
                 for (place, goal) in goals.enumerate() {
                     let at = |t: f64| {

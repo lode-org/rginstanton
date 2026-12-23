@@ -627,8 +627,8 @@ impl<'a, S: PathSurface + ?Sized> Search<'a, S> {
         let mut third = vec![Array2::zeros((d, d)); norms.len()];
         if !probes.is_empty() {
             let measured = self.search_hessians(&probes)?;
-            for (&j, pair) in active.iter().zip(measured.chunks_exact(2)) {
-                let slope = (&pair[0] - &pair[1]) * (norms[j] / (2.0 * step));
+            for (&j, [ahead, behind]) in active.iter().zip(measured.as_chunks().0) {
+                let slope = (ahead - behind) * (norms[j] / (2.0 * step));
                 third[j] = symmetrized(slope.view());
             }
         }

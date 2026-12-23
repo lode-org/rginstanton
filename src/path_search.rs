@@ -391,9 +391,10 @@ pub(crate) fn hessian_products<S: PointSurface + ?Sized>(
             let measured = evaluate_points(surface, &probes)?;
             counts.evaluations += probes.len();
             counts.batches += 1;
-            measured
-                .chunks_exact(2)
-                .map(|pair| (&pair[0].gradient - &pair[1].gradient) / (2.0 * scale))
+            let (pairs, _) = measured.as_chunks();
+            pairs
+                .iter()
+                .map(|[ahead, behind]| (&ahead.gradient - &behind.gradient) / (2.0 * scale))
                 .collect()
         }
     };
