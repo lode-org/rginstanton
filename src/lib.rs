@@ -46,6 +46,7 @@ pub mod path_search;
 pub mod rigid_motion;
 pub mod ring;
 pub mod ring_amplitude;
+pub mod ring_fluctuations;
 pub mod ring_rate;
 pub mod ring_search;
 pub mod segment_chain;
@@ -105,6 +106,7 @@ pub use ring::{RingAction, RingClosure, RingEvaluation};
 pub use ring_amplitude::{
     RingAmplitudeOptions, RingAmplitudeSample, RingAmplitudeSearch, optimize_ring_amplitude,
 };
+pub use ring_fluctuations::{RingFluctuations, RingShift, RingSpread, UnstableMode};
 pub use ring_rate::{MetastableWell, RingRate, StationaryPoint};
 pub use ring_search::{RingResiduals, RingSearch, RingSearchOptions, RingState, optimize_ring};
 pub use segment_chain::{Inertia, RestrictedDeterminant, SegmentChain};

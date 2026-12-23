@@ -251,7 +251,7 @@ impl RingAction {
     }
 
     /// Where link `i` starts, and link `i - 1` ends, among [`Self::points`].
-    fn point_of(&self, i: usize) -> usize {
+    pub(crate) fn point_of(&self, i: usize) -> usize {
         match self.closure {
             RingClosure::Periodic => i % self.nodes,
             RingClosure::Image { .. } => i,
