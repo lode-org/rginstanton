@@ -18,6 +18,39 @@
 //! itself, with nothing subtracted. Every term of its arc is positive when
 //! the potential is, which the residual form does not guarantee far from the
 //! well. The tail is the same exact bridge.
+//!
+//! # Why one link is enough for the dwell
+//!
+//! The action of a loop is the sum of the actions of its parts. Near the
+//! minimum the potential is `q^T K q / 2` with the curvature `K` of the well,
+//! up to a rest `R(q)` of third order in `q`. Without this rest the integral
+//! over all paths from the end `a` of the arc to its start `b` in the time
+//! `t = period - T` is Gaussian, and it is the propagator of the harmonic
+//! oscillator,
+//!
+//! ```text
+//! det(L / 2 pi hbar)^(1/2) exp(-S / hbar),   S = (a^T A a + b^T A b) / 2 - a^T L b
+//! A = w coth(w t),   L = w / sinh(w t),   w = sqrt(K)
+//! ```
+//!
+//! which is the bridge of [`exact_segment`]. It contains the stationary path
+//! of the dwell with every fluctuation about it.
+//!
+//! The rest `R` is what the loop leaves out. The path of the dwell falls from
+//! both ends toward the minimum as `exp(-w tau)`, so to first order the action
+//! misses the integral of `R` along it, a term of the third order in `a` and
+//! `b` that does not grow with `t`. The curvatures of `R` are of the first
+//! order, and so is what the fluctuations and with them the logarithm of a
+//! rate miss. For the well `q^2 (1 - q) / 2` and an arc that ends at a small
+//! `q` on both sides the action misses `-q^3 / 3`.
+//!
+//! The derivative of the action in `T` is the difference between the energies
+//! `V - |dq/dt|^2 / 2` of the arc and of the tail.
+//!
+//! A ring of equal links has most of its nodes near the minimum when the
+//! temperature is low. Time grids that adapt to the path are the other way
+//! out (Rommel and Kästner, J. Chem. Phys. 134, 184107 (2011),
+//! doi:10.1063/1.3587240).
 
 use ndarray::{Array1, Array2, ArrayView2};
 

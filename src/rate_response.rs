@@ -11,9 +11,12 @@
 //! - The action of a stationary ring has no first order in its path. It
 //!   changes by the energies on the ring, each over the time that the ring
 //!   spends there: `e_p` is minus that time over `hbar`.
-//! - A gradient moves the ring and the minimum, and with them the speed of the
-//!   ring, its orbit and the curvatures that both feel. One solution of the
-//!   chain gives this part for all points, whatever `v` is.
+//! - A gradient moves the ring and the minimum, each by its inverse Hessian
+//!   (Maliyov, Grigorev and Swinburne, npj Comput. Mater. 11, 22 (2025),
+//!   doi:10.1038/s41524-024-01506-0), and with them the speed of the ring, its
+//!   orbit and the curvatures that both feel. The inverse is symmetric, so it
+//!   can act on the derivative of the rate in place of `v'`: one solution of
+//!   the chain gives this part for all points, whatever `v` is.
 //! - A Hessian changes the determinants directly.
 //!
 //! With the values of a better surface at the same points,

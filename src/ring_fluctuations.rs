@@ -3,14 +3,18 @@
 //! About a stationary ring the action of a ring polymer ([`RingAction`]) is
 //! quadratic. Its second variation `K` costs nothing along the phase of the
 //! ring and along the rigid motions of its system, so these directions are
-//! held on planes. Across them `K` is negative in one direction, in which the
-//! ring falls into the well or over the barrier, and positive in all others.
-//! [`RingFluctuations`] holds this operator. With its inverse `X` across the
-//! planes
+//! held on planes, as the collective coordinates of Gervais and Sakita (Phys.
+//! Rev. D 11, 2943 (1975), doi:10.1103/PhysRevD.11.2943). Across them `K` is
+//! negative in one direction, in which the ring falls into the well or over
+//! the barrier, and positive in all others (Callan and Coleman, Phys. Rev. D
+//! 16, 1762 (1977), doi:10.1103/PhysRevD.16.1762). [`RingFluctuations`] holds
+//! this operator. With its inverse `X` across the planes
 //!
 //! - a force `f` on the nodes moves the ring by `X f`
-//!   ([`RingFluctuations::shift`]), and forces with the covariance `G` move it
-//!   by the covariance `X G X` ([`RingFluctuations::shift_width`]);
+//!   ([`RingFluctuations::shift`]), as a changed potential moves its minimum
+//!   (Maliyov, Grigorev and Swinburne, npj Comput. Mater. 11, 22 (2025),
+//!   doi:10.1038/s41524-024-01506-0), and forces with the covariance `G` move
+//!   it by the covariance `X G X` ([`RingFluctuations::shift_width`]);
 //! - the nodes fluctuate by the covariance `hbar X` in the positive directions
 //!   ([`RingFluctuations::spread`]).
 //!
@@ -216,8 +220,10 @@ impl RingFluctuations {
 
     /// The one direction across the planes in which the action falls.
     ///
-    /// It belongs to the only negative eigenvalue of `X`, which the block
-    /// iteration of `rgmin` finds with one solution of the chain per step.
+    /// It belongs to the only negative eigenvalue of `X`, which the locally
+    /// optimal conjugate gradients of `rgmin` (Knyazev, SIAM J. Sci. Comput.
+    /// 23, 517 (2001), doi:10.1137/S1064827500366124) find with one solution
+    /// of the chain per step.
     pub fn unstable_mode(&self) -> Result<UnstableMode, SaddleError> {
         let chain = self.held.chain()?;
         let signs = chain.determinant().inertia;

@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A rate accepts the Hessians of a model, which are symmetric to its rounding only. A skew part between the rounding of the elimination and 1e-12 of the norm passed the first check and then failed as "Schur block asymmetry exceeds arithmetic roundoff". A link now has the symmetric parts of the Hessians at its ends.
 
+### Documentation
+
+- The Rust modules and the manual name the sources of the links with a harmonic reference, of the determinants and of the fluctuations about a ring. The module `arc_tail` derives its harmonic tail and the order of the error that the tail leaves.
+
 ## [0.7.0] - 2026-12-23
 
 This release adds instantons at a fixed temperature: ring polymers and arcs with harmonic tails, decay rates through them, and searches on a model that learns the surface on the way. The new interface is Rust only. The C interface and the Python package keep theirs.

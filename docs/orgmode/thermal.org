@@ -11,6 +11,8 @@ The band pages fix the energy of a tunnelling path and read its temperature off 
 | Arc with a harmonic tail | =ArcTailAction=, =optimize_arc= | Decay of a well at low temperature. The long stay near the minimum is one exact link, so the cost does not grow with the period. |
 | Fixed-energy band | [[file:lineb.org][LinebSession]], [[file:line-neb.org][LineNebSession]] | A ladder of energies. Each energy returns its temperature. |
 
+The harmonic tail is the propagator of the harmonic oscillator that the well is near its minimum. It is the integral over all paths of the long stay, with the part of the potential beyond the second order left out. The documentation of the Rust module =arc_tail= derives it and the orders of its error. A ring can also save nodes near the minimum with a time grid that adapts to the path @@rst::cite:`rommelAdaptiveIntegrationGrids2011`@@; =RingAction= has links of equal duration.
+
 * A complete example
 [[file:../../examples/metastable_decay.rs][examples/metastable_decay.rs]] computes the decay of the well =V(q) = q^2 (1 - q) / 2= with unit mass, =hbar = 0.05= and the period 30, once with each loop. The rate has the closed form =4 exp(-8 / 15 hbar) / sqrt(pi hbar)=.
 
@@ -32,7 +34,7 @@ A search works in =q = sqrt(m) (x - origin)=, with energies from the bottom of t
 It also asks for Hessians, through =PathSurface::search_hessians=. They propose steps and decide nothing: a step is kept when the forces of the surface itself decrease. They may therefore come from a cheaper method or from a model, and the converged path stays the same. The rate needs the Hessians of the surface itself along that path.
 
 * Links and closures
-=RingAction::new(curvature, discretization, duration, nodes, closure)= takes a harmonic reference that its links integrate exactly. With a zero matrix they are the free-particle links of a ring polymer. The error of =ln k= in the example, with the curvature of the well as the reference:
+=RingAction::new(curvature, discretization, duration, nodes, closure)= takes a harmonic reference, whose motion does not enter the error of the links @@rst::cite:`friesnerOptimizedHarmonicReference1984`@@. =SymmetricResidual= adds the rest of the potential to the exact link of the reference. =FrequencyFittedKinetic= changes the kinetic term until the difference equation of the path is exact in the reference @@rst::cite:`gautschiNumericalIntegrationOrdinary1961`@@. With a zero matrix both are the free-particle links of a ring polymer. The error of =ln k= in the example, with the curvature of the well as the reference:
 
 | Links | Free | =SymmetricResidual= | =FrequencyFittedKinetic= |
 |-------+------+---------------------+--------------------------|
@@ -121,7 +123,7 @@ The rates in [[file:../../tests/rate_response.rs][tests/rate_response.rs]] go th
 
 The two parts can cancel, so a small error of one model does not say that the next one is as good.
 
-=RingFluctuations= answers the same questions for the ring itself. =shift= tells how far other forces move it and by how much its action falls, =shift_width= how far the errors of a model can move it, =spread= how wide it is along its orbit and by its fluctuations, and =unstable_mode= in which direction it decays.
+=RingFluctuations= answers the same questions for the ring itself. =shift= tells how far other forces move it, by the inverse of its Hessian as for a minimum @@rst::cite:`maliyovExploringParameterDependence2025`@@, and by how much its action falls. =shift_width= tells how far the errors of a model can move it, =spread= how wide it is along its orbit and by its fluctuations, and =unstable_mode= in which direction it decays.
 
 * Limits
 - At the crossover temperature one fluctuation of the ring loses its curvature, and the Gaussian integral over it diverges. =ring_rate= is not valid there.

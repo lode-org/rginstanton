@@ -1,7 +1,10 @@
 //! One time link measured against a harmonic reference.
 //!
 //! A link of duration `h` joins two points `x` and `y` in mass-weighted
-//! coordinates relative to the centre of a reference curvature `K`. Two
+//! coordinates relative to the centre of a reference curvature `K`. It takes
+//! the motion in `K` out of its error, as the discretized path integrals of
+//! Friesner and Levy do (J. Chem. Phys. 80, 4488 (1984),
+//! doi:10.1063/1.447232), so that stiff vibrations do not dictate `h`. Two
 //! constructions are offered:
 //!
 //! - [`ReferenceDiscretization::SymmetricResidual`] takes the exact bridge of
@@ -75,6 +78,13 @@ pub struct HarmonicLinkEvaluation {
 /// potential term. Adding `h V / 2` at each end keeps every constant
 /// stationary point, and the harmonic trace is exact when the Hessian equals
 /// `curvature`. An unstable mode must satisfy `h sqrt(-lambda) < pi`.
+///
+/// This is the difference formula of Gautschi for a known frequency (Numer.
+/// Math. 3, 381 (1961), doi:10.1007/BF01386037) in imaginary time. For a mode
+/// `lambda` the coupling is `h lambda / (4 sinh^2 x)`, `x = h sqrt(lambda) / 2`,
+/// and with it the equation of motion of a node,
+/// `L (2 q_j - q_(j-1) - q_(j+1)) + h lambda q_j = 0`, holds on the exact paths
+/// `exp(+-sqrt(lambda) t)` of the harmonic potential.
 pub fn frequency_fitted_kinetic(
     curvature: ArrayView2<'_, f64>,
     duration: f64,
