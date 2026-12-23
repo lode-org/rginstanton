@@ -254,24 +254,40 @@ impl<'a> CyclicChain<'a> {
             response = open.solve_columns(coupling.view())?;
             gemm_dot2_nd(coupling.t(), response.view())
         };
+        let unit = 64.0 * f64::EPSILON;
         let reduced = if k == 0 { d } else { total + k };
-        let tolerance =
-            64.0 * f64::EPSILON * reduced as f64 * (magnitude(&border) + magnitude(&correction));
+        let size = magnitude(&border);
+        let rounding = unit * reduced as f64 * (size + magnitude(&correction));
         border -= &correction;
+        // Each column of the response was found with errors of its own.
+        let carried = open
+            .elimination_error(response.view())
+            .fold(0.0, |a: f64, v| a.max(*v));
         let asymmetry = magnitude(&(&border - &border.t()));
-        if exceeds(asymmetry, tolerance) {
+        if exceeds(asymmetry, rounding + carried) {
             return Err(SaddleError::Solver(format!(
-                "closed-chain border asymmetry {asymmetry:e} exceeds its roundoff {tolerance:e}"
+                "closed-chain border asymmetry {asymmetry:e} exceeds its roundoff {:e}",
+                rounding + carried
             )));
         }
         let (eigenvalues, eigenvectors) = exact_eigh(symmetrized(border.view()).view())?;
+        let rounding = rounding + (d + k) as f64 * asymmetry;
+        let size = (d + k) as f64 * size;
+        let modes = gemm_dot2_nd(response.view(), eigenvectors.view());
+        let errors = open.elimination_error(modes.view());
         let mut inertia = open.inertia();
         let mut logarithms = vec![open.log_abs_d()];
-        for &value in &eigenvalues {
+        for (&value, &error) in eigenvalues.iter().zip(&errors) {
             if !value.is_finite() {
                 return Err(SaddleError::NonFinite("closed-chain border spectrum"));
             }
-            if value.abs() <= tolerance {
+            // An eigenvalue `w^2 / m` far above the entries of the border
+            // stands for an eigenvalue `m` of the interior chain close to
+            // zero. The two change sign together and leave the loop as it
+            // is. To become zero itself it needs a change of `m` larger than
+            // `m` by the ratio of the sizes.
+            let distance = value.abs() * (value.abs() / size - 1.0).max(1.0);
+            if distance <= rounding + error {
                 inertia.zero += 1;
                 continue;
             }
@@ -334,7 +350,8 @@ impl<'a> CyclicChain<'a> {
         self.respond(sources).map(|(solution, _)| solution)
     }
 
-    /// The solution and the size of the terms it was assembled from.
+    /// The solution `X`, and how far rounding may leave `sources^T X` from
+    /// symmetric.
     fn respond(&self, sources: ArrayView2<'_, f64>) -> Result<(CyclicSolution, f64), SaddleError> {
         let d = self.open.block_dimension();
         let (total, k) = self.normals.dim();
@@ -374,25 +391,31 @@ impl<'a> CyclicChain<'a> {
         values.slice_mut(s![d.., ..]).assign(&interior);
         size += frobenius(values.view());
         let multipliers = solved.slice(s![d.., ..]).to_owned();
-        let mut equation = self.apply(values.view())? - sources;
-        let mut constraint = 0.0;
+        let mut residual = self.apply(values.view())? - sources;
+        let mut defect = 0.0;
         if k > 0 {
-            equation += &gemm_dot2_nd(self.normals.view(), multipliers.view());
-            constraint = frobenius(gemm_dot2_nd(self.normals.t(), values.view()).view());
+            residual += &gemm_dot2_nd(self.normals.view(), multipliers.view());
+            defect = frobenius(gemm_dot2_nd(self.normals.t(), values.view()).view());
         }
-        let equation = frobenius(equation.view()) / frobenius(sources).max(1.0);
-        let constraint = constraint / frobenius(values.view()).max(1.0);
+        let residual = frobenius(residual.view());
+        let equation = residual / frobenius(sources).max(1.0);
+        let constraint = defect / frobenius(values.view()).max(1.0);
         if exceeds(equation, 1e-8) || exceeds(constraint, 1e-10) {
             return Err(SaddleError::Solver(format!(
                 "closed-chain response misses its equations by {equation:e} and its constraints by {constraint:e}"
             )));
         }
+        // With `R` the residual of the equations, `F^T X` is off from its
+        // transpose by `X^T R - R^T X` and by the rounding of its terms.
+        let length = frobenius(values.view()).hypot(frobenius(multipliers.view()));
+        let asymmetry = 64.0 * f64::EPSILON * total as f64 * frobenius(sources) * size
+            + 2.0 * length * residual.hypot(defect);
         Ok((
             CyclicSolution {
                 values,
                 multipliers,
             },
-            size,
+            asymmetry,
         ))
     }
 
@@ -403,9 +426,8 @@ impl<'a> CyclicChain<'a> {
         &self,
         features: ArrayView2<'_, f64>,
     ) -> Result<Array2<f64>, SaddleError> {
-        let (solution, size) = self.respond(features)?;
+        let (solution, tolerance) = self.respond(features)?;
         let projected = gemm_dot2_nd(features.t(), solution.values.view());
-        let tolerance = 64.0 * f64::EPSILON * features.nrows() as f64 * frobenius(features) * size;
         let asymmetry = frobenius((&projected - &projected.t()).view());
         if exceeds(asymmetry, tolerance) {
             return Err(SaddleError::Solver(format!(
@@ -741,6 +763,92 @@ mod tests {
                 let exact = inverse.slice(s![2 * j..2 * j + 2, 2 * j..2 * j + 2]);
                 assert!((block - &exact).iter().all(|v| v.abs() < 1e-12));
             }
+        }
+    }
+
+    #[test]
+    fn a_loop_opened_at_a_conjugate_point_keeps_its_determinant() {
+        // Held at one node, the unstable mode of unit frequency is singular
+        // at a total duration of pi. The closed loop has the determinant
+        // 4 sin^2(T / 2) there and nothing special.
+        let count = 64;
+        for offset in [1e-12, -1e-12] {
+            let step = (std::f64::consts::PI + offset) / count as f64;
+            let segments = links(&vec![array![[-1.0]]; count], &vec![step; count]);
+            let chain = CyclicChain::new(&segments, None, None).unwrap();
+            let found = chain.determinant();
+            assert_eq!(found.inertia.negative, 1, "{offset:e}");
+            assert!(close(found.log_abs_det.unwrap(), 4.0_f64.ln(), 1e-10));
+        }
+    }
+
+    #[test]
+    fn a_zero_mode_beside_a_small_pivot_stays_unresolved() {
+        // With a time t in the unstable and s in the stable mode of unit
+        // frequency the loop has the determinant 2 cosh(s) cos(t) - 2. Its
+        // zero mode leaves the border with the rounding of a pivot of 1e6,
+        // far above that of the entries of the border.
+        let s: f64 = 0.7;
+        let t = 2.0 * std::f64::consts::PI - (1.0 / s.cosh()).acos();
+        let quarter = std::f64::consts::FRAC_PI_2;
+        let rest = 0.5 * (t - 2.0 * quarter + 1e-6);
+        let segments = links(
+            &[-1.0, -1.0, -1.0, -1.0, 1.0].map(|h| array![[h]]),
+            &[quarter, quarter - 1e-6, rest, rest, s],
+        );
+        let open = CyclicChain::new(&segments, None, None).unwrap();
+        assert_eq!(open.determinant().inertia.zero, 1);
+        assert_eq!(open.determinant().log_abs_det, None);
+        let centre = Array2::from_elem((5, 1), 1.0 / 5.0_f64.sqrt());
+        let fixed = CyclicChain::new(&segments, None, Some(centre.view())).unwrap();
+        assert_eq!(fixed.determinant().inertia.zero, 0);
+        let (values, _) = exact_eigh(bordered(&dense(&fixed), &centre).view()).unwrap();
+        let log_det_l: f64 = segments.iter().map(|link| link.log_det_l).sum();
+        let expected: f64 = values.iter().map(|v| v.abs().ln()).sum::<f64>() - log_det_l;
+        assert!((fixed.determinant().log_abs_det.unwrap() - expected).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_small_pivot_inside_the_loop_costs_digits_and_not_the_loop() {
+        // Two links that meet just before a conjugate point leave a pivot of
+        // 1e-6 and make the next one 1e6. The elimination keeps ten digits
+        // of the loop, and its products are symmetric to ten digits.
+        let turn = rotation(0.4);
+        let soft = turn.dot(&array![[-1.0, 0.0], [0.0, 2.0]]).dot(&turn.t());
+        let quarter = std::f64::consts::FRAC_PI_2;
+        let segments = links(
+            &[
+                soft.clone(),
+                soft,
+                array![[1.0, -0.2], [-0.2, 4.0]],
+                array![[-0.6, 0.1], [0.1, 6.0]],
+            ],
+            &[quarter, quarter - 1e-6, 0.5, 0.2],
+        );
+        let log_det_l: f64 = segments.iter().map(|link| link.log_det_l).sum();
+        let sources = Array2::from_shape_fn((8, 3), |(i, j)| ((i + 2 * j) as f64).sin());
+        for normals in [Array2::<f64>::zeros((8, 0)), planes()] {
+            let view = (normals.ncols() > 0).then(|| normals.view());
+            let chain = CyclicChain::new(&segments, None, view).unwrap();
+            let (values, vectors) = exact_eigh(bordered(&dense(&chain), &normals).view()).unwrap();
+            let expected: f64 = values.iter().map(|v| v.abs().ln()).sum::<f64>() - log_det_l;
+            let found = chain.determinant();
+            assert!((found.log_abs_det.unwrap() - expected).abs() < 1e-9);
+            assert_eq!(
+                found.inertia.negative + normals.ncols(),
+                values.iter().filter(|v| **v < 0.0).count()
+            );
+            let scaled = &vectors / &values.view().insert_axis(ndarray::Axis(0));
+            let inverse = scaled.dot(&vectors.t());
+            let whole = inverse.slice(s![..8, ..8]).dot(&sources);
+            let solution = chain.solve(sources.view()).unwrap();
+            assert!((&solution.values - &whole).iter().all(|v| v.abs() < 1e-9));
+            let projected = chain.inverse_projection(sources.view()).unwrap();
+            assert!(
+                (&projected - &sources.t().dot(&whole))
+                    .iter()
+                    .all(|v| v.abs() < 1e-9)
+            );
         }
     }
 

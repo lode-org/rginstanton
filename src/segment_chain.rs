@@ -142,6 +142,8 @@ pub(crate) fn magnitude(matrix: &Array2<f64>) -> f64 {
 #[derive(Debug, Clone)]
 pub struct SegmentChain {
     pivots: Vec<Pivot>,
+    /// Size of the terms each pivot was assembled from.
+    scales: Vec<f64>,
     off_diagonal: Vec<Array2<f64>>,
     dimension: usize,
     log_det_l: f64,
@@ -194,6 +196,7 @@ impl SegmentChain {
         let log_det_l = exact_sum_f64(&log_det_l_terms);
         let duration = exact_sum_f64(&duration_terms);
         let mut pivots: Vec<Pivot> = Vec::with_capacity(segments.len().saturating_sub(1));
+        let mut scales = Vec::with_capacity(segments.len().saturating_sub(1));
         let mut off_diagonal = Vec::new();
         let mut inertia = Inertia::default();
         let mut log_abs_det_k_terms =
@@ -239,6 +242,7 @@ impl SegmentChain {
                 eigenvectors,
                 eigenvalues,
             });
+            scales.push(scale);
             if i + 2 < segments.len() {
                 off_diagonal.push(-&segments[i + 1].l);
             }
@@ -249,6 +253,7 @@ impl SegmentChain {
         }
         Ok(Self {
             pivots,
+            scales,
             off_diagonal,
             dimension,
             log_det_l,
@@ -343,6 +348,24 @@ impl SegmentChain {
             return Err(SaddleError::NonFinite("Schur solve"));
         }
         Ok(result)
+    }
+
+    /// Bound on `x^T E x` for each column `x` of `solutions`, with `E` the
+    /// rounding of this elimination.
+    ///
+    /// What the elimination computes belongs to the operator `K + E`. The
+    /// block of `E` at a node is within `64 eps d` of the arithmetic scale of
+    /// its pivot, growth included. With `x = K^{-1} c` the form is the error
+    /// of `c^T K^{-1} c` to first order.
+    pub(crate) fn elimination_error(&self, solutions: ArrayView2<'_, f64>) -> Array1<f64> {
+        let mut out = Array1::<f64>::zeros(solutions.ncols());
+        let blocks = solutions.axis_chunks_iter(Axis(0), self.dimension);
+        for (scale, block) in self.scales.iter().zip(blocks) {
+            for (sum, column) in out.iter_mut().zip(block.columns()) {
+                *sum += scale * column.dot(&column);
+            }
+        }
+        out * (64.0 * f64::EPSILON * self.dimension as f64)
     }
 
     /// The diagonal blocks of `K^{-1}`: the fluctuation covariance of each
