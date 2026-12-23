@@ -1,0 +1,113 @@
+#+TITLE: Instantons at a fixed temperature
+#+OPTIONS: toc:nil num:nil ^:{}
+
+The band pages fix the energy of a tunnelling path and read its temperature off afterwards. The loops on this page fix the temperature. A closed path of the imaginary time =T = hbar / (k_B temperature)= is moved until its Euclidean action is stationary, and the rate follows from its action and its fluctuations @@rst::cite:`richardsonRingpolymerMolecularDynamics2009,anderssonComparisonQuantumDynamics2009`@@. These entry points are Rust only.
+
+* Choose a loop
+
+| Loop | Entry points | Suits |
+|------+--------------+-------|
+| Ring polymer | =RingAction=, =optimize_ring= | Any barrier, from the crossover temperature down to periods that a few hundred links resolve. |
+| Arc with a harmonic tail | =ArcTailAction=, =optimize_arc= | Decay of a well at low temperature. The long stay near the minimum is one exact link, so the cost does not grow with the period. |
+| Fixed-energy band | [[file:lineb.org][LinebSession]], [[file:line-neb.org][LineNebSession]] | A ladder of energies. Each energy returns its temperature. |
+
+* A complete example
+[[file:../../examples/metastable_decay.rs][examples/metastable_decay.rs]] computes the decay of the well =V(q) = q^2 (1 - q) / 2= with unit mass, =hbar = 0.05= and the period 30, once with each loop. The rate has the closed form =4 exp(-8 / 15 hbar) / sqrt(pi hbar)=.
+
+#+begin_src sh
+cargo run --locked --release --example metastable_decay
+#+end_src
+
+#+begin_src text
+ring: action 0.533174, ln k -8.3547, 1050 evaluations in 7 batches, 900 Hessians
+arc:  action 0.532773, ln k -8.3574, 903 evaluations in 7 batches, 774 Hessians
+exact: action 0.533333, ln k -8.3549
+#+end_src
+
+The ring has 300 links, of which the search stores and measures one half. The arc has 129 nodes over 24 of the 30 units of time. The forces of all nodes are measured in one batch per step, so the evaluations of a batch can run in parallel.
+
+* The surface
+A search works in =q = sqrt(m) (x - origin)=, with energies from the bottom of the well. =WeightedSurface= shows it a Cartesian =PointSurface= in that form.
+
+It also asks for Hessians, through =PathSurface::search_hessians=. They propose steps and decide nothing: a step is kept when the forces of the surface itself decrease. They may therefore come from a cheaper method or from a model, and the converged path stays the same. The rate needs the Hessians of the surface itself along that path.
+
+* Links and closures
+=RingAction::new(curvature, discretization, duration, nodes, closure)= takes a harmonic reference that its links integrate exactly. With a zero matrix they are the free-particle links of a ring polymer. The error of =ln k= in the example, with the curvature of the well as the reference:
+
+| Links | Free | =SymmetricResidual= | =FrequencyFittedKinetic= |
+|-------+------+---------------------+--------------------------|
+| 150 | 7.5e-4 | 1.5e-1 | 1.6e-2 |
+| 300 | 1.7e-4 | 3.7e-2 | 4.0e-3 |
+| 600 | 4.2e-5 | 9.3e-3 | 1.0e-3 |
+
+A reference costs accuracy along the coordinate that tunnels. It pays for stiff vibrations that hardly take part, which would otherwise dictate the number of links. =stationary_bath_reference= and =bounded_stationary_bath_reference= take such a reference from the Hessian of the saddle and the reaction directions, and leave these directions free @@rst::cite:`haynsworthDeterminationInertiaPartitioned1968,andersonShortedOperatorsII1975`@@.
+
+=RingClosure= says where the last link ends:
+
+- =Periodic= :: On the first node.
+- =Image= :: On a symmetry image of the first node, such as a lattice translation or an exchange of equal atoms.
+- =Reflected= :: The path comes to rest at both ends and runs back the way it came, so half of the nodes are stored. This is the usual choice for a rate.
+
+A periodic path may start anywhere on its orbit. One constraint has to hold that phase. A reflected path has its phase fixed by the reflection.
+
+* Search
+=optimize_ring= and =optimize_arc= take a first path, the planes that hold it (=PathConstraints=), the surface and options. The equations of a step are solved by block elimination along the loop, in a time linear in the number of nodes @@rst::cite:`winterDivideandconquerMethodInstanton2019`@@. The outcome carries the last path with its values, forces and counts, and a =PathSearchStatus=:
+
+| Status | Meaning |
+|--------+---------|
+| =Converged= | All residuals are within the tolerances. |
+| =Held= | The path is stationary on its planes only: they hold it against a force. Move the planes, or accept it with =full_stationarity= off. |
+| =NoDescent= | No fraction of the last step lowers the forces. The search Hessians are too poor there, or the tolerance lies below the noise of the forces. For a ring, =refine_above= then solves with the curvature of the surface itself. |
+| =IterationLimit=, =TrustBoundary= | The search used its steps, or reached the displacement it was allowed. |
+| =Unresolved= | The equations of a step were singular. |
+
+Just below the crossover temperature the instanton is a small orbit around the saddle, and a plain search may end at rest on the saddle instead. =optimize_ring_amplitude= searches on planes of constant amplitude and finds the orbit from the way the force depends on it @@rst::cite:`grabertCrossoverThermalHopping1984`@@.
+
+* The rate
+=MetastableWell= holds the minimum, the rigid motions of the system and =hbar=. Its =ring_rate= gives the rate through a stationary ring @@rst::cite:`richardsonRingpolymerInstantonTheory2018`@@, and =log_transition_state_rate= that of harmonic transition-state theory with quantum vibrations @@rst::cite:`eyringActivatedComplexChemical1935`@@. The ratio of the two is the tunnelling correction. All rates are logarithms, in the inverse units of =hbar / energy=.
+
+Name the rigid motions with =RigidMotion=: =Held= for a system in an external field, =Translation= for a periodic cell without fixed atoms, =Molecule= for an isolated molecule, linear or not. =with_equivalent= counts the ways out of the well that symmetry makes equal, for a molecule from the symmetry numbers of the well and of the saddle.
+
+Check three fields of =RingRate= before you use its =log_rate=:
+
+- =inertia.negative= has to be 1. A ring with another number of unstable directions is not the instanton of this decay.
+- =phase_residual= vanishes with the square of the time step. A large value asks for more links.
+- =rigid_residual= vanishes with the forces on the ring. When it does not, the surface holds the molecule, or the coordinates are displacements instead of positions.
+
+=ArcState::rate= is the same rate for an arc. Its quadrature decides about the mesh error. For the well of the example at the period 150, with 257 nodes on an arc of 24:
+
+| Arc | Error of =ln k= | Error falls with |
+|-----+-----------------+------------------|
+| =ArcQuadrature::Residual= | 2.4e-2 | second power of the step |
+| =ArcQuadrature::Positive= | 6.7e-4 | second power |
+| =Residual= with =force_gradient= | 8.8e-5 | fourth power |
+
+The force-gradient correction @@rst::cite:`takahashiMonteCarloCalculation1984`@@ needs one Hessian-vector product of the surface for every node, and derivatives of the Hessians for the rate.
+
+A family of loops that share a soft coordinate, or several places at which a loop may start, adds up in =log_family_rate=, the imaginary part of the partition function over collective coordinates @@rst::cite:`callanFateFalseVacuum1977,affleckQuantumstatisticalMetastability1981,gervaisExtendedParticlesQuantum1975`@@. =log_constrained_weight= is the same sum for loops that are positive on their planes.
+
+* Fewer evaluations with a model
+A =LearnedSurface= is a model that learns values and returns energies, gradients and Hessians. =ModelledSurface= pairs it with the surface. With the Cargo feature =gpridge=, =rginstanton::gpridge::Model= is such a model.
+
+- =optimize_ring= and =optimize_arc= on a =ModelledSurface= need no Hessian of the surface.
+- =optimize_learned_ring= and =optimize_learned_arc= look for the whole path on the model, within a trust radius, and then measure it. The surface alone decides whether a path is stationary, so an error of the model costs rounds and not accuracy @@rst::cite:`alexandrovTrustregionFrameworkManaging1998`@@.
+- =CalibratedModel= gives a model the exact energy, gradient and Hessian of one point @@rst::cite:`eldredSecondorderCorrectionsSurrogatebased2004`@@. Take the bottom of the well, whose Hessian the rate needs anyway.
+
+The table counts energies with their gradients, and in parentheses the batches, on the two-dimensional surface of [[file:../../tests/learned_path.rs][tests/learned_path.rs]] with a Gaussian process as the model. All searches of a row meet the same force tolerance. The direct search also needs a Hessian of the surface at every node for each step:
+
+| Path | Direct search | Its Hessians | Model | Model with the curvature of the well |
+|------+---------------+--------------+-------+--------------------------------------|
+| Arc of 49 nodes, fixed times | 294 (6) | 245 | 301 (7) | 256 (6) |
+| The same, =reflection_even= | 294 (6) | 245 | 200 (8) | 125 (5) |
+| The same, free duration and =force_gradient= | 3675 (45) | 1323 | 1350 (18) | 1105 (15) |
+| Reflected ring of 60 nodes | 360 (6) | 300 | 420 (7) | not measured |
+
+In the searches of Laude, Calderini, Tew and Richardson @@rst::cite:`laudeAbInitioInstanton2018`@@ the path is the stationary one of the Gaussian process, and the error of the fit is part of the result.
+
+* Limits
+- At the crossover temperature one fluctuation of the ring loses its curvature, and the Gaussian integral over it diverges. =ring_rate= is not valid there.
+- A ring that turns on the whole, with an angular momentum, has no rate here.
+- The closing link of an arc is harmonic. Its rate misses the rest of the curvature there in the first power of the distance between the ends of the arc and the well, its action only in the third. Lengthen the arc until the rate stands still.
+
+* Next
+The [[file:reference.org][API reference]] lists the entry points of this page. [[file:theory.org][Theory and comparison]] relates a loop at a fixed temperature to a band at a fixed energy. The documentation of the Rust modules has a runnable example for every search.
