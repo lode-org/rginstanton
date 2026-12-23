@@ -9,7 +9,7 @@ use ndarray::{Array1, Array2, ArrayView2, s};
 
 use crate::PointSurface;
 use crate::error::SaddleError;
-use crate::gaussian_segment::{exceeds, frobenius, symmetric_part};
+use crate::gaussian_segment::{exceeds, frobenius, require_symmetric};
 use crate::harmonic_reference::PotentialEvaluation;
 
 /// A surface that has a Hessian for every point of a path.
@@ -21,8 +21,7 @@ use crate::harmonic_reference::PotentialEvaluation;
 pub trait PathSurface: PointSurface {
     /// A Hessian for each row of `points`, used to propose steps. It may be
     /// that of a model; the search converges on the values of the surface
-    /// whatever it is. The search takes the symmetric part and refuses a
-    /// Hessian of which the rest is more than rounding error.
+    /// whatever it is.
     fn search_hessians(&self, points: ArrayView2<'_, f64>)
     -> Result<Vec<Array2<f64>>, SaddleError>;
 }
@@ -359,7 +358,7 @@ pub(crate) fn hessian_products<S: PointSurface + ?Sized>(
     Ok(products)
 }
 
-/// The symmetric part of the search Hessian at every point.
+/// The search Hessian at every point, checked.
 pub(crate) fn hessians_at<S: PathSurface + ?Sized>(
     surface: &S,
     points: &[Array1<f64>],
@@ -372,10 +371,10 @@ pub(crate) fn hessians_at<S: PathSurface + ?Sized>(
             points.len()
         )));
     }
-    hessians
-        .iter()
-        .map(|hessian| symmetric_part(hessian.view(), "search Hessian"))
-        .collect()
+    for hessian in &hessians {
+        require_symmetric(hessian.view(), "search Hessian")?;
+    }
+    Ok(hessians)
 }
 
 #[cfg(test)]
@@ -449,30 +448,5 @@ mod tests {
         assert!(!agrees(1.6, 1.0, 10.0) && !agrees(0.4, 1.0, 10.0) && !agrees(-1.0, 1.0, 10.0));
         // Below the rounding error of the action nothing is known.
         assert!(!agrees(1e-15, 1e-15, 10.0) && !agrees(f64::NAN, 1.0, 10.0));
-    }
-
-    #[test]
-    fn the_symmetric_part_of_a_search_hessian_is_taken() {
-        struct Skew(f64);
-        impl PointSurface for Skew {
-            fn eval(&self, x: ndarray::ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
-                Ok((0.0, x.to_owned()))
-            }
-        }
-        impl PathSurface for Skew {
-            fn search_hessians(&self, _: ArrayView2<f64>) -> Result<Vec<Array2<f64>>, SaddleError> {
-                Ok(vec![array![[2.0, 1.0 + self.0], [1.0 - self.0, 3.0]]])
-            }
-        }
-        let point = [array![0.0, 0.0]];
-        let taken = hessians_at(&Skew(1e-8), &point).unwrap();
-        assert_eq!(taken, [array![[2.0, 1.0], [1.0, 3.0]]]);
-        let refused = hessians_at(&Skew(1e-4), &point);
-        assert!(matches!(refused, Err(SaddleError::Invalid(_))));
-        let two = [point[0].clone(), point[0].clone()];
-        assert!(matches!(
-            hessians_at(&Skew(0.0), &two),
-            Err(SaddleError::Shape(_))
-        ));
     }
 }

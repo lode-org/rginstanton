@@ -83,25 +83,6 @@ pub(crate) fn require_symmetric(
     matrix: ArrayView2<'_, f64>,
     what: &'static str,
 ) -> Result<(), SaddleError> {
-    require_symmetric_to(matrix, 1e-12, what)
-}
-
-/// The symmetric part of the Hessian of a model. A model adds its Hessian up
-/// from terms that can be far larger than the sum, and their rounding errors
-/// are not symmetric. A skew part above `1e-6` of the norm is refused.
-pub(crate) fn symmetric_part(
-    matrix: ArrayView2<'_, f64>,
-    what: &'static str,
-) -> Result<Array2<f64>, SaddleError> {
-    require_symmetric_to(matrix, 1e-6, what)?;
-    Ok(symmetrized(matrix))
-}
-
-fn require_symmetric_to(
-    matrix: ArrayView2<'_, f64>,
-    tolerance: f64,
-    what: &'static str,
-) -> Result<(), SaddleError> {
     let n = matrix.nrows();
     if n == 0 || matrix.ncols() != n {
         return Err(SaddleError::Shape(format!(
@@ -114,7 +95,7 @@ fn require_symmetric_to(
         return Err(SaddleError::NonFinite(what));
     }
     let skew = frobenius((&matrix - &matrix.t()).view());
-    if skew > tolerance * frobenius(matrix).max(1.0) {
+    if skew > 1e-12 * frobenius(matrix).max(1.0) {
         return Err(SaddleError::Invalid(format!("{what} is not symmetric")));
     }
     Ok(())
