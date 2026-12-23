@@ -1,5 +1,7 @@
 name: Publish distributions
 on:
+  push:
+    tags: ['v*']
   workflow_dispatch:
     inputs:
       tag:
@@ -42,9 +44,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha=$(git rev-parse HEAD)
-          run=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs" \
-            -f event=workflow_dispatch -f status=success -f branch="$GITHUB_REF_NAME" -f head_sha="$sha" \
-            --jq 'first(.workflow_runs[] | select(.head_repository.full_name == .repository.full_name) | .id) // empty')
+          find_run() {
+            gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs" \
+              -f event="$1" -f status=success -f branch="$GITHUB_REF_NAME" -f head_sha="$sha" \
+              --jq 'first(.workflow_runs[] | select(.head_repository.full_name == .repository.full_name) | .id) // empty'
+          }
+          run=$(find_run push)
+          run=${run:-$(find_run workflow_dispatch)}
           echo "run=$run" >> "$GITHUB_OUTPUT"
       - name: Restore the distributions tested on the tag
         if: steps.tagged.outputs.run != ''
@@ -108,10 +114,11 @@ jobs:
           done
 
   pypi:
-    needs: [assets, verify_run]
+    needs: [stage, assets, verify_run]
     if: >-
       always() && !cancelled() &&
-      (needs.assets.result == 'success' || needs.verify_run.result == 'success')
+      (needs.assets.result == 'success' || needs.verify_run.result == 'success' ||
+       (github.event_name == 'push' && needs.stage.result == 'success'))
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
@@ -176,7 +183,11 @@ jobs:
               .head_sha == $sha and .conclusion == "success"'
 
   crates:
-    needs: assets
+    needs: [stage, assets]
+    if: >-
+      always() && !cancelled() &&
+      (needs.assets.result == 'success' ||
+       (github.event_name == 'push' && needs.stage.result == 'success'))
     runs-on: ubuntu-latest
     environment: crates-io
     permissions:

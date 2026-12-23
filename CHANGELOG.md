@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-23
+
+This release adds instantons at a fixed temperature: ring polymers and arcs with harmonic tails, decay rates through them, and searches on a model that learns the surface on the way. The new interface is Rust only. The C interface and the Python package keep theirs.
+
+### Added
+
+- **Ring polymers.** `RingAction` joins the nodes of a closed path by exact harmonic links. `RingClosure::{Periodic, Image, Reflected}` ends the last link on the first node, on a symmetry image of it, or lets the path run back the way it came, so that only half of it is stored. `optimize_ring` finds the stationary path in a time linear in the number of nodes, and `optimize_ring_amplitude` finds the small orbit just below the crossover temperature.
+- **Arcs with a harmonic tail.** `optimize_arc` finds the stationary loop of an `ArcTailAction` at a free or a fixed duration. `ArcQuadrature` selects its quadrature, and the correction of `ArcForceGradient` raises the order of the residual quadrature from two to four.
+- **Rates.** `MetastableWell::ring_rate` and `ArcState::rate` give the decay rate of a well through a stationary path, and `MetastableWell::log_transition_state_rate` that of harmonic transition-state theory with quantum vibrations. `log_family_rate` and `log_constrained_weight` add up loops that share a soft coordinate. `RigidMotion` takes the translations and rotations of a system out of the fluctuations, also for linear molecules.
+- **Searches on a model.** A `LearnedSurface` is a model that learns the values a search measures; `gpridge::Model` is one. `optimize_learned_line_neb`, `optimize_learned_ring` and `optimize_learned_arc` move the whole path on the model, and the surface alone decides whether it is stationary. `ModelledSurface` lets `optimize_ring` and `optimize_arc` take their Hessians from a model. `CalibratedModel` gives a model the exact energy, gradient and Hessian of one point.
+- **Bands.** `LineNebRule::EqualArc` spaces the images of a band at equal distances without springs, and `LineNebRule::Smoothed` uses non-oscillatory tangents and smoothed action forces. `InteriorBelowEnergy::Restore` brings back an image that a step carried out of the barrier. `LineNebConfig::with_geometric_scaling` keeps the step of an image near a turning point finite, and `with_endpoint_kappa_last` sets the restraint of the last image on its own.
+- `LineNebConfig::evaluate` and `MeasuredBand` return the action and the forces of a band to a host that has its own optimizer. `LineNebConfig::orbit` returns the closed orbit along a band: its action, period and temperature, its Euclidean action, and its positions at equal times.
+- `LineNebReport::enters_barrier` says whether a band is a tunnelling path. `transverse_force_sum` and `endpoint_energy_error` report its residuals.
+- `CyclicChain` factors a closed chain of links with a symmetry operation and linear constraints. `HarmonicPathCorrection` updates the determinant of a loop for curvature changes at a few nodes. `SegmentChain::solve_columns`, `RestrictedDeterminant::log_density_ratio`, `Inertia::is_positive`, `shifted_log_det_plus` and `soft_mode_partition` complete the determinants of open chains and soft modes.
+- `stationary_bath_reference` and `bounded_stationary_bath_reference` take a harmonic bath from the Hessian of a saddle.
+- `WeightedSurface` shows a Cartesian `PointSurface` in mass-weighted coordinates, with energies from the bottom of a well.
+- `gpridge::Model::feature_distances` and `gpridge::Model::posterior_covariance`. The latter needs version 1.27 of the GPRidge C ABI.
+- The manual page [Instantons at a fixed temperature](https://rginstanton.rgoswami.me/thermal.html) with the example `metastable_decay`, and sections on actions, spacing rules and models in [Host-stepped LI-NEB](https://rginstanton.rgoswami.me/line-neb.html).
+
+### Changed
+
+- **Breaking:** require `rgsaddle` `2.1.0` and `rgmin` `1.7.0` from crates.io in place of `rgsaddle` `0.8` and the `rgmin` `v1.1.1` Git tag, so that one build with either crate resolves a single version of each, and of `rgsafemath-core`. The types and modules that this crate re-exports from `rgsaddle` are those of 2.1; `SpringKind::EnergyWeighted` has the new field `ends`.
+- **Breaking:** `ArcTailEvaluation` has the new field `quadrature` and is non-exhaustive.
+- `gpridge::Model::update_observations` keeps at least one row for every image of its band, also when `local_window` is smaller. It fits again when other rows have become the nearest, even if none is new.
+- The feature `gjp-native` uses `gauss-jacobi-quad` `0.6`.
+
+### Fixed
+
+- The crate builds again as a dependency. A new resolution of 0.6.0 pairs `rgsaddle` `0.8.0` with `rgmin` `0.9.1`, which do not compile together.
+- `fixed_energy_mep_seed` follows a valley that bends. When the energy along a line rises again above the next level, the search turns to the force at the last point before the rise; it used to double its step past the lowest point of the line and could leave the valley until the surface returned a non-finite value.
+- The shared library links against GPRidge 1.5.
+- `serde_json` `1.0.157` in the lock file resolves RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659.
+- The guide asks for the version of `rgconf` that reads the configuration profiles, 0.6.0 or later.
+
 ## [0.6.0] - 2026-12-20
 
 ### Added

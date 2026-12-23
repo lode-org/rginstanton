@@ -1,10 +1,10 @@
 [package]
 name = "rginstanton"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT"
-description = "Fixed-energy instanton paths and harmonic quantum transition-state rates"
+description = "Instanton paths at a fixed energy or temperature and harmonic quantum transition-state rates"
 documentation = "https://rginstanton.rgoswami.me/"
 repository = "https://github.com/lode-org/rginstanton"
 include = ["/build.rs", "/src", "/include", "/tests", "/examples", "/python", "/bind", "/docs", "/CMakeLists.txt", "/pyproject.toml", "/README.md", "/LICENSE", "/LICENSES"]
@@ -31,11 +31,11 @@ pkg-config = { version = "0.3", optional = true }
 [dependencies]
 serde_json = { version = "1", optional = true }
 rgpot-core = { version = "3.8", default-features = false, features = ["engine"], optional = true }
-rgsaddle = { version = "0.8", default-features = false }
-rgmin = { version = "=1.1.1", git = "https://github.com/OmniPotentRPC/rgmin", tag = "v1.1.1" }
+rgsaddle = { version = "2.1.0", default-features = false }
+rgmin = "1.7.0"
 ndarray = "0.17"
 rgsafemath-core = { version = "0.10.1", features = ["ndarray"] }
-gauss-jacobi-quad = { version = "0.5.1", optional = true }
+gauss-jacobi-quad = { version = "0.6", optional = true }
 rayon = { version = "1", optional = true }
 faer = { version = "0.24.4", optional = true, default-features = false, features = ["std", "linalg"] }
 

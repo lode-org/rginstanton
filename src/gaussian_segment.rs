@@ -32,6 +32,7 @@
 //! ```
 
 use ndarray::{Array1, Array2, ArrayView2};
+use rgsafemath_core::blue_norm2;
 
 use crate::error::SaddleError;
 use crate::exact_eigh;
@@ -61,9 +62,44 @@ impl GaussianSegment {
     }
 }
 
+/// Whether `value` is above `bound`; a NaN is.
+pub(crate) fn exceeds(value: f64, bound: f64) -> bool {
+    value.is_nan() || value > bound
+}
+
+pub(crate) fn frobenius(matrix: ArrayView2<'_, f64>) -> f64 {
+    match matrix.as_slice_memory_order() {
+        Some(entries) => blue_norm2(entries),
+        None => blue_norm2(&matrix.iter().copied().collect::<Vec<_>>()),
+    }
+}
+
+pub(crate) fn symmetrized(matrix: ArrayView2<'_, f64>) -> Array2<f64> {
+    (&matrix + &matrix.t()) * 0.5
+}
+
 /// Whether `matrix` is square, finite and symmetric to `1e-12` of its norm.
 pub(crate) fn require_symmetric(
     matrix: ArrayView2<'_, f64>,
+    what: &'static str,
+) -> Result<(), SaddleError> {
+    require_symmetric_to(matrix, 1e-12, what)
+}
+
+/// The symmetric part of the Hessian of a model. A model adds its Hessian up
+/// from terms that can be far larger than the sum, and their rounding errors
+/// are not symmetric. A skew part above `1e-6` of the norm is refused.
+pub(crate) fn symmetric_part(
+    matrix: ArrayView2<'_, f64>,
+    what: &'static str,
+) -> Result<Array2<f64>, SaddleError> {
+    require_symmetric_to(matrix, 1e-6, what)?;
+    Ok(symmetrized(matrix))
+}
+
+fn require_symmetric_to(
+    matrix: ArrayView2<'_, f64>,
+    tolerance: f64,
     what: &'static str,
 ) -> Result<(), SaddleError> {
     let n = matrix.nrows();
@@ -77,17 +113,40 @@ pub(crate) fn require_symmetric(
     if matrix.iter().any(|v| !v.is_finite()) {
         return Err(SaddleError::NonFinite(what));
     }
-    let norm = matrix.iter().map(|v| v * v).sum::<f64>().sqrt();
-    let mut skew = 0.0_f64;
-    for i in 0..n {
-        for j in 0..n {
-            skew += (matrix[(i, j)] - matrix[(j, i)]).powi(2);
-        }
-    }
-    if skew.sqrt() > 1e-12 * norm.max(1.0) {
+    let skew = frobenius((&matrix - &matrix.t()).view());
+    if skew > tolerance * frobenius(matrix).max(1.0) {
         return Err(SaddleError::Invalid(format!("{what} is not symmetric")));
     }
     Ok(())
+}
+
+/// Normal modes of a positive harmonic well.
+#[derive(Debug, Clone)]
+pub(crate) struct NormalModes {
+    /// One orthonormal mode in each column, by increasing frequency.
+    pub(crate) vectors: Array2<f64>,
+    pub(crate) frequencies: Array1<f64>,
+}
+
+impl NormalModes {
+    /// The modes of `curvature`, which must be finite, symmetric and
+    /// positive definite. `what` names it in an error.
+    pub(crate) fn new(
+        curvature: ArrayView2<'_, f64>,
+        what: &'static str,
+    ) -> Result<Self, SaddleError> {
+        require_symmetric(curvature, what)?;
+        let (values, vectors) = exact_eigh(curvature)?;
+        if values.iter().any(|&v| !v.is_finite() || v <= 0.0) {
+            return Err(SaddleError::Invalid(format!(
+                "{what} is not positive definite"
+            )));
+        }
+        Ok(Self {
+            vectors,
+            frequencies: values.mapv(f64::sqrt),
+        })
+    }
 }
 
 /// `vectors diag(values) vectors^T`.

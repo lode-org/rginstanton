@@ -7,8 +7,8 @@
 //! sets `Some(zoom)` and `with_zoom(None)` clears it.
 
 macro_rules! with_setters {
-    ($ty:ident { $($setter:ident => $field:ident : $kind:ident $fty:ty),* $(,)? }) => {
-        impl $ty {
+    ($ty:ident $(<$generic:ident>)? { $($setter:ident => $field:ident : $kind:ident $fty:ty),* $(,)? }) => {
+        impl $(<$generic>)? $ty $(<$generic>)? {
             $( with_setters!(@one $setter $field $kind $fty); )*
         }
     };

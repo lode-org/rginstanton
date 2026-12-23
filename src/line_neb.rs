@@ -19,7 +19,10 @@
 //! transverse action force and a tangential spring; each endpoint moves
 //! under the spring perpendicular to its force and a restraint that
 //! pulls its energy to `E`. [`LineNebStatus::Converged`] needs all three
-//! within the force tolerance.
+//! within the force tolerance. [`LineNebRule`] replaces the springs by an
+//! equal spacing of the images, or takes the smoothed forces of a later
+//! search. [`LineNebConfig::evaluate`] gives the forces of a band without
+//! moving it, for a host that has its own optimizer.
 //!
 //! [`fixed_energy_mep_seed`] builds a starting band from an index-one
 //! saddle and its unstable mode, for instance from a climbing-image band
@@ -27,7 +30,8 @@
 //! J. Chem. Phys. 140, 214106 (2014), doi:10.1063/1.4878664). [`crate::FixedEnergyTrajectory`]
 //! integrates the motion along a converged path, the dynamics
 //! Ásgeirsson, Arnaldsson, and Jónsson use to find the temperature at
-//! which the path is an instanton.
+//! which the path is an instanton. [`LineNebConfig::orbit`] gives the same
+//! orbit in closed form for a potential that is linear on each link.
 //!
 //! Units are deliberately not prescribed. Positions, potential
 //! energies, masses, the reduced Planck constant, spring constant,
@@ -41,14 +45,28 @@
 //! loop and no force budget; the host decides when to stop calling
 //! [`LineNebSession::step`].
 
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use rgmin::{Control, Method, Oracle, Solver};
 
 use crate::mass_metric::{MassMetric, MetricCovector, MetricPoint, MetricTangent};
+use crate::reparam::{Reparametrization, reparametrize};
 use crate::{BandSurface, SaddleError};
+
+mod interior;
+mod learned;
+mod orbit;
+mod rule;
+pub use interior::{InteriorBelowEnergy, InteriorRestoration, RestoredInterior};
+pub use learned::{
+    BandMeasurement, LearnedBand, LearnedBandCounts, LearnedBandOptions, LearnedBandState,
+    LearnedBandStatus, optimize_learned_line_neb,
+};
+pub use orbit::LineNebOrbit;
+pub use rule::{LineNebRule, SmoothedForces, nonoscillatory_tangents};
+use rule::{average_sizes, norm};
 
 /// Policy for an LI-NEB session endpoint below the fixed energy.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -159,6 +177,9 @@ pub struct LineNebConfig {
     pub spring_k: f64,
     /// Coefficient of the endpoint energy restraint.
     pub endpoint_kappa: f64,
+    /// Coefficient of the restraint of the last image when its slope calls
+    /// for another one. `None` repeats [`Self::endpoint_kappa`].
+    pub endpoint_kappa_last: Option<f64>,
     /// Convergence tolerance applied to force components.
     pub force_tol: f64,
     /// Fixed tunnelling energy `E`.
@@ -173,27 +194,47 @@ pub struct LineNebConfig {
     pub reduced_planck: f64,
     /// Behaviour when a running session carries an endpoint below `energy`.
     pub endpoint_below_energy: EndpointBelowEnergy,
+    /// Behaviour when a step carries an interior image to or below `energy`.
+    pub interior_below_energy: InteriorBelowEnergy,
     /// Quadrature of the fixed-energy action along each link.
     pub action: LineNebAction,
+    /// Tangents, springs and spacing of the band.
+    pub rule: LineNebRule,
+    /// Multiply the normal force on an interior image by
+    /// `hbar sqrt(2 (V - E)) / l`, with `l` the mean length of its links,
+    /// before a step.
+    ///
+    /// The scaled force is the bare force normal to the path plus twice the
+    /// height above `energy` times the curvature of the path. It does not
+    /// depend on `reduced_planck` and stays finite where the action force grows
+    /// as `1 / sqrt(V - E)`, at an image close to a turning point. Its
+    /// stiffness grows with the square of the number of images, that of the
+    /// action force with the number, so a fine band needs a smaller
+    /// `time_step` with it. A stationary band and the report stay as they are.
+    pub geometric_scaling: bool,
 }
 
 impl Default for LineNebConfig {
     /// Unit spring constant and endpoint restraint, force tolerance
     /// 1e-3, fixed energy 0, unit masses, time step 0.1, unit reduced
-    /// Planck constant, and [`EndpointBelowEnergy::Restrained`]. These
+    /// Planck constant, and the first variant of every choice. These
     /// are values in units where `hbar = 1`; a host in other units sets
     /// every field it relies on.
     fn default() -> Self {
         Self {
             spring_k: 1.0,
             endpoint_kappa: 1.0,
+            endpoint_kappa_last: None,
             force_tol: 1.0e-3,
             energy: 0.0,
             masses: None,
             time_step: 0.1,
             reduced_planck: 1.0,
             endpoint_below_energy: EndpointBelowEnergy::default(),
+            interior_below_energy: InteriorBelowEnergy::default(),
             action: LineNebAction::default(),
+            rule: LineNebRule::default(),
+            geometric_scaling: false,
         }
     }
 }
@@ -201,14 +242,118 @@ impl Default for LineNebConfig {
 with_setters!(LineNebConfig {
     with_spring_k => spring_k: val f64,
     with_endpoint_kappa => endpoint_kappa: val f64,
+    with_endpoint_kappa_last => endpoint_kappa_last: opt f64,
     with_force_tol => force_tol: val f64,
     with_energy => energy: val f64,
     with_masses => masses: opt Array1<f64>,
     with_time_step => time_step: val f64,
     with_reduced_planck => reduced_planck: val f64,
     with_endpoint_below_energy => endpoint_below_energy: val EndpointBelowEnergy,
+    with_interior_below_energy => interior_below_energy: val InteriorBelowEnergy,
     with_action => action: val LineNebAction,
+    with_rule => rule: val LineNebRule,
+    with_geometric_scaling => geometric_scaling: val bool,
 });
+
+fn require_positive(name: &str, value: f64) -> Result<(), SaddleError> {
+    if value.is_finite() && value > 0.0 {
+        return Ok(());
+    }
+    Err(SaddleError::Invalid(format!(
+        "LI-NEB {name} must be positive and finite"
+    )))
+}
+
+impl LineNebConfig {
+    fn check(&self) -> Result<(), SaddleError> {
+        for (name, value) in [
+            ("spring constant", self.spring_k),
+            ("endpoint restraint", self.endpoint_kappa),
+            (
+                "last endpoint restraint",
+                self.endpoint_kappa_last.unwrap_or(self.endpoint_kappa),
+            ),
+            ("force tolerance", self.force_tol),
+            ("time step", self.time_step),
+        ] {
+            require_positive(name, value)?;
+        }
+        if let InteriorBelowEnergy::Restore(controls) = &self.interior_below_energy {
+            controls.check()?;
+        }
+        if let Some(controls) = self.rule.smoothed() {
+            controls.check()?;
+            if self.action != LineNebAction::MomentumTrapezoid {
+                return Err(SaddleError::Invalid(
+                    "smoothed LI-NEB forces need the momentum trapezoid".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The checked mass-scaled images of a band.
+    fn chart(
+        &self,
+        positions: ArrayView2<'_, f64>,
+        energies: ArrayView1<'_, f64>,
+    ) -> Result<(MassMetric, Array2<f64>), SaddleError> {
+        let masses = match &self.masses {
+            Some(masses) => masses.clone(),
+            None => Array1::ones(positions.ncols()),
+        };
+        validate_inputs(
+            positions,
+            energies,
+            masses.view(),
+            self.energy,
+            self.reduced_planck,
+        )?;
+        self.check()?;
+        let metric = match &self.masses {
+            Some(masses) => MassMetric::coordinates(masses.view(), masses.len())?,
+            None => MassMetric::unit(positions.ncols())?,
+        };
+        let q = mass_scaled(&metric, positions)?;
+        segments(q.view())?;
+        Ok((metric, q))
+    }
+
+    fn chart_of(&self, band: &MeasuredBand) -> Result<(MassMetric, Array2<f64>), SaddleError> {
+        band.require_gradients()?;
+        self.chart(band.positions.view(), band.energies.view())
+    }
+
+    /// Forces on a band whose surface values are known.
+    ///
+    /// A session follows the same forces. A host with its own optimizer calls
+    /// this instead, and [`Self::scheduled`] for the constants of
+    /// [`LineNebRule::Smoothed`].
+    ///
+    /// # Errors
+    ///
+    /// [`SaddleError::Shape`] and [`SaddleError::NonFinite`] for inconsistent
+    /// or non-finite input. [`SaddleError::Invalid`] for controls that are not
+    /// positive, coincident neighbours, an end image without a gradient, an
+    /// interior image at or below [`Self::energy`] unless the rule admits it,
+    /// and, with step 0 in its message, an end image that
+    /// [`EndpointBelowEnergy::Strict`] refuses.
+    pub fn evaluate(&self, band: &MeasuredBand) -> Result<LineNebEvaluation, SaddleError> {
+        let (metric, q) = self.chart_of(band)?;
+        evaluate(self, &metric, q.view(), band, 0)
+    }
+
+    /// Whether every test of a stationary band passes.
+    fn accepts(&self, forces: &LineNebEvaluation) -> bool {
+        forces.max_interior_perpendicular <= self.force_tol
+            && forces.max_interior_spring <= self.force_tol
+            && forces.max_endpoint_optimized <= self.force_tol
+            && self
+                .rule
+                .smoothed()
+                .is_none_or(|controls| forces.transverse_force_sum <= controls.transverse_sum_tol)
+    }
+}
 
 /// State of a host-stepped LI-NEB optimization.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,7 +361,14 @@ pub enum LineNebStatus {
     /// The force tolerance has not been met.
     Running,
     /// The interior perpendicular action force, the interior spring
-    /// force, and the endpoint force are all within `force_tol`.
+    /// force, and the endpoint force are all within `force_tol`. Under
+    /// [`LineNebRule::EqualArc`] the images are evenly spaced as well, and
+    /// under [`LineNebRule::Smoothed`] the transverse force sum is within
+    /// [`SmoothedForces::transverse_sum_tol`].
+    ///
+    /// The forces do not tell on which side of its contour an end image lies.
+    /// The band is a tunnelling path only if
+    /// [`LineNebReport::enters_barrier`] holds too.
     Converged,
 }
 
@@ -243,19 +395,120 @@ pub struct LineNebReport {
     /// endpoint the optimization has carried below it has zero weight,
     /// as at a turning point, until the restraint brings it back.
     pub action: f64,
+    /// Sum over the interior images of the norm of the transverse action
+    /// force.
+    pub transverse_force_sum: f64,
+    /// Largest distance of an end image from the fixed energy, `|V - E|`.
+    pub endpoint_energy_error: f64,
+    /// Whether the energy rises from each end image towards its neighbour,
+    /// so that the end is a turning point of the motion between them. A band
+    /// that starts on the far side of a well crosses the allowed region first,
+    /// and its action is that of no orbit.
+    pub enters_barrier: bool,
     /// Steps completed, counting this one.
     pub iteration: usize,
     /// Number of image rows passed to [`BandSurface::eval`] this step.
     pub surface_rows: usize,
 }
 
+/// A band with its surface values, in physical coordinates.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MeasuredBand {
+    /// One image per row.
+    pub positions: Array2<f64>,
+    /// Potential energy of each image.
+    pub energies: Array1<f64>,
+    /// Gradient of the potential energy, one row per image.
+    pub gradients: Array2<f64>,
+}
+
+impl MeasuredBand {
+    /// Evaluate `surface` at `positions`.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`BandSurface::eval`], and [`SaddleError::NonFinite`]
+    /// when it returns a value that is not finite.
+    pub fn measure(
+        surface: &impl BandSurface,
+        positions: Array2<f64>,
+    ) -> Result<Self, SaddleError> {
+        let mut energies = Array1::zeros(positions.nrows());
+        let mut gradients = Array2::zeros(positions.raw_dim());
+        surface.eval(positions.view(), &mut energies, &mut gradients)?;
+        if !energies.iter().all(|v| v.is_finite()) {
+            return Err(SaddleError::NonFinite("LI-NEB surface energies"));
+        }
+        if !gradients.iter().all(|v| v.is_finite()) {
+            return Err(SaddleError::NonFinite("LI-NEB surface gradients"));
+        }
+        Ok(Self {
+            positions,
+            energies,
+            gradients,
+        })
+    }
+
+    /// The energy and the gradient of each image.
+    pub fn samples(&self) -> Vec<(f64, Array1<f64>)> {
+        self.energies
+            .iter()
+            .zip(self.gradients.rows())
+            .map(|(energy, gradient)| (*energy, gradient.to_owned()))
+            .collect()
+    }
+
+    /// Put the rows of `moved` in place of the given images.
+    fn replace(&mut self, images: &[usize], moved: &Self) {
+        for (row, &j) in images.iter().enumerate() {
+            self.positions.row_mut(j).assign(&moved.positions.row(row));
+            self.energies[j] = moved.energies[row];
+            self.gradients.row_mut(j).assign(&moved.gradients.row(row));
+        }
+    }
+
+    fn require_gradients(&self) -> Result<(), SaddleError> {
+        if self.gradients.raw_dim() != self.positions.raw_dim() {
+            return Err(SaddleError::Shape(
+                "LI-NEB gradient shape must match positions".into(),
+            ));
+        }
+        if !self.gradients.iter().all(|v| v.is_finite()) {
+            return Err(SaddleError::NonFinite("LI-NEB gradients"));
+        }
+        Ok(())
+    }
+}
+
+/// Action and forces of a band from [`LineNebConfig::evaluate`].
+///
+/// Forces have one row per image and act on the mass-scaled coordinates
+/// `q = sqrt(m) x`.
 #[derive(Clone, Debug)]
-struct Evaluation {
-    action: f64,
-    optimization_force: Array2<f64>,
-    max_interior_perpendicular: f64,
-    max_interior_spring: f64,
-    max_endpoint_optimized: f64,
+#[non_exhaustive]
+pub struct LineNebEvaluation {
+    /// Abbreviated action over `hbar`, as in [`LineNebReport::action`].
+    pub action: f64,
+    /// Negative gradient of [`Self::action`] on the interior images, with the
+    /// end images held. The rows of the end images are zero.
+    pub action_force: Array2<f64>,
+    /// Force of the rule. It vanishes on a stationary band.
+    pub force: Array2<f64>,
+    /// Force a search follows: [`Self::force`], with the scaling of
+    /// [`LineNebConfig::geometric_scaling`] when that is set.
+    pub search_force: Array2<f64>,
+    /// See [`LineNebReport::max_interior_perpendicular`].
+    pub max_interior_perpendicular: f64,
+    /// See [`LineNebReport::max_interior_spring`].
+    pub max_interior_spring: f64,
+    /// See [`LineNebReport::max_endpoint_optimized`].
+    pub max_endpoint_optimized: f64,
+    /// See [`LineNebReport::transverse_force_sum`].
+    pub transverse_force_sum: f64,
+    /// See [`LineNebReport::endpoint_energy_error`].
+    pub endpoint_energy_error: f64,
+    /// See [`LineNebReport::enters_barrier`].
+    pub enters_barrier: bool,
 }
 
 fn validate_inputs(
@@ -324,11 +577,15 @@ enum BelowEndpoint {
 }
 
 /// `xi_i = sqrt(2 (E_i - E)) / hbar` on every image, endpoints included.
+///
+/// With `interior_crosses` an interior image below `E` has zero weight;
+/// otherwise it is refused, and so is one at `E`.
 fn action_weights(
     energies: ArrayView1<'_, f64>,
     energy: f64,
     reduced_planck: f64,
     below: BelowEndpoint,
+    interior_crosses: bool,
 ) -> Result<Array1<f64>, SaddleError> {
     let last = energies.len() - 1;
     let mut xi = Array1::zeros(energies.len());
@@ -353,12 +610,13 @@ fn action_weights(
                     }
                 }
             }
-        } else if excess.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+        } else if !interior_crosses && excess.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater)
+        {
             return Err(SaddleError::Invalid(format!(
                 "LI-NEB interior image {i} must lie above the fixed energy"
             )));
         }
-        xi[i] = (2.0 * excess).sqrt() / reduced_planck;
+        xi[i] = (2.0 * excess.max(0.0)).sqrt() / reduced_planck;
     }
     Ok(xi)
 }
@@ -425,7 +683,13 @@ pub fn fixed_energy_action(
 ) -> Result<f64, SaddleError> {
     validate_inputs(positions, energies, masses, energy, reduced_planck)?;
     let metric = MassMetric::coordinates(masses, masses.len())?;
-    let xi = action_weights(energies, energy, reduced_planck, BelowEndpoint::Refuse)?;
+    let xi = action_weights(
+        energies,
+        energy,
+        reduced_planck,
+        BelowEndpoint::Refuse,
+        false,
+    )?;
     trapezoid_action(positions, &metric, &xi)
 }
 
@@ -528,6 +792,46 @@ pub fn linear_potential_action(
     })
 }
 
+/// Integrals over a link of unit length on which the potential is linear.
+struct LinearLink {
+    /// Integral of `sqrt(2 (V - E))`.
+    momentum: f64,
+    /// Integral of `1 / sqrt(2 (V - E))`.
+    slowness: f64,
+    /// Derivatives of `momentum` with respect to `V - E` at the two ends.
+    slopes: [f64; 2],
+}
+
+/// The integrals of link `i`, whose ends lie `a` and `b` above the fixed
+/// energy.
+fn linear_link(i: usize, a: f64, b: f64) -> Result<LinearLink, SaddleError> {
+    let third = std::f64::consts::SQRT_2 / 3.0;
+    if a < 0.0 || b < 0.0 {
+        return Err(SaddleError::Invalid(format!(
+            "LI-NEB link {i} leaves the classically forbidden region"
+        )));
+    }
+    let (p, r) = (a.sqrt(), b.sqrt());
+    let scale = p.max(r);
+    if scale.is_nan() || scale <= 0.0 {
+        return Err(SaddleError::Invalid(format!(
+            "LI-NEB link {i} has both ends at the fixed energy"
+        )));
+    }
+    // Scaled by the larger root so neither the sum nor its square
+    // underflows when one end is a turning point.
+    let (x, y) = (p / scale, r / scale);
+    let sum = x + y;
+    Ok(LinearLink {
+        momentum: 2.0 * third * scale * (x * x + x * y + y * y) / sum,
+        slowness: std::f64::consts::SQRT_2 / (scale * sum),
+        slopes: [
+            third * (x + 2.0 * y) / (scale * sum * sum),
+            third * (2.0 * x + y) / (scale * sum * sum),
+        ],
+    })
+}
+
 /// Action, traversal time and action gradient of a potential linear on each
 /// link, all in the mass-scaled chart and without the factor `1 / hbar`.
 fn linear_potential_q(
@@ -537,39 +841,18 @@ fn linear_potential_q(
     energy: f64,
 ) -> Result<(f64, f64, Array2<f64>), SaddleError> {
     let (unit, lengths) = segments(q)?;
-    let third = std::f64::consts::SQRT_2 / 3.0;
     let mut action = 0.0;
     let mut traversal_time = 0.0;
     let mut gradient = Array2::<f64>::zeros(q.raw_dim());
     for i in 0..lengths.len() {
-        let a = energies[i] - energy;
-        let b = energies[i + 1] - energy;
-        if a < 0.0 || b < 0.0 {
-            return Err(SaddleError::Invalid(format!(
-                "LI-NEB link {i} leaves the classically forbidden region"
-            )));
-        }
-        let (p, r) = (a.sqrt(), b.sqrt());
-        let scale = p.max(r);
-        if scale.is_nan() || scale <= 0.0 {
-            return Err(SaddleError::Invalid(format!(
-                "LI-NEB link {i} has both ends at the fixed energy"
-            )));
-        }
-        // Scaled by the larger root so neither the sum nor its square
-        // underflows when one end is a turning point.
-        let (x, y) = (p / scale, r / scale);
-        let sum = x + y;
-        let integral = 2.0 * third * scale * (x * x + x * y + y * y) / sum;
-        let left_slope = third * (x + 2.0 * y) / (scale * sum * sum);
-        let right_slope = third * (2.0 * x + y) / (scale * sum * sum);
+        let link = linear_link(i, energies[i] - energy, energies[i + 1] - energy)?;
         let length = lengths[i];
-        action += length * integral;
-        traversal_time += length * std::f64::consts::SQRT_2 / (scale * sum);
+        action += length * link.momentum;
+        traversal_time += length * link.slowness;
         for c in 0..q.ncols() {
-            let along = integral * unit[i][c];
-            gradient[[i, c]] += -along + length * left_slope * gradient_q[[i, c]];
-            gradient[[i + 1, c]] += along + length * right_slope * gradient_q[[i + 1, c]];
+            let along = link.momentum * unit[i][c];
+            gradient[[i, c]] += -along + length * link.slopes[0] * gradient_q[[i, c]];
+            gradient[[i + 1, c]] += along + length * link.slopes[1] * gradient_q[[i + 1, c]];
         }
     }
     if !(action.is_finite() && traversal_time.is_finite()) {
@@ -617,8 +900,14 @@ fn action_force_q(
     let (unit, lengths) = segments(q)?;
     let mut force = Array2::zeros(q.raw_dim());
     for j in 1..q.nrows() - 1 {
-        let physical = force_q.row(j).to_owned()
-            * ((lengths[j - 1] + lengths[j]) / (xi[j] * reduced_planck * reduced_planck));
+        // A row without weight has no potential term: its image lies below
+        // the fixed energy.
+        let response = if xi[j] > 0.0 {
+            (lengths[j - 1] + lengths[j]) / (xi[j] * reduced_planck * reduced_planck)
+        } else {
+            0.0
+        };
+        let physical = force_q.row(j).to_owned() * response;
         let curvature = &unit[j] * (xi[j + 1] + xi[j]) - &unit[j - 1] * (xi[j] + xi[j - 1]);
         force.row_mut(j).assign(&(0.5 * (physical + curvature)));
     }
@@ -660,19 +949,15 @@ pub fn fixed_energy_action_force(
     let metric = MassMetric::coordinates(masses, masses.len())?;
     let q = metric.weight_point_rows(positions)?;
     let force_q = metric.weight_force_rows(gradients)?;
-    let xi = action_weights(energies, energy, reduced_planck, BelowEndpoint::Refuse)?;
+    let xi = action_weights(
+        energies,
+        energy,
+        reduced_planck,
+        BelowEndpoint::Refuse,
+        false,
+    )?;
     let force = action_force_q(q.view(), &xi, force_q.view(), reduced_planck)?;
     metric.unweight_covector_rows(force.view())
-}
-
-fn store<T>(mutex: &Mutex<T>, value: T) -> bool {
-    match mutex.lock() {
-        Ok(mut guard) => {
-            *guard = value;
-            true
-        }
-        Err(_) => false,
-    }
 }
 
 /// Largest magnitude of `values`; NaN if any element is NaN.
@@ -702,8 +987,25 @@ fn improved_tangent(
     current_energy: f64,
     next_energy: f64,
 ) -> Result<Array1<f64>, SaddleError> {
-    let backward = &current - &previous;
-    let forward = &next - &current;
+    upwind(
+        &current - &previous,
+        &next - &current,
+        previous_energy,
+        current_energy,
+        next_energy,
+    )
+}
+
+/// Unit vector along `forward` where the energy rises, along `backward` where
+/// it falls, and along both weighted by the energy differences at an
+/// extremum.
+fn upwind(
+    backward: Array1<f64>,
+    forward: Array1<f64>,
+    previous_energy: f64,
+    current_energy: f64,
+    next_energy: f64,
+) -> Result<Array1<f64>, SaddleError> {
     let mut tangent = if next_energy > current_energy && current_energy > previous_energy {
         forward
     } else if next_energy < current_energy && current_energy < previous_energy {
@@ -737,64 +1039,75 @@ fn improved_tangent(
     Ok(tangent)
 }
 
+/// Forces of `config` on the images `q` with the surface values of `band`.
 fn evaluate(
     config: &LineNebConfig,
     metric: &MassMetric,
-    surface: &impl BandSurface,
     q: ArrayView2<'_, f64>,
+    band: &MeasuredBand,
     step: usize,
-) -> Result<Evaluation, SaddleError> {
-    let positions = metric.unweight_point_rows(q)?;
-    let mut energies = Array1::zeros(q.nrows());
-    let mut gradients = Array2::zeros(q.raw_dim());
-    surface.eval(positions.view(), &mut energies, &mut gradients)?;
-    if !energies.iter().all(|v| v.is_finite()) {
-        return Err(SaddleError::NonFinite("LI-NEB surface energies"));
-    }
-    if !gradients.iter().all(|v| v.is_finite()) {
-        return Err(SaddleError::NonFinite("LI-NEB surface gradients"));
-    }
+) -> Result<LineNebEvaluation, SaddleError> {
+    let last = q.nrows() - 1;
+    let energies = band.energies.view();
+    let smoothed = config.rule.smoothed();
     let below = match config.endpoint_below_energy {
         EndpointBelowEnergy::Restrained => BelowEndpoint::Restrained,
         EndpointBelowEnergy::Strict => BelowEndpoint::Strict { step },
     };
-    let xi = action_weights(energies.view(), config.energy, config.reduced_planck, below)?;
-    let force_q = metric.weight_force_rows(gradients.view())?;
+    let xi = action_weights(
+        energies,
+        config.energy,
+        config.reduced_planck,
+        below,
+        smoothed.is_some(),
+    )?;
+    let force_q = metric.weight_force_rows(band.gradients.view())?;
     let (action, action_force) = match config.action {
-        LineNebAction::MomentumTrapezoid => (
-            trapezoid_action(positions.view(), metric, &xi)?,
-            action_force_q(q, &xi, force_q.view(), config.reduced_planck)?,
-        ),
+        LineNebAction::MomentumTrapezoid => {
+            let mut driving = force_q.clone();
+            if let Some(controls) = smoothed {
+                for j in (1..last).filter(|&j| energies[j] - config.energy < controls.gap_cutoff) {
+                    driving.row_mut(j).fill(0.0);
+                }
+            }
+            (
+                trapezoid_action(band.positions.view(), metric, &xi)?,
+                action_force_q(q, &xi, driving.view(), config.reduced_planck)?,
+            )
+        }
         LineNebAction::LinearPotential => {
             // The restraint holds the two end images at the fixed energy;
             // the action reads them as the turning points they converge to.
-            let last = energies.len() - 1;
-            let mut contour = energies.clone();
+            let mut contour = band.energies.clone();
             contour[0] = config.energy;
             contour[last] = config.energy;
             let gradient_q = force_q.mapv(|v: f64| -v);
             let (action, _, gradient) =
                 linear_potential_q(q, contour.view(), gradient_q.view(), config.energy)?;
-            (
-                action / config.reduced_planck,
-                gradient.mapv(|v: f64| -v / config.reduced_planck),
-            )
+            let mut action_force = gradient.mapv(|v: f64| -v / config.reduced_planck);
+            action_force.row_mut(0).fill(0.0);
+            action_force.row_mut(last).fill(0.0);
+            (action / config.reduced_planck, action_force)
         }
     };
-    let (_, lengths) = segments(q)?;
-    let mut optimization_force = Array2::zeros(q.raw_dim());
+    let (links, lengths) = segments(q)?;
+    let tangents = config.rule.tangents(q, energies, &links)?;
+    let drive = match smoothed {
+        Some(_) => average_sizes(&action_force),
+        None => action_force.clone(),
+    };
+    let spring_k = match config.rule {
+        LineNebRule::EqualArc => 0.0,
+        LineNebRule::Nudged | LineNebRule::Smoothed(_) => config.spring_k,
+    };
+    let mut force = Array2::zeros(q.raw_dim());
+    let mut search_force = Array2::zeros(q.raw_dim());
     let mut max_interior_perpendicular = 0.0_f64;
     let mut max_interior_spring = 0.0_f64;
+    let mut transverse_force_sum = 0.0;
 
-    for j in 1..q.nrows() - 1 {
-        let tangent = improved_tangent(
-            q.row(j - 1),
-            q.row(j),
-            q.row(j + 1),
-            energies[j - 1],
-            energies[j],
-            energies[j + 1],
-        )?;
+    for j in 1..last {
+        let tangent = tangents.row(j);
         let raw = action_force.row(j);
         let perpendicular = &raw - raw.dot(&tangent) * &tangent;
         max_interior_perpendicular = max_abs(
@@ -803,14 +1116,31 @@ fn evaluate(
                 .copied()
                 .chain([max_interior_perpendicular]),
         );
-        let spring = config.spring_k * (lengths[j] - lengths[j - 1]) * tangent;
+        transverse_force_sum += norm(perpendicular.view());
+        let spring = spring_k * (lengths[j] - lengths[j - 1]) * &tangent;
         max_interior_spring = max_abs(spring.iter().copied().chain([max_interior_spring]));
-        optimization_force
-            .row_mut(j)
-            .assign(&(perpendicular + spring));
+        let driven = drive.row(j);
+        let driven = &driven - driven.dot(&tangent) * &tangent;
+        let scale = if config.geometric_scaling {
+            if xi[j] <= 0.0 {
+                return Err(SaddleError::Invalid(format!(
+                    "LI-NEB geometric scaling needs interior image {j} above the fixed energy"
+                )));
+            }
+            config.reduced_planck.powi(2) * xi[j] / (0.5 * (lengths[j - 1] + lengths[j]))
+        } else {
+            1.0
+        };
+        search_force.row_mut(j).assign(&(scale * &driven + &spring));
+        force.row_mut(j).assign(&(driven + spring));
     }
 
-    for (endpoint, neighbour) in [(0, 1), (q.nrows() - 1, q.nrows() - 2)] {
+    let last_kappa = config.endpoint_kappa_last.unwrap_or(config.endpoint_kappa);
+    let mut endpoint_energy_error = 0.0_f64;
+    let mut enters_barrier = true;
+    for (endpoint, neighbour, kappa) in
+        [(0, 1, config.endpoint_kappa), (last, last - 1, last_kappa)]
+    {
         let fq = force_q.row(endpoint).to_owned();
         let force_norm = fq.dot(&fq).sqrt();
         if !(force_norm.is_finite() && force_norm > 0.0) {
@@ -819,32 +1149,72 @@ fn evaluate(
             )));
         }
         let force_hat = fq / force_norm;
-        let spring = config.spring_k * (&q.row(neighbour) - &q.row(endpoint));
-        let spring_perpendicular = &spring - spring.dot(&force_hat) * &force_hat;
-        let restraint = config.endpoint_kappa * (energies[endpoint] - config.energy) * force_hat;
-        optimization_force
+        let link = &q.row(neighbour) - &q.row(endpoint);
+        enters_barrier &= link.dot(&force_hat) < 0.0;
+        let pull = if smoothed.is_some() {
+            &link * (norm(drive.row(neighbour)) / norm(link.view()))
+        } else {
+            config.spring_k * &link
+        };
+        let pull_perpendicular = &pull - pull.dot(&force_hat) * &force_hat;
+        let excess = energies[endpoint] - config.energy;
+        endpoint_energy_error = endpoint_energy_error.max(excess.abs());
+        let restraint = kappa * excess * force_hat;
+        force
             .row_mut(endpoint)
-            .assign(&(spring_perpendicular + restraint));
+            .assign(&(pull_perpendicular + restraint));
+        search_force.row_mut(endpoint).assign(&force.row(endpoint));
     }
 
-    if !optimization_force.iter().all(|v| v.is_finite()) {
+    if !force.iter().chain(&search_force).all(|v| v.is_finite()) {
         return Err(SaddleError::NonFinite("LI-NEB optimization force"));
     }
-    let last = q.nrows() - 1;
-    let max_endpoint_optimized = max_abs(
-        optimization_force
-            .row(0)
-            .iter()
-            .chain(optimization_force.row(last).iter())
-            .copied(),
-    );
-    Ok(Evaluation {
+    let max_endpoint_optimized =
+        max_abs(force.row(0).iter().chain(force.row(last).iter()).copied());
+    Ok(LineNebEvaluation {
         action,
-        optimization_force,
+        action_force,
+        force,
+        search_force,
         max_interior_perpendicular,
         max_interior_spring,
         max_endpoint_optimized,
+        transverse_force_sum,
+        endpoint_energy_error,
+        enters_barrier,
     })
+}
+
+/// Whether two neighbouring links differ by more than a tenth of the mean
+/// link.
+fn uneven(q: ArrayView2<'_, f64>) -> Result<bool, SaddleError> {
+    let (_, lengths) = segments(q)?;
+    let bound = 0.1 * lengths.sum() / lengths.len() as f64;
+    Ok((1..lengths.len()).any(|i| (lengths[i] - lengths[i - 1]).abs() > bound))
+}
+
+/// Places the images at equal lengths of the polyline through them. Returns
+/// whether one of them moved by more than rounding error.
+///
+/// A pass cuts the corners of the polyline, which leaves the new links uneven
+/// by a small part of what the pass corrected, so it is repeated until nothing
+/// moves.
+fn space_evenly(q: &mut Array2<f64>) -> Result<bool, SaddleError> {
+    // The correction halves with each pass where the path turns by a right
+    // angle and falls faster on any smoother one.
+    const PASSES: usize = 1000;
+    let largest = |rows: &Array2<f64>| max_abs(rows.rows().into_iter().map(norm));
+    for pass in 0..PASSES {
+        let before = q.clone();
+        reparametrize(q, None, None, Reparametrization::Linear);
+        let resolution = 64.0 * f64::EPSILON * largest(&before).max(1.0);
+        if largest(&(&*q - &before)) <= resolution {
+            return Ok(pass > 0);
+        }
+    }
+    Err(SaddleError::Stalled(
+        "LI-NEB string folds back on itself and cannot be spaced evenly".into(),
+    ))
 }
 
 fn one_surface(
@@ -895,14 +1265,15 @@ fn charge(budget: &mut usize) -> Result<(), SaddleError> {
 const SCALE_DROP_FRACTION: f64 = 0.1;
 
 /// Distance along `direction` from `start_q` at which the energy has fallen
-/// to `level`.
+/// to `level`, or at which it rises again when that comes first.
 ///
 /// The distance is the length scale of a branch: it is measured on the
 /// surface, so it has the unit of the coordinates and does not depend on
-/// where the path sits. The search brackets a crossing from a trial of 1
-/// by doubling or halving, then bisects to a relative width of
-/// `sqrt(f64::EPSILON)`. The level is a small fraction of the first energy
-/// drop, so the crossing lies close to the saddle.
+/// where the path sits. The search brackets it from a trial of 1 by doubling
+/// or halving, then bisects to a relative width of `sqrt(f64::EPSILON)`. The
+/// level is a small fraction of the first energy drop, so the crossing lies
+/// close to the saddle. In a valley that bends away from the mode the line
+/// can turn up before it reaches the level.
 fn level_distance(
     surface: &impl BandSurface,
     start_q: ArrayView1<'_, f64>,
@@ -911,15 +1282,30 @@ fn level_distance(
     level: f64,
     budget: &mut usize,
 ) -> Result<f64, SaddleError> {
-    let mut energy_at = |distance: f64| -> Result<f64, SaddleError> {
+    let mut reached = |distance: f64| -> Result<bool, SaddleError> {
         let trial_q = start_q.to_owned() + distance * &direction;
-        let trial = metric.unweight_point(MetricPoint::new(trial_q.view()))?;
-        charge(budget)?;
-        Ok(one_surface(surface, trial.view())?.0)
+        let (energy, force) = energy_and_force(surface, trial_q.view(), metric, budget)?;
+        Ok(energy <= level || force.dot(&direction) < 0.0)
     };
     let mut lower;
     let mut upper = 1.0;
-    if energy_at(upper)? > level {
+    if reached(upper)? {
+        loop {
+            let trial = 0.5 * upper;
+            if trial < f64::MIN_POSITIVE {
+                return Err(SaddleError::Invalid(
+                    "MEP length scale found no energy above the first level at the saddle, \
+                     or none that falls along the mode"
+                        .into(),
+                ));
+            }
+            if !reached(trial)? {
+                lower = trial;
+                break;
+            }
+            upper = trial;
+        }
+    } else {
         loop {
             lower = upper;
             upper += upper;
@@ -928,36 +1314,43 @@ fn level_distance(
                     "MEP length scale did not reach the first energy level".into(),
                 ));
             }
-            if energy_at(upper)? <= level {
+            if reached(upper)? {
                 break;
             }
-        }
-    } else {
-        loop {
-            let trial = 0.5 * upper;
-            if trial < f64::MIN_POSITIVE {
-                return Err(SaddleError::Invalid(
-                    "MEP length scale found no energy above the first level at the saddle".into(),
-                ));
-            }
-            if energy_at(trial)? > level {
-                lower = trial;
-                break;
-            }
-            upper = trial;
         }
     }
     while upper - lower > f64::EPSILON.sqrt() * upper {
         let middle = lower + 0.5 * (upper - lower);
-        if energy_at(middle)? > level {
-            lower = middle;
-        } else {
+        if reached(middle)? {
             upper = middle;
+        } else {
+            lower = middle;
         }
     }
     Ok(upper)
 }
 
+/// Energy and mass-scaled force at `q`, charged as one surface call.
+fn energy_and_force(
+    surface: &impl BandSurface,
+    q: ArrayView1<'_, f64>,
+    metric: &MassMetric,
+    budget: &mut usize,
+) -> Result<(f64, Array1<f64>), SaddleError> {
+    let position = metric.unweight_point(MetricPoint::new(q))?;
+    charge(budget)?;
+    let (energy, gradient) = one_surface(surface, position.view())?;
+    let force = metric.weight_covector(MetricCovector::new((-gradient).view()))?;
+    Ok((energy, force))
+}
+
+/// Descend from `q` along the mass-scaled force to the energy `target`.
+///
+/// Each line starts along the force at its first point and doubles its step
+/// until the energy is at the target or rises again. In a curved valley the
+/// lowest point of a line can lie above the target. The descent then goes on
+/// along the force at the last point before the rise, so no step runs out of
+/// the valley. The crossing is bisected to the last bit.
 fn energy_slice(
     surface: &impl BandSurface,
     q: ArrayView1<'_, f64>,
@@ -966,59 +1359,62 @@ fn energy_slice(
     spacing: f64,
     budget: &mut usize,
 ) -> Result<Array1<f64>, SaddleError> {
-    let position = metric.unweight_point(MetricPoint::new(q))?;
-    charge(budget)?;
-    let (energy, gradient) = one_surface(surface, position.view())?;
-    if energy <= target {
-        return Ok(q.to_owned());
-    }
-    let mut negated = gradient.clone();
-    for value in negated.iter_mut() {
-        *value = -*value;
-    }
-    let force_q = metric.weight_covector(MetricCovector::new(negated.view()))?;
-    let force_norm = force_q.dot(&force_q).sqrt();
-    if force_norm <= 0.0 || force_norm.is_nan() {
-        return Err(SaddleError::Invalid(
-            "MEP energy slice reached a stationary point above its target".into(),
-        ));
-    }
-    let direction = force_q / force_norm;
-    let mut lower = 0.0;
-    // Linear in the spacing of the images already placed, so a change of
-    // length unit scales the bracket with the path and a translation of
-    // the path leaves it unchanged.
-    let mut upper = opening_step(spacing)?;
-    loop {
-        let trial_q = q.to_owned() + upper * &direction;
-        let trial = metric.unweight_point(MetricPoint::new(trial_q.view()))?;
-        charge(budget)?;
-        if one_surface(surface, trial.view())?.0 <= target {
-            break;
-        }
-        lower = upper;
-        upper += upper;
-        if !upper.is_finite() {
+    let mut at = |q: ArrayView1<'_, f64>| energy_and_force(surface, q, metric, budget);
+    let mut start = q.to_owned();
+    let (mut energy, mut force) = at(start.view())?;
+    while energy > target {
+        let norm = force.dot(&force).sqrt();
+        if norm <= 0.0 || norm.is_nan() {
             return Err(SaddleError::Invalid(
-                "MEP energy slice did not cross its target energy".into(),
+                "MEP energy slice reached a stationary point above its target".into(),
             ));
         }
-    }
-    loop {
-        let middle = lower + 0.5 * (upper - lower);
-        if middle == lower || middle == upper {
-            break;
+        let direction = &force / norm;
+        let mut lower = 0.0;
+        // Linear in the spacing of the images already placed, so a change of
+        // length unit scales the bracket with the path and a translation of
+        // the path leaves it unchanged.
+        let mut upper = opening_step(spacing)?;
+        let crossed = loop {
+            let (trial_energy, trial_force) = at((&start + upper * &direction).view())?;
+            if trial_energy <= target {
+                break true;
+            }
+            if trial_force.dot(&direction) < 0.0 {
+                break false;
+            }
+            (energy, force) = (trial_energy, trial_force);
+            lower = upper;
+            upper += upper;
+            if !upper.is_finite() {
+                return Err(SaddleError::Invalid(
+                    "MEP energy slice did not cross its target energy".into(),
+                ));
+            }
+        };
+        if !crossed {
+            if lower == 0.0 {
+                return Err(SaddleError::Invalid(
+                    "MEP energy slice reached a stationary point above its target".into(),
+                ));
+            }
+            start = start + lower * direction;
+            continue;
         }
-        let trial_q = q.to_owned() + middle * &direction;
-        let trial = metric.unweight_point(MetricPoint::new(trial_q.view()))?;
-        charge(budget)?;
-        if one_surface(surface, trial.view())?.0 > target {
-            lower = middle;
-        } else {
-            upper = middle;
+        loop {
+            let middle = lower + 0.5 * (upper - lower);
+            if middle == lower || middle == upper {
+                break;
+            }
+            if at((&start + middle * &direction).view())?.0 > target {
+                lower = middle;
+            } else {
+                upper = middle;
+            }
         }
+        return Ok(start + lower * direction);
     }
-    Ok(q.to_owned() + lower * direction)
+    Ok(start)
 }
 
 /// Scalar controls for [`fixed_energy_mep_seed`].
@@ -1063,30 +1459,34 @@ with_setters!(FixedEnergySeed {
 /// Energy-sliced steepest-descent seed from an index-one saddle.
 ///
 /// Each branch follows the mass-scaled force from the unstable mode and
-/// locates equal energy drops by bracketing, then both branches are resampled
-/// to [`FixedEnergySeed::images`] equal arc-length positions. The requested
-/// image count sets the energy resolution. [`FixedEnergySeed::max_evaluations`]
-/// is the surface-call budget for every slice on both branches.
+/// locates equal energy drops by bracketing. When the energy along a line
+/// rises again above the next level, the branch turns to the force at the
+/// last point before the rise, so it stays in a valley that bends. Both
+/// branches are then resampled to [`FixedEnergySeed::images`] equal
+/// arc-length positions. The requested image count sets the energy
+/// resolution. [`FixedEnergySeed::max_evaluations`] is the surface-call
+/// budget for every slice on both branches.
 ///
 /// The opening displacement off the saddle, and the first trial step of
 /// each energy slice, is `sqrt(f64::EPSILON)` times a distance along the
 /// path. The opening displacement uses the distance from the saddle, along
 /// the mode of that branch, at which the energy has fallen by a tenth of the
-/// first energy drop. A slice uses the distance between the last two images
-/// already placed on its branch. Both are measured on the surface in
-/// mass-scaled coordinates, so a translation of the saddle and the surface
-/// together leaves the seed unchanged, and a uniform change of length unit
-/// scales the step with the coordinates. The factor is dimensionless. The
-/// seed is fixed for a given saddle, mode, masses, and [`FixedEnergySeed`].
+/// first energy drop or rises again. A slice uses the distance between the
+/// last two images already placed on its branch. Both are measured on the
+/// surface in mass-scaled coordinates, so a translation of the saddle and
+/// the surface together leaves the seed unchanged, and a uniform change of
+/// length unit scales the step with the coordinates. The factor is
+/// dimensionless. The seed is fixed for a given saddle, mode, masses, and
+/// [`FixedEnergySeed`].
 ///
 /// # Errors
 ///
 /// [`SaddleError::Invalid`] when the input is inconsistent, when the energy
-/// along the mode never falls to the length-scale level, when a slice
-/// meets a stationary point or never crosses its level, and, with a
-/// message that starts `work budget exhausted`, when the budget is used
-/// up. [`SaddleError::NonFinite`] when the surface returns a non-finite
-/// value, and the errors of [`BandSurface::eval`].
+/// does not fall along the mode, when a slice meets a stationary point or
+/// never crosses its level, and, with a message that starts `work budget
+/// exhausted`, when the budget is used up. [`SaddleError::NonFinite`] when
+/// the surface returns a non-finite value, and the errors of
+/// [`BandSurface::eval`].
 pub fn fixed_energy_mep_seed(
     surface: &impl BandSurface,
     saddle: ArrayView1<'_, f64>,
@@ -1190,11 +1590,24 @@ pub fn fixed_energy_mep_seed(
 /// quick-min velocity projection with a fixed time step.
 pub struct LineNebSession {
     config: LineNebConfig,
+    /// `config` with the constants its schedule has set last.
+    active: LineNebConfig,
     metric: MassMetric,
     q: Array2<f64>,
+    /// Surface values at `q` from the step that placed it.
+    held: Option<MeasuredBand>,
     solver: Solver,
     iteration: usize,
     endpoint_violation: Option<LineNebEndpointViolation>,
+}
+
+/// A band on which a step may end.
+struct Placed {
+    q: Array2<f64>,
+    band: MeasuredBand,
+    evaluation: LineNebEvaluation,
+    /// Whether the images are not where the solver put them.
+    moved: bool,
 }
 
 impl LineNebSession {
@@ -1207,39 +1620,7 @@ impl LineNebSession {
     /// [`SaddleError::NonFinite`] when a position or mass is not finite.
     pub fn new(config: LineNebConfig, positions: Array2<f64>) -> Result<Self, SaddleError> {
         let energies = Array1::zeros(positions.nrows());
-        let masses_buf;
-        let masses = match config.masses.as_ref() {
-            Some(masses) => masses.view(),
-            None => {
-                masses_buf = Array1::ones(positions.ncols());
-                masses_buf.view()
-            }
-        };
-        validate_inputs(
-            positions.view(),
-            energies.view(),
-            masses,
-            config.energy,
-            config.reduced_planck,
-        )?;
-        for (name, value) in [
-            ("spring constant", config.spring_k),
-            ("endpoint restraint", config.endpoint_kappa),
-            ("force tolerance", config.force_tol),
-            ("time step", config.time_step),
-        ] {
-            if !(value.is_finite() && value > 0.0) {
-                return Err(SaddleError::Invalid(format!(
-                    "LI-NEB {name} must be positive and finite"
-                )));
-            }
-        }
-        let metric = match config.masses.as_ref() {
-            Some(masses) => MassMetric::coordinates(masses.view(), masses.len())?,
-            None => MassMetric::unit(positions.ncols())?,
-        };
-        let q = mass_scaled(&metric, positions.view())?;
-        segments(q.view())?;
+        let (metric, q) = config.chart(positions.view(), energies.view())?;
         let dim = q.len();
         let mut solver = Solver::new(
             Method::QuickMin,
@@ -1253,13 +1634,24 @@ impl LineNebSession {
         solver.set_quickmin_options(rgmin::QuickMinOptions::eon());
         solver.set_atom_maxmove(0.0);
         Ok(Self {
+            active: config.clone(),
             config,
             metric,
             q,
+            held: None,
             solver,
             iteration: 0,
             endpoint_violation: None,
         })
+    }
+
+    /// Put the images of `band` in place of those of the last step and keep
+    /// the velocity. The values of `band` are those of the surface.
+    fn resume(&mut self, band: &MeasuredBand) -> Result<(), SaddleError> {
+        self.q = self.metric.weight_point_rows(band.positions.view())?;
+        self.held = Some(band.clone());
+        self.solver.forget_evaluation();
+        Ok(())
     }
 
     /// Current physical positions, including the movable endpoints.
@@ -1290,6 +1682,11 @@ impl LineNebSession {
     /// Evaluate through [`BandSurface`] and take one global projected
     /// quick-min step. The host owns every call and its force budget.
     ///
+    /// A string that has become uneven is spaced again before it is
+    /// evaluated, and [`InteriorRestoration`] may then move interior images.
+    /// Either restarts the quick-min velocity. The surface receives any number
+    /// of rows up to the number of images.
+    ///
     /// # Errors
     ///
     /// [`SaddleError::Invalid`] when [`EndpointBelowEnergy::Strict`] finds
@@ -1297,120 +1694,148 @@ impl LineNebSession {
     /// (`first` or `last`), `V - E`, and this one-based step.
     /// [`Self::endpoint_violation`] returns the same record, and the
     /// session iteration does not advance. A retry starts at the stored band
-    /// with the quick-min velocity reset. Also [`SaddleError::Shape`],
-    /// [`SaddleError::NonFinite`], [`SaddleError::Solver`], and the errors
-    /// of [`BandSurface::eval`].
+    /// with the quick-min velocity reset. [`SaddleError::Invalid`] too when
+    /// an interior image leaves the barrier and stays outside. Also
+    /// [`SaddleError::Shape`], [`SaddleError::NonFinite`],
+    /// [`SaddleError::Solver`], and the errors of [`BandSurface::eval`].
     pub fn step<S: BandSurface>(&mut self, surface: &S) -> Result<LineNebReport, SaddleError> {
         self.endpoint_violation = None;
-        let shape = self.q.raw_dim();
-        let config = &self.config;
-        let metric = &self.metric;
         let step = self
             .iteration
             .checked_add(1)
             .ok_or_else(|| SaddleError::Solver("LI-NEB iteration counter overflow".into()))?;
-        let error = Mutex::new(None);
-        let latest: Mutex<Option<(Array1<f64>, Evaluation)>> = Mutex::new(None);
+        let result = self.advance(surface, step);
+        if let Err(error) = &result {
+            self.solver.forget();
+            self.held = None;
+            self.endpoint_violation = LineNebEndpointViolation::from_error(error);
+        }
+        result
+    }
+
+    fn advance<S: BandSurface>(
+        &mut self,
+        surface: &S,
+        step: usize,
+    ) -> Result<LineNebReport, SaddleError> {
         let rows = AtomicUsize::new(0);
-        let oracle = Oracle::unbounded(self.q.len(), |flat: ArrayView1<'_, f64>| {
-            let q = match flat.to_owned().into_shape_with_order(shape) {
-                Ok(q) => q,
-                Err(err) => {
-                    let _ = store(&error, Some(SaddleError::Shape(err.to_string())));
-                    return (f64::INFINITY, Array1::zeros(flat.len()));
-                }
-            };
+        let measure = |q: ArrayView2<'_, f64>| -> Result<MeasuredBand, SaddleError> {
             rows.fetch_add(q.nrows(), Ordering::Relaxed);
-            match evaluate(config, metric, surface, q.view(), step) {
-                Ok(evaluation) => {
-                    let gradient =
-                        -Array1::from_iter(evaluation.optimization_force.iter().copied());
-                    let action = evaluation.action;
-                    if !store(&latest, Some((flat.to_owned(), evaluation))) {
-                        let _ = store(
-                            &error,
-                            Some(SaddleError::Invalid(
-                                "a shared evaluation lock was poisoned".into(),
-                            )),
-                        );
-                        return (f64::INFINITY, Array1::zeros(flat.len()));
-                    }
-                    (action, gradient)
-                }
-                Err(err) => {
-                    let _ = store(&error, Some(err));
-                    (f64::INFINITY, Array1::zeros(flat.len()))
+            MeasuredBand::measure(surface, self.metric.unweight_point_rows(q)?)
+        };
+        let held = match self.held.take() {
+            Some(band) => band,
+            None => measure(self.q.view())?,
+        };
+        if self.config.rule.updates_constants(self.iteration) {
+            self.active = self
+                .config
+                .with_schedule(&self.metric, self.q.view(), &held, step)?;
+            self.solver.forget_evaluation();
+        }
+        let (active, metric, start) = (&self.active, &self.metric, &self.q);
+        let string = active.rule == LineNebRule::EqualArc;
+        let settle = |mut q: Array2<f64>, mut moved: bool| -> Result<Placed, SaddleError> {
+            let mut band = measure(q.view())?;
+            if let InteriorBelowEnergy::Restore(controls) = &active.interior_below_energy {
+                let energies = held.energies.view();
+                let restored =
+                    controls.restore(surface, metric, active.energy, energies, &mut band)?;
+                if restored.calls > 0 {
+                    rows.fetch_add(restored.rows, Ordering::Relaxed);
+                    q = metric.weight_point_rows(band.positions.view())?;
+                    moved = true;
                 }
             }
+            let evaluation = evaluate(active, metric, q.view(), &band, step)?;
+            Ok(Placed {
+                q,
+                band,
+                evaluation,
+                moved,
+            })
+        };
+        let place = |flat: ArrayView1<'_, f64>| -> Result<Placed, SaddleError> {
+            let mut q = flat
+                .to_owned()
+                .into_shape_with_order(start.raw_dim())
+                .map_err(|err| SaddleError::Shape(err.to_string()))?;
+            if q == *start {
+                let evaluation = evaluate(active, metric, q.view(), &held, step)?;
+                return Ok(Placed {
+                    q,
+                    band: held.clone(),
+                    evaluation,
+                    moved: false,
+                });
+            }
+            if !q.iter().all(|v| v.is_finite()) {
+                return Err(SaddleError::NonFinite("LI-NEB step"));
+            }
+            let moved = string && uneven(q.view())? && space_evenly(&mut q)?;
+            settle(q, moved)
+        };
+        /// Images the solver asked for, and the band that answered.
+        type Answered = (Array1<f64>, Placed);
+        // The latest answer, or the first failure.
+        let latest: Mutex<Result<Option<Answered>, SaddleError>> = Mutex::new(Ok(None));
+        let oracle = Oracle::unbounded(start.len(), |flat: ArrayView1<'_, f64>| {
+            let placed = place(flat);
+            let answer = match &placed {
+                Ok(placed) => {
+                    let force = &placed.evaluation.search_force;
+                    (
+                        placed.evaluation.action,
+                        -Array1::from_iter(force.iter().copied()),
+                    )
+                }
+                Err(_) => (f64::INFINITY, Array1::zeros(flat.len())),
+            };
+            let mut latest = latest.lock().unwrap_or_else(PoisonError::into_inner);
+            if latest.is_ok() {
+                *latest = placed.map(|placed| Some((flat.to_owned(), placed)));
+            }
+            answer
         });
-        let mut flat = Array1::from_iter(self.q.iter().copied());
+        let mut flat = Array1::from_iter(start.iter().copied());
         let stepped = self.solver.step(&oracle, &mut flat);
         drop(oracle);
-        let stored = match error.into_inner() {
-            Ok(value) => value,
-            Err(_) => {
-                self.solver.forget();
-                return Err(SaddleError::Invalid(
-                    "a shared evaluation lock was poisoned".into(),
-                ));
+        let latest = latest
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner)?;
+        stepped.map_err(|err| SaddleError::Solver(err.to_string()))?;
+        let mut placed = match latest {
+            Some((asked, placed)) if asked == flat => placed,
+            _ => place(flat.view())?,
+        };
+        let mut converged = active.accepts(&placed.evaluation);
+        if converged && string {
+            let mut q = placed.q.clone();
+            if space_evenly(&mut q)? {
+                placed = settle(q, true)?;
+                converged = active.accepts(&placed.evaluation);
             }
-        };
-        if let Some(err) = stored {
-            self.solver.forget();
-            self.endpoint_violation = LineNebEndpointViolation::from_error(&err);
-            return Err(err);
         }
-        if let Err(err) = stepped {
+        if placed.moved {
             self.solver.forget();
-            return Err(SaddleError::Solver(err.to_string()));
         }
-        let accepted = flat.clone();
-        let accepted_q = flat
-            .into_shape_with_order(shape)
-            .map_err(|err| SaddleError::Shape(err.to_string()))?;
-        if !accepted_q.iter().all(|v| v.is_finite()) {
-            self.solver.forget();
-            return Err(SaddleError::NonFinite("LI-NEB step"));
-        }
-        let cached = match latest.into_inner() {
-            Ok(value) => value,
-            Err(_) => {
-                self.solver.forget();
-                return Err(SaddleError::Invalid(
-                    "a shared evaluation lock was poisoned".into(),
-                ));
-            }
-        };
-        let evaluation = match cached {
-            Some((evaluated, evaluation)) if evaluated == accepted => evaluation,
-            _ => match evaluate(config, metric, surface, accepted_q.view(), step) {
-                Ok(evaluation) => {
-                    rows.fetch_add(accepted_q.nrows(), Ordering::Relaxed);
-                    evaluation
-                }
-                Err(err) => {
-                    self.solver.forget();
-                    self.endpoint_violation = LineNebEndpointViolation::from_error(&err);
-                    return Err(err);
-                }
-            },
-        };
-        self.q = accepted_q;
+        self.q = placed.q;
+        self.held = Some(placed.band);
         self.iteration = step;
-        let status = if evaluation.max_interior_perpendicular <= self.config.force_tol
-            && evaluation.max_interior_spring <= self.config.force_tol
-            && evaluation.max_endpoint_optimized <= self.config.force_tol
-        {
-            LineNebStatus::Converged
-        } else {
-            LineNebStatus::Running
-        };
+        let forces = placed.evaluation;
         Ok(LineNebReport {
-            status,
-            max_interior_perpendicular: evaluation.max_interior_perpendicular,
-            max_interior_spring: evaluation.max_interior_spring,
-            max_endpoint_optimized: evaluation.max_endpoint_optimized,
-            action: evaluation.action,
+            status: if converged {
+                LineNebStatus::Converged
+            } else {
+                LineNebStatus::Running
+            },
+            max_interior_perpendicular: forces.max_interior_perpendicular,
+            max_interior_spring: forces.max_interior_spring,
+            max_endpoint_optimized: forces.max_endpoint_optimized,
+            action: forces.action,
+            transverse_force_sum: forces.transverse_force_sum,
+            endpoint_energy_error: forces.endpoint_energy_error,
+            enters_barrier: forces.enters_barrier,
             iteration: self.iteration,
             surface_rows: rows.load(Ordering::Relaxed),
         })

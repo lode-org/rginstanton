@@ -93,10 +93,6 @@ impl Masses {
         self.metric.inv_sqrt_at(index)
     }
 
-    pub(crate) fn sqrt_vector(&self) -> Array1<f64> {
-        self.metric.sqrt_vector()
-    }
-
     pub(crate) fn to_weighted(
         &self,
         cartesian: ArrayView1<f64>,

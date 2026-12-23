@@ -28,10 +28,10 @@
 //! # Ok::<(), SaddleError>(())
 //! ```
 
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
+use ndarray::{Array1, ArrayView1, ArrayView2};
 
 use crate::error::SaddleError;
-use crate::exact_eigh;
+use crate::gaussian_segment::NormalModes;
 
 /// One round-trip tail from a matching point.
 #[derive(Debug, Clone, PartialEq)]
@@ -58,52 +58,21 @@ pub struct HarmonicTail {
 /// The modes of a positive harmonic well.
 #[derive(Debug, Clone)]
 pub struct HarmonicTurningTail {
-    modes: Array2<f64>,
-    frequencies: Array1<f64>,
+    modes: NormalModes,
 }
 
 impl HarmonicTurningTail {
     /// A well from its mass-weighted curvature, which must be finite,
     /// symmetric and positive definite.
     pub fn new(curvature: ArrayView2<'_, f64>) -> Result<Self, SaddleError> {
-        let n = curvature.nrows();
-        if n == 0 || curvature.ncols() != n {
-            return Err(SaddleError::Shape(format!(
-                "harmonic well curvature is {} by {}",
-                curvature.nrows(),
-                curvature.ncols()
-            )));
-        }
-        if curvature.iter().any(|v| !v.is_finite()) {
-            return Err(SaddleError::NonFinite("harmonic well curvature"));
-        }
-        let norm = curvature.iter().map(|v| v * v).sum::<f64>().sqrt();
-        let mut skew = 0.0_f64;
-        for i in 0..n {
-            for j in 0..n {
-                skew += (curvature[(i, j)] - curvature[(j, i)]).powi(2);
-            }
-        }
-        if skew.sqrt() > 1e-12 * norm.max(1.0) {
-            return Err(SaddleError::Invalid(
-                "harmonic well curvature is not symmetric".into(),
-            ));
-        }
-        let (values, modes) = exact_eigh(curvature)?;
-        if values.iter().any(|&v| !v.is_finite() || v <= 0.0) {
-            return Err(SaddleError::Invalid(
-                "the harmonic turning tail requires a positive well".into(),
-            ));
-        }
         Ok(Self {
-            modes,
-            frequencies: values.mapv(f64::sqrt),
+            modes: NormalModes::new(curvature, "harmonic well curvature")?,
         })
     }
 
     /// Number of coordinates.
     pub fn dimension(&self) -> usize {
-        self.frequencies.len()
+        self.modes.frequencies.len()
     }
 
     /// The tail from the mass-weighted matching displacement `q` that turns
@@ -135,7 +104,7 @@ impl HarmonicTurningTail {
             ));
         }
         let log_two = std::f64::consts::LN_2;
-        let modal = self.modes.t().dot(&q);
+        let modal = self.modes.vectors.t().dot(&q);
         let mut momentum = Array1::<f64>::zeros(n);
         let mut turn = Array1::<f64>::zeros(n);
         let mut log_terms = vec![f64::NEG_INFINITY; n];
@@ -145,7 +114,7 @@ impl HarmonicTurningTail {
         let mut log_diagonal_kernel = 0.0;
         let mut log_energy = f64::NEG_INFINITY;
         for i in 0..n {
-            let omega = self.frequencies[i];
+            let omega = self.modes.frequencies[i];
             let x = omega * half_duration;
             if x.is_nan() || x <= 0.0 || !(2.0 * x).is_finite() {
                 return Err(SaddleError::Invalid(
@@ -196,8 +165,8 @@ impl HarmonicTurningTail {
             energy = log_energy.exp();
         }
         log_diagonal_kernel -= action / reduced_planck;
-        let momentum = self.modes.dot(&momentum);
-        let turning_point = self.modes.dot(&turn);
+        let momentum = self.modes.vectors.dot(&momentum);
+        let turning_point = self.modes.vectors.dot(&turn);
         if !(action.is_finite()
             && abbreviated_action.is_finite()
             && energy.is_finite()
@@ -248,7 +217,7 @@ impl HarmonicTurningTail {
                 "a nonzero matching point is required".into(),
             ));
         }
-        let modal = self.modes.t().dot(&q);
+        let modal = self.modes.vectors.t().dot(&q);
         let mut largest = f64::NEG_INFINITY;
         let terms: Vec<f64> = (0..n)
             .map(|i| {
@@ -256,7 +225,7 @@ impl HarmonicTurningTail {
                     f64::NEG_INFINITY
                 } else {
                     -std::f64::consts::LN_2
-                        + 2.0 * self.frequencies[i].ln()
+                        + 2.0 * self.modes.frequencies[i].ln()
                         + 2.0 * modal[i].abs().ln()
                 }
             })
@@ -270,6 +239,7 @@ impl HarmonicTurningTail {
             ));
         }
         let slowest = self
+            .modes
             .frequencies
             .iter()
             .copied()
