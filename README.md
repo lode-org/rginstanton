@@ -25,6 +25,8 @@ Pushing a version tag builds, tests and stages the same distributions and upload
 
 To publish the Python files of a manual staging run, select the version tag for the staging run. Then run **Publish distributions** on `main` with the same tag and the staging run's numeric ID in `verified_run`. The workflow checks the source repository, workflow, tag, commit and successful result before uploading the tested files to PyPI.
 
+The crate does not have to wait for the wheels. When the run of a tag has built and tested the crate but has no runner for one of the wheels, run **Publish distributions** on `main` with that tag and the numeric ID of that run in `crate_run`. The workflow checks the source repository, workflow, tag and commit and that the job of the crate has passed. It compares the tested archive with a new one made from the tag and uploads only the crate. When the wheels are complete, the run of the tag compares the digest on crates.io with its own archive.
+
 For the first crates.io publication, configure a scoped `CARGO_REGISTRY_TOKEN` with permission to publish the crate in the `crates-io` GitHub environment. Once the crate exists, configure its trusted publisher for this repository, workflow `release.yml` and environment `crates-io`, then remove the bootstrap secret. For PyPI, configure the trusted publisher with the same repository and workflow and environment `pypi`. A new PyPI project can use a pending publisher. The workflow compares the published registry digests with the staged files.
 
 The Documentation workflow publishes the static manual from `main` and release tags.

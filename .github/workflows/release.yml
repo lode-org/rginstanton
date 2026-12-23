@@ -12,6 +12,10 @@ on:
         description: Successful staging run for this tag to publish to PyPI
         required: false
         type: string
+      crate_run:
+        description: Run for this tag whose tested crate to publish to crates.io
+        required: false
+        type: string
   release:
     types: [published]
 
@@ -24,7 +28,7 @@ concurrency:
 
 jobs:
   build:
-    if: ${{ !inputs.verified_run }}
+    if: ${{ !inputs.verified_run && !inputs.crate_run }}
     uses: ./.github/workflows/ci.yml
 
   stage:
@@ -182,29 +186,65 @@ jobs:
               .head_repository.full_name == $repo and .head_branch == $tag and
               .head_sha == $sha and .conclusion == "success"'
 
+  # The crate does not depend on the wheels. When one of their runners is
+  # missing, it can go first, from the job that has tested it.
+  verify_crate:
+    if: ${{ inputs.crate_run != '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+      - name: Verify the workflow, repository, tagged commit and tests of the crate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.crate_run }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$SOURCE_RUN" =~ ^[0-9]+$ ]]
+          run="repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN"
+          gh api "$run" |
+            jq -e --arg sha "$(git rev-parse HEAD)" --arg repo "$GITHUB_REPOSITORY" --arg tag "$TAG" '
+              .path == ".github/workflows/release.yml" and
+              (.event == "push" or .event == "workflow_dispatch") and
+              .head_repository.full_name == $repo and .head_branch == $tag and
+              .head_sha == $sha'
+          gh api --paginate "$run/jobs?filter=all" |
+            jq -es 'any(.[].jobs[]; .name == "build / native" and .conclusion == "success")'
+
   crates:
-    needs: [stage, assets]
+    needs: [stage, assets, verify_crate]
     if: >-
       always() && !cancelled() &&
-      (needs.assets.result == 'success' ||
+      (needs.assets.result == 'success' || needs.verify_crate.result == 'success' ||
        (github.event_name == 'push' && needs.stage.result == 'success'))
     runs-on: ubuntu-latest
     environment: crates-io
     permissions:
+      actions: read
       contents: read
       id-token: write
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: verified-distributions
+          name: ${{ inputs.crate_run && 'rginstanton-crate' || 'verified-distributions' }}
           path: ${{ runner.temp }}/verified
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.crate_run || github.run_id }}
       - name: Check the registry version against the release asset
         id: registry
         run: |
-          version=${GITHUB_REF_NAME#v}
+          version=${RELEASE_TAG#v}
           crate="rginstanton-$version.crate"
           digest=$(sha256sum "$RUNNER_TEMP/verified/$crate" | cut -d' ' -f1)
           url="https://crates.io/api/v1/crates/rginstanton/$version"
@@ -219,7 +259,7 @@ jobs:
       - name: Compare the local Cargo archive with the release asset
         if: steps.registry.outputs.publish == 'true'
         run: |
-          crate="rginstanton-${GITHUB_REF_NAME#v}.crate"
+          crate="rginstanton-${RELEASE_TAG#v}.crate"
           cargo package --locked
           cmp "target/package/$crate" "$RUNNER_TEMP/verified/$crate"
       - name: Select registry authentication
@@ -240,7 +280,7 @@ jobs:
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}
         run: |
-          version=${GITHUB_REF_NAME#v}
+          version=${RELEASE_TAG#v}
           digest=$(sha256sum "$RUNNER_TEMP/verified/rginstanton-$version.crate" | cut -d' ' -f1)
           cargo publish --locked
           curl -fsS --retry 5 --retry-all-errors -A 'rginstanton release' \
