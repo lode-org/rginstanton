@@ -1,4 +1,17 @@
-//! Fixed-energy instanton paths, imaginary-time trajectories and harmonic rates.
+//! Instanton paths at a fixed energy or a fixed temperature, and harmonic
+//! quantum transition-state rates.
+//!
+//! - [`lineb`] finds the tunnelling path at a fixed energy by the line-integral
+//!   nudged elastic band, with its temperature and rate. [`line_neb`] is the
+//!   same band for a caller that owns the loop.
+//! - [`ring_search`] and [`arc_search`] find the closed path at a fixed
+//!   temperature, as a ring polymer or as an arc with a harmonic tail.
+//!   [`ring_rate`] and [`loop_rate`] give the rate through it.
+//! - [`learned_path`] and [`optimize_learned_line_neb`] search on a model that
+//!   learns the surface on the way.
+//!
+//! The manual is at <https://rginstanton.rgoswami.me/>.
+
 pub use rgsaddle::{BandSurface, PointSurface, SaddleError, Spline, SplineEnds, exact_eigh};
 pub use rgsaddle::{
     eigensolve, error, kabsch, linalg, minmode, projection, reparam, spline, spring, tangent,
