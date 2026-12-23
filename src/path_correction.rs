@@ -48,7 +48,7 @@ use crate::arc_tail::{ArcQuadrature, ArcTailAction};
 use crate::cyclic_chain::require_normals;
 use crate::error::SaddleError;
 use crate::exact_eigh;
-use crate::gaussian_segment::{NormalModes, frobenius, require_symmetric, symmetrized};
+use crate::gaussian_segment::{NormalModes, frobenius, symmetrized};
 use crate::segment_chain::{Inertia, Pivot, require_reduced_planck};
 
 /// An eigenvalue of the scaled response below this share of the largest one
@@ -179,8 +179,8 @@ impl ArcTailAction {
 
     /// What the Hessians of the potential at the nodes add to the well: the
     /// eigenpairs of `w_j (H_j - K)` with `w_j` the trapezoid weight of node
-    /// `j`. An eigenvalue inside the rounding error of that subtraction is
-    /// left out.
+    /// `j` and `H_j` the symmetric part of its Hessian. An eigenvalue inside
+    /// the rounding error of that subtraction is left out.
     pub fn curvature_changes(
         &self,
         arc_duration: f64,
@@ -189,15 +189,16 @@ impl ArcTailAction {
         self.require_arc(arc_duration)?;
         let weights = self.nodal_weights(arc_duration);
         let well = self.well_curvature();
-        if hessians.len() != weights.len() || hessians.iter().any(|h| h.dim() != well.dim()) {
+        if hessians.len() != weights.len() {
             return Err(SaddleError::Shape(format!(
-                "an arc of {} nodes needs as many Hessians of the size of its well",
+                "{} Hessians for an arc of {} nodes",
+                hessians.len(),
                 weights.len()
             )));
         }
+        let hessians = self.symmetric_hessians(hessians, "arc Hessian")?;
         let mut changes = Vec::new();
         for (node, (hessian, &weight)) in hessians.iter().zip(&weights).enumerate() {
-            require_symmetric(hessian.view(), "arc Hessian")?;
             let difference = symmetrized((hessian - well).view()) * weight;
             let terms = (hessian.mapv(f64::abs) + well.mapv(f64::abs)) * weight;
             let size = well.nrows() as f64 * frobenius(difference.view());
@@ -819,6 +820,25 @@ mod tests {
             let ratio = loops.log_abs_determinant_ratio().unwrap();
             assert!((ratio - (changed - chain(&alike).0)).abs() < 1e-11);
         }
+    }
+
+    /// A model adds its Hessian up from terms that are larger than the sum.
+    #[test]
+    fn the_changes_of_an_arc_are_those_of_its_symmetric_hessians() {
+        let action = ArcTailAction::new(well().view(), 6.0, 0.5, vec![0.4, 0.6]).unwrap();
+        let changes = |skew: f64| {
+            let mut hessian = well() * 1.3;
+            hessian[(0, 1)] += skew;
+            hessian[(1, 0)] -= skew;
+            action.curvature_changes(2.5, &vec![hessian; 3])
+        };
+        let (own, even) = (changes(1e-8).unwrap(), changes(0.0).unwrap());
+        assert_eq!((own.len(), even.len()), (9, 9));
+        for (own, even) in own.iter().zip(&even) {
+            assert_eq!(own.node, even.node);
+            assert!((own.strength - even.strength).abs() < 1e-14);
+        }
+        assert!(matches!(changes(1e-3), Err(SaddleError::Invalid(_))));
     }
 
     #[test]

@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A rate accepts the Hessians of a model, which are symmetric to its rounding only. A skew part between the rounding of the elimination and 1e-12 of the norm passed the first check and then failed as "Schur block asymmetry exceeds arithmetic roundoff". A link now has the symmetric parts of the Hessians at its ends.
+- The rates of rings and arcs accept the Hessians of a model, which are symmetric to its rounding only. A skew part between the rounding of the elimination and 1e-12 of the norm passed the first check and then failed as "Schur block asymmetry exceeds arithmetic roundoff", and a larger one was refused. A link now has the symmetric parts of the Hessians at its ends. `ArcTailAction::evaluate_force_gradient` does the same with the derivatives of the Hessians, and `ArcTailAction::curvature_changes` with its Hessians.
 
 ### Documentation
 

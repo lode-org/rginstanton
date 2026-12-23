@@ -377,9 +377,11 @@ impl ArcState {
     /// The decay rate of the well through this loop, which must be
     /// stationary: [`ArcState::residuals`] tells how closely it is.
     ///
-    /// `hessians` are those of the surface at the nodes, not of a model. A
-    /// loop with the force-gradient correction also needs `third`, their
-    /// derivatives along the residual gradients, as in
+    /// `hessians` are those of the surface at the nodes, not those that a
+    /// search took from a model. Their symmetric parts are used, because a
+    /// surface that is a model itself has Hessians symmetric to its rounding
+    /// only. A loop with the force-gradient correction also needs `third`,
+    /// their derivatives along the residual gradients, as in
     /// [`ArcTailAction::evaluate_force_gradient`], and its rate has a
     /// fourth-order mesh error like its action. The phase of the loop is held
     /// on the plane orthogonal to the unit vector `phase` over all nodes, by
@@ -398,6 +400,7 @@ impl ArcState {
         third: Option<&[Array2<f64>]>,
         phase: Option<ArrayView1<'_, f64>>,
     ) -> Result<ArcRate, SaddleError> {
+        let hessians = action.symmetric_hessians(hessians, "arc Hessian")?;
         let quadrature = self.evaluation.quadrature;
         let evaluation = match (&self.force_gradient, third) {
             (None, None) => action.evaluate_with(
@@ -405,14 +408,14 @@ impl ArcState {
                 &self.path,
                 &self.native,
                 self.arc_duration,
-                Some(hessians),
+                Some(&hessians),
             )?,
             (Some(correction), Some(_)) => action.evaluate_force_gradient(
                 &self.path,
                 &self.native,
                 self.arc_duration,
                 correction,
-                Some(hessians),
+                Some(&hessians),
                 third,
             )?,
             _ => {
@@ -424,7 +427,7 @@ impl ArcState {
         };
         let mut velocity = action.nodal_velocity(quadrature, &self.path, self.arc_duration)?;
         if self.force_gradient.is_some() {
-            action.correct_velocity(&mut velocity, hessians, self.arc_duration);
+            action.correct_velocity(&mut velocity, &hessians, self.arc_duration);
         }
         let normal = match phase {
             Some(phase) => phase.to_owned(),
@@ -463,7 +466,7 @@ mod tests {
     use crate::PointSurface;
     use crate::arc_search::{ArcSearchOptions, optimize_arc, reflect_outgoing};
     use crate::gaussian_segment::GaussianSegment;
-    use crate::path_search::{PathConstraints, PathSurface};
+    use crate::path_search::{PathConstraints, PathSurface, flat};
     use ndarray::array;
     use rgsafemath_core::erfc_certified;
     use std::f64::consts::PI;
@@ -842,24 +845,88 @@ mod tests {
         }
     }
 
+    /// `along` on the axis `(0.6, 0.8)` and `across` on the other one.
+    fn turned(along: f64, across: f64) -> Array2<f64> {
+        let coupling = 0.48 * (along - across);
+        array![
+            [0.36 * along + 0.64 * across, coupling],
+            [coupling, 0.64 * along + 0.36 * across]
+        ]
+    }
+
+    /// [`Cubic`] along `(0.6, 0.8)` and an oscillator across it.
+    struct Turned;
+
+    impl Turned {
+        fn hessian(q: ArrayView1<'_, f64>) -> Array2<f64> {
+            turned(1.0 - 3.0 * (0.6 * q[0] + 0.8 * q[1]), 2.5)
+        }
+    }
+
+    impl PointSurface for Turned {
+        fn eval(&self, q: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+            let (along, across) = (0.6 * q[0] + 0.8 * q[1], 0.6 * q[1] - 0.8 * q[0]);
+            let (energy, slope) = Cubic.eval(array![along].view())?;
+            let pull = 2.5 * across;
+            let gradient = array![0.6 * slope[0] - 0.8 * pull, 0.8 * slope[0] + 0.6 * pull];
+            Ok((energy + 0.5 * pull * across, gradient))
+        }
+
+        fn hessian_vector(
+            &self,
+            q: ArrayView1<f64>,
+            v: ArrayView1<f64>,
+        ) -> Result<Option<Array1<f64>>, SaddleError> {
+            Ok(Some(Self::hessian(q).dot(&v)))
+        }
+    }
+
+    impl PathSurface for Turned {
+        fn search_hessians(
+            &self,
+            points: ArrayView2<'_, f64>,
+        ) -> Result<Vec<Array2<f64>>, SaddleError> {
+            Ok(points.rows().into_iter().map(Self::hessian).collect())
+        }
+    }
+
     const COUPLING: f64 = 0.05;
 
     /// The stationary loop with `nodes` equally spaced nodes on an arc of
     /// duration `arc`.
     fn bounce(nodes: usize, arc: f64, options: &ArcSearchOptions) -> (ArcTailAction, ArcState) {
+        bounce_along(&array![1.0], array![[1.0]], &Cubic, (nodes, arc), options)
+    }
+
+    /// The same on a `surface` that is [`Cubic`] along the unit vector `along`.
+    fn bounce_along(
+        along: &Array1<f64>,
+        well: Array2<f64>,
+        surface: &impl PathSurface,
+        (nodes, arc): (usize, f64),
+        options: &ArcSearchOptions,
+    ) -> (ArcTailAction, ArcState) {
         let shares = vec![1.0 / (nodes - 1) as f64; nodes - 1];
-        let action = ArcTailAction::new(array![[1.0]].view(), 150.0, COUPLING, shares).unwrap();
+        let action = ArcTailAction::new(well.view(), 150.0, COUPLING, shares).unwrap();
         let half = |j: usize| 0.5 * arc * (j as f64 / (nodes - 1) as f64 - 0.5);
         let height = |j: usize| half(j).cosh().powi(-2);
-        let mut path: Vec<_> = (0..nodes).map(|j| array![height(j)]).collect();
+        let mut path: Vec<_> = (0..nodes).map(|j| along * height(j)).collect();
         reflect_outgoing(&mut path).unwrap();
-        let slope = Array1::from_shape_fn(nodes, |j| -height(j) * half(j).tanh());
+        let slope: Vec<_> = (0..nodes)
+            .map(|j| along * (-height(j) * half(j).tanh()))
+            .collect();
+        let slope = flat(&slope);
         let normal = &slope / slope.dot(&slope).sqrt();
         let phase = PathConstraints::new(normal.insert_axis(Axis(1)), array![0.0]).unwrap();
         let options = options.with_force_tolerance(1e-10);
-        let found = optimize_arc(&action, &path, arc, &phase, &Cubic, &options, |_| ()).unwrap();
+        let found = optimize_arc(&action, &path, arc, &phase, surface, &options, |_| ()).unwrap();
         assert!(found.converged(), "{:?}", found.status);
         (action, found.state)
+    }
+
+    /// Logarithm of the exact rate of [`Cubic`].
+    fn cubic_rate() -> f64 {
+        (4.0 / (PI * COUPLING).sqrt()).ln() - 8.0 / (15.0 * COUPLING)
     }
 
     /// The rate of a bounce on the plane across `phase`, less the exact one,
@@ -884,7 +951,7 @@ mod tests {
         let found = state.rate(action, &hessians, third, phase).unwrap();
         let signs = found.inertia;
         assert_eq!((signs.negative, signs.zero), (1, 0));
-        found.log_rate - (4.0 / (PI * COUPLING).sqrt()).ln() + 8.0 / (15.0 * COUPLING)
+        found.log_rate - cubic_rate()
     }
 
     /// Beyond an arc of duration `T` the bounce is `q = 4 exp(-|t|)`, and the
@@ -938,6 +1005,39 @@ mod tests {
             let normal = &tilted / tilted.dot(&tilted).sqrt();
             let found = rate_error(&action, &state, Some(normal.view()));
             assert!((found - across).abs() < 1e-8, "{lean}: {found} {across}");
+        }
+    }
+
+    /// A model adds its Hessian up from terms that are larger than the sum. An
+    /// oscillator across the path has no part in the rate.
+    #[test]
+    fn a_rate_takes_the_symmetric_parts_of_the_hessians() {
+        let plain = ArcSearchOptions::fixed_duration();
+        for options in [
+            plain,
+            plain.with_quadrature(ArcQuadrature::Positive),
+            plain.with_force_gradient(true),
+        ] {
+            let (action, state) = bounce(65, 24.0, &options);
+            let alone = rate_error(&action, &state, None);
+            let (along, well) = (array![0.6, 0.8], turned(1.0, 2.5));
+            let (action, state) = bounce_along(&along, well, &Turned, (65, 24.0), &options);
+            let rate = |skew: f64| {
+                let skew = array![[0.0, skew], [-skew, 0.0]];
+                let hessian = |q: &Array1<f64>| Turned::hessian(q.view()) + &skew;
+                let third = |q: &Array1<f64>| turned(4.5 * along.dot(q).powi(2), 0.0) - &skew;
+                let hessians: Vec<_> = state.path.iter().map(hessian).collect();
+                let third: Vec<_> = state.path.iter().map(third).collect();
+                let third = options.force_gradient.then_some(third.as_slice());
+                state.rate(&action, &hessians, third, None)
+            };
+            let even = rate(0.0).unwrap().log_rate;
+            assert!((even - cubic_rate() - alone).abs() < 1e-8);
+            for skew in [1e-12, 1e-8] {
+                let own = rate(skew).unwrap().log_rate;
+                assert!((own - even).abs() < 1e-12, "{skew:e}: {own} {even}");
+            }
+            assert!(matches!(rate(1e-3), Err(SaddleError::Invalid(_))));
         }
     }
 
