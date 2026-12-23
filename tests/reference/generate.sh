@@ -13,7 +13,7 @@ shift 2
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -r "$work"' EXIT
-[ $# -gt 0 ] || set -- segments arcs determinants rates bands paths gp
+[ $# -gt 0 ] || set -- segments arcs determinants rates ring_rates bands paths gp
 
 for name; do
     include="-I$source"
@@ -29,6 +29,8 @@ for name; do
         units="ConstrainedFamilyRate GaussianSegments
                GaussianTwistedRestriction GaussianTwistedTrace
                SaddleFamilyRate" ;;
+    ring_rates)
+        units="GaussianSegments GaussianTwistedRestriction" ;;
     paths)
         units="AmplitudeContinuation FrequencyFittedKinetic GaussianSegments
                HarmonicReference PotentialPath TwistedConstraintNewton" ;;

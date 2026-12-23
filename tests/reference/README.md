@@ -67,6 +67,15 @@ that search and with the loop of the exact model. From one start GPRidge gives
 up at a force of 0.04 (`fixed.2.refused` in `arcs.txt`), and this crate finds
 the loop.
 
+`MolecularBlockRate` and this crate hold the phase of a ring on a plane;
+`MolecularRingRate` leaves out the eigenvector next to it, and the test
+converts its rates. `InstantonRatePosterior` leaves it out too and
+differentiates the length of the ring where the rate has its speed, the root of
+the summed squares of the links. It is compared with the plane and the speed
+put in. With the speed alone its change of `ln k` approaches the one here with
+the time step: the two differ by 3.5e-3 at 16 links and by 1.7e-4 at 32. As it
+is, they differ by 0.10 at both (`change_by_length` in `ring_rates.txt`).
+
 | Unit | Values | Largest relative difference |
 |---|---|---|
 | `exactSegment` | 349 | 1.2e-15 |
@@ -94,6 +103,11 @@ the loop.
 | `SaddleFamilyRate` | 9 | 3.6e-15 |
 | `ConstrainedFamilyRate` | 7 | 1.6e-14 |
 | `ConstrainedQuantumProfile` | 6 | 2.2e-15 |
+| `MolecularGeometry` | 326 | 4.4e-15 |
+| `MolecularBlockRate` | 6 | 9.9e-14 |
+| `MolecularRingRate` | 108 | 4.9e-14 |
+| `InstantonRatePosterior` | 1452 | 5.4e-13 |
+| `RingCentroidSpread` | 45 | 3.4e-13 |
 | `JacobiAction` | 10 | 1.4e-16 |
 | `LineIntegralNEB`, both quadratures and scaled forces | 132 | 3.7e-16 |
 | `LineIntegralNEB`, smoothed forces and schedule | 48 | 2.5e-16 |
