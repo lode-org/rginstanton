@@ -12,6 +12,7 @@ pub mod arc_tail;
 mod band;
 #[cfg(feature = "faer")]
 pub mod bath_reference;
+pub mod calibrated_model;
 #[cfg(feature = "capi")]
 pub mod capi;
 pub mod cyclic_chain;
@@ -48,6 +49,7 @@ pub use arc_search::{
 pub use arc_tail::{ArcQuadrature, ArcTailAction, ArcTailEvaluation};
 #[cfg(feature = "faer")]
 pub use bath_reference::{bounded_stationary_bath_reference, stationary_bath_reference};
+pub use calibrated_model::CalibratedModel;
 pub use cyclic_chain::{
     CurvatureInfluence, CyclicChain, CyclicDeterminant, CyclicSolution, nodal_curvature_influence,
 };
