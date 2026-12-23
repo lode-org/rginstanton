@@ -1276,6 +1276,10 @@ impl LearnedSurface for Model {
         }))
     }
 
+    fn covariance(&self, points: ArrayView2<'_, f64>) -> Result<Option<Array2<f64>>, SaddleError> {
+        self.posterior_covariance(points).map(Some)
+    }
+
     fn distances(&self, points: ArrayView2<'_, f64>) -> Result<Option<Array1<f64>>, SaddleError> {
         self.feature_distances(points).map(Some)
     }
@@ -1765,6 +1769,10 @@ mod tests {
         }
         let asymmetry = &covariance - &covariance.t();
         assert!(asymmetry.iter().all(|v| v.abs() < 1e-12));
+        // The searches ask for it as that of any learned surface.
+        let learned = LearnedSurface::covariance(&model, points.view()).unwrap();
+        let difference = learned.unwrap() - &covariance;
+        assert!(difference.iter().all(|v| v.abs() < 1e-12));
     }
 
     #[test]

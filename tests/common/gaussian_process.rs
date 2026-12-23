@@ -226,6 +226,20 @@ impl LearnedSurface for GaussianProcess {
         }))
     }
 
+    fn covariance(&self, points: ArrayView2<'_, f64>) -> Result<Option<Array2<f64>>, SaddleError> {
+        let data = self.data();
+        let n = points.nrows();
+        let order = n * (1 + points.ncols());
+        let datum = |row: usize| (points.row(row % n), row / n);
+        let known: Vec<_> = (0..order)
+            .map(|row| self.known(&data, datum(row).0, datum(row).1))
+            .collect();
+        Ok(Some(Array2::from_shape_fn((order, order), |(i, j)| {
+            let ((x, a), (y, b)) = (datum(i), datum(j));
+            self.covariance(x, a, y, b) - dot(&known[i], &known[j])
+        })))
+    }
+
     fn distances(&self, points: ArrayView2<'_, f64>) -> Result<Option<Array1<f64>>, SaddleError> {
         let data = self.data();
         let closest = |x: ArrayView1<'_, f64>| {

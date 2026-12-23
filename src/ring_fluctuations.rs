@@ -51,6 +51,7 @@ use rgmin::{TryApplyHessian, try_lowest_eigenpairs};
 use crate::cyclic_chain::CyclicChain;
 use crate::error::SaddleError;
 use crate::gaussian_segment::{GaussianSegment, exceeds};
+use crate::learned_surface::require_covariance;
 use crate::path_search::{blocks, flat, norm};
 use crate::rigid_motion::{RigidMotion, RigidOrbit};
 use crate::ring::{RingAction, RingClosure};
@@ -150,27 +151,6 @@ impl TryApplyHessian for ScaledInverse<'_> {
         let moved = self.chain.solve(v.insert_axis(Axis(1)))?.values;
         Ok(moved.index_axis_move(Axis(1), 0) / self.size)
     }
-}
-
-/// The covariance of the energies and gradients at `points` points of `d`
-/// coordinates is square and finite.
-pub(crate) fn require_covariance(
-    covariance: ArrayView2<'_, f64>,
-    points: usize,
-    d: usize,
-) -> Result<(), SaddleError> {
-    let order = points * (1 + d);
-    if covariance.dim() != (order, order) {
-        return Err(SaddleError::Shape(format!(
-            "a covariance of {} by {} for the energies and gradients of {points} points in {d} coordinates",
-            covariance.nrows(),
-            covariance.ncols()
-        )));
-    }
-    if covariance.iter().any(|v| !v.is_finite()) {
-        return Err(SaddleError::NonFinite("covariance of a surface"));
-    }
-    Ok(())
 }
 
 /// The variance `value`, a sum of terms of the size `terms`. One that is zero
