@@ -152,6 +152,99 @@ pub enum PathSearchStatus {
     Unresolved(String),
 }
 
+/// A search that goes from one accepted path to the next.
+pub(crate) trait Stepper {
+    /// An accepted path with all that is known about it.
+    type State;
+
+    /// Whether the search ends at `state`, and how.
+    fn outcome(&self, state: &Self::State) -> Option<PathSearchStatus>;
+
+    /// The next accepted state, or why there is none.
+    fn advance(
+        &mut self,
+        state: &Self::State,
+    ) -> Result<Result<Self::State, PathSearchStatus>, SaddleError>;
+
+    /// Take at most `limit` steps from `state`; `observe` sees it and every
+    /// accepted one.
+    fn run(
+        &mut self,
+        mut state: Self::State,
+        limit: usize,
+        mut observe: impl FnMut(&Self::State),
+    ) -> Result<(Self::State, PathSearchStatus), SaddleError> {
+        observe(&state);
+        let mut status = self.outcome(&state);
+        for _ in 0..limit {
+            if status.is_some() {
+                break;
+            }
+            match self.advance(&state)? {
+                Ok(next) => {
+                    state = next;
+                    observe(&state);
+                    status = self.outcome(&state);
+                }
+                Err(reason) => status = Some(reason),
+            }
+        }
+        Ok((state, status.unwrap_or(PathSearchStatus::IterationLimit)))
+    }
+}
+
+/// The largest distance between corresponding points.
+pub(crate) fn separation(a: &[Array1<f64>], b: &[Array1<f64>]) -> f64 {
+    a.iter()
+        .zip(b)
+        .map(|(a, b)| norm(&(a - b)))
+        .fold(0.0, f64::max)
+}
+
+/// `centre + fraction (path - centre)`.
+pub(crate) fn contracted(
+    centre: &[Array1<f64>],
+    path: &[Array1<f64>],
+    fraction: f64,
+) -> Vec<Array1<f64>> {
+    centre
+        .iter()
+        .zip(path)
+        .map(|(centre, point)| centre + &((point - centre) * fraction))
+        .collect()
+}
+
+/// The paths of which no node is farther than `radius` from `centre`.
+#[derive(Debug, Clone)]
+pub(crate) struct TrustRegion {
+    pub(crate) centre: Vec<Array1<f64>>,
+    pub(crate) radius: f64,
+}
+
+impl TrustRegion {
+    /// `path`, or the last point of the straight way to it in the region.
+    pub(crate) fn admit(&self, path: Vec<Array1<f64>>) -> Vec<Array1<f64>> {
+        let distance = separation(&path, &self.centre);
+        if distance > self.radius {
+            contracted(&self.centre, &path, self.radius / distance)
+        } else {
+            path
+        }
+    }
+
+    /// Whether a node of `path` has reached the boundary.
+    pub(crate) fn bounds(&self, path: &[Array1<f64>]) -> bool {
+        separation(path, &self.centre) >= self.radius * (1.0 - 64.0 * f64::EPSILON)
+    }
+}
+
+/// Whether an action changed by what a model of it foretold, to one half of
+/// that. A change within the rounding error of `action` tells nothing.
+pub(crate) fn agrees(change: f64, foretold: f64, action: f64) -> bool {
+    let roundoff = 128.0 * f64::EPSILON * action.abs().max(1.0);
+    foretold.abs() > roundoff && (change - foretold).abs() <= 0.5 * foretold.abs()
+}
+
 /// The coordinates of all nodes in one vector.
 pub(crate) fn flat(q: &[Array1<f64>]) -> Array1<f64> {
     q.iter().flatten().copied().collect()
@@ -326,5 +419,34 @@ mod tests {
         ] {
             assert!(PathConstraints::new(normals, target).is_err());
         }
+    }
+
+    #[test]
+    fn a_trust_region_shortens_the_way_and_not_its_direction() {
+        let region = TrustRegion {
+            centre: vec![array![1.0, 0.0], array![0.0, 0.0]],
+            radius: 0.5,
+        };
+        let near = vec![array![1.3, 0.0], array![0.0, -0.2]];
+        assert_eq!(region.admit(near.clone()), near);
+        assert!(!region.bounds(&near));
+        let far = region.admit(vec![array![1.3, 0.0], array![0.0, -1.0]]);
+        assert!(separation(&far, &[array![1.15, 0.0], array![0.0, -0.5]]) < 1e-15);
+        assert!(region.bounds(&far));
+        let open = TrustRegion {
+            radius: f64::INFINITY,
+            ..region
+        };
+        let distant = vec![array![1e9, 0.0], array![0.0, 0.0]];
+        assert_eq!(open.admit(distant.clone()), distant);
+        assert!(!open.bounds(&distant));
+    }
+
+    #[test]
+    fn a_change_agrees_within_half_of_what_was_foretold() {
+        assert!(agrees(1.4, 1.0, 10.0) && agrees(-0.6, -1.0, 10.0));
+        assert!(!agrees(1.6, 1.0, 10.0) && !agrees(0.4, 1.0, 10.0) && !agrees(-1.0, 1.0, 10.0));
+        // Below the rounding error of the action nothing is known.
+        assert!(!agrees(1e-15, 1e-15, 10.0) && !agrees(f64::NAN, 1.0, 10.0));
     }
 }

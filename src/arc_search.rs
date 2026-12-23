@@ -68,8 +68,8 @@ use crate::force_gradient::{ArcForceGradient, HessianDifferences};
 use crate::gaussian_segment::symmetrized;
 use crate::harmonic_reference::PotentialEvaluation;
 use crate::path_search::{
-    PathConstraints, PathSearchCounts, PathSearchStatus, PathSurface, evaluate_points, hessians_at,
-    largest_norm, norm,
+    PathConstraints, PathSearchCounts, PathSearchStatus, PathSurface, Stepper, TrustRegion, agrees,
+    contracted, evaluate_points, hessians_at, largest_norm, norm, separation,
 };
 
 /// Tolerances, step limits and variants of [`optimize_arc`].
@@ -254,23 +254,6 @@ impl ArcSearch {
     }
 }
 
-/// The largest distance between corresponding points.
-fn separation(a: &[Array1<f64>], b: &[Array1<f64>]) -> f64 {
-    a.iter()
-        .zip(b)
-        .map(|(a, b)| norm(&(a - b)))
-        .fold(0.0, f64::max)
-}
-
-/// `centre + fraction (path - centre)`.
-fn contracted(centre: &[Array1<f64>], path: &[Array1<f64>], fraction: f64) -> Vec<Array1<f64>> {
-    centre
-        .iter()
-        .zip(path)
-        .map(|(centre, point)| centre + &((point - centre) * fraction))
-        .collect()
-}
-
 fn require_legs(path: &[Array1<f64>]) -> Result<(), SaddleError> {
     let n = path.len();
     if n < 3 || n.is_multiple_of(2) {
@@ -322,14 +305,14 @@ pub fn average_reflection(path: &mut [Array1<f64>]) -> Result<f64, SaddleError> 
     Ok(moved)
 }
 
-/// What the steps of one search share.
+/// The steps of one search.
 struct Search<'a, S: ?Sized> {
     action: &'a ArcTailAction,
     constraints: &'a PathConstraints,
     surface: &'a S,
-    options: &'a ArcSearchOptions,
-    /// The first path on the constraint planes.
-    centre: Vec<Array1<f64>>,
+    options: ArcSearchOptions,
+    /// Around the first path on the constraint planes.
+    region: TrustRegion,
     counts: PathSearchCounts,
 }
 
@@ -346,64 +329,87 @@ pub fn optimize_arc<S: PathSurface + ?Sized>(
     constraints: &PathConstraints,
     surface: &S,
     options: &ArcSearchOptions,
-    mut observe: impl FnMut(&ArcState),
+    observe: impl FnMut(&ArcState),
 ) -> Result<ArcSearch, SaddleError> {
-    options.require()?;
-    let (nodes, d) = (action.arc_weights().len() + 1, action.dimension());
-    if initial.len() != nodes
-        || initial.iter().any(|q| q.len() != d)
-        || constraints.normals().nrows() != nodes * d
-    {
-        return Err(SaddleError::Shape(format!(
-            "an arc search needs {nodes} nodes of {d} coordinates and constraints on all of them"
-        )));
-    }
-    if initial.iter().flatten().any(|v| !v.is_finite()) {
-        return Err(SaddleError::NonFinite("initial arc"));
-    }
-    action.require_arc(arc_duration)?;
-    let mut search = Search {
-        action,
-        constraints,
-        surface,
-        options,
-        centre: initial.to_vec(),
-        counts: PathSearchCounts::default(),
-    };
-    if options.reflection_even {
-        search.require_reflection()?;
-    }
-    let mut path = initial.to_vec();
-    search.enforce(&mut path)?;
-    search.centre.clone_from(&path);
-    let mut state = search.measure(path, arc_duration)?;
-    observe(&state);
-    let mut status = PathSearchStatus::IterationLimit;
-    for _ in 0..options.maximum_iterations {
-        if options.accepts(&state.residuals) {
-            break;
-        }
-        match search.advance(&state)? {
-            Ok(next) => state = next,
-            Err(reason) => {
-                status = reason;
-                break;
-            }
-        }
-        observe(&state);
-    }
-    if options.accepts(&state.residuals) {
-        status = PathSearchStatus::Converged;
-    }
+    let start = (initial, arc_duration);
+    let (mut search, first) = Search::begin(action, constraints, surface, *options, start)?;
+    let (mut state, status) = search.run(first, options.maximum_iterations, observe)?;
     state.counts = search.counts;
     Ok(ArcSearch { state, status })
 }
 
-impl<S: PathSurface + ?Sized> Search<'_, S> {
+impl<'a, S: PathSurface + ?Sized> Search<'a, S> {
+    /// A search from the nodes and the arc duration `initial`, and its first
+    /// state.
+    fn begin(
+        action: &'a ArcTailAction,
+        constraints: &'a PathConstraints,
+        surface: &'a S,
+        options: ArcSearchOptions,
+        (initial, arc_duration): (&[Array1<f64>], f64),
+    ) -> Result<(Self, ArcState), SaddleError> {
+        options.require()?;
+        let (nodes, d) = (action.arc_weights().len() + 1, action.dimension());
+        if initial.len() != nodes
+            || initial.iter().any(|q| q.len() != d)
+            || constraints.normals().nrows() != nodes * d
+        {
+            return Err(SaddleError::Shape(format!(
+                "an arc search needs {nodes} nodes of {d} coordinates and constraints on all of \
+                 them"
+            )));
+        }
+        if initial.iter().flatten().any(|v| !v.is_finite()) {
+            return Err(SaddleError::NonFinite("initial arc"));
+        }
+        action.require_arc(arc_duration)?;
+        let mut search = Self {
+            action,
+            constraints,
+            surface,
+            options,
+            region: TrustRegion {
+                centre: initial.to_vec(),
+                radius: options.maximum_displacement,
+            },
+            counts: PathSearchCounts::default(),
+        };
+        if options.reflection_even {
+            search.require_reflection()?;
+        }
+        let mut path = initial.to_vec();
+        search.enforce(&mut path)?;
+        search.region.centre.clone_from(&path);
+        let state = search.measure(path, arc_duration)?;
+        Ok((search, state))
+    }
+
+    fn residuals(
+        &self,
+        path: &[Array1<f64>],
+        arc_duration: f64,
+        evaluation: &ArcTailEvaluation,
+    ) -> ArcResiduals {
+        let weights = self.action.nodal_weights(arc_duration);
+        let largest = |gradient: &[Array1<f64>]| {
+            gradient
+                .iter()
+                .zip(&weights)
+                .map(|(g, weight)| norm(g) / weight)
+                .fold(0.0, f64::max)
+        };
+        ArcResiduals {
+            force: largest(&evaluation.gradient),
+            constrained_force: largest(&self.constraints.tangent(&evaluation.gradient)),
+            energy: evaluation.duration_gradient.abs(),
+            constraint: norm(&self.constraints.defect(path)),
+        }
+    }
+
     /// Whether the first path, the shares and the constraints change into
     /// themselves when the loop is run backwards.
     fn require_reflection(&self) -> Result<(), SaddleError> {
-        let path = &self.centre;
+        let path = &self.region.centre;
         require_legs(path)?;
         let roundoff = 128.0 * f64::EPSILON;
         let last = path.len() - 1;
@@ -449,12 +455,7 @@ impl<S: PathSurface + ?Sized> Search<'_, S> {
     /// Bring a proposed path back to the planes and into the trust radius.
     fn admit(&self, mut path: Vec<Array1<f64>>) -> Result<Vec<Array1<f64>>, SaddleError> {
         self.enforce(&mut path)?;
-        let distance = separation(&path, &self.centre);
-        let radius = self.options.maximum_displacement;
-        if distance > radius {
-            path = contracted(&self.centre, &path, radius / distance);
-        }
-        Ok(path)
+        Ok(self.region.admit(path))
     }
 
     fn measure(
@@ -462,7 +463,7 @@ impl<S: PathSurface + ?Sized> Search<'_, S> {
         path: Vec<Array1<f64>>,
         arc_duration: f64,
     ) -> Result<ArcState, SaddleError> {
-        let options = self.options;
+        let options = &self.options;
         let native = evaluate_points(self.surface, &path)?;
         self.counts.evaluations += path.len();
         self.counts.batches += 1;
@@ -498,27 +499,13 @@ impl<S: PathSurface + ?Sized> Search<'_, S> {
             self.action
                 .evaluate_with(options.quadrature, &path, &native, arc_duration, None)?
         };
-        let weights = self.action.nodal_weights(arc_duration);
-        let largest = |gradient: &[Array1<f64>]| {
-            gradient
-                .iter()
-                .zip(&weights)
-                .map(|(g, weight)| norm(g) / weight)
-                .fold(0.0, f64::max)
-        };
-        let residuals = ArcResiduals {
-            force: largest(&evaluation.gradient),
-            constrained_force: largest(&self.constraints.tangent(&evaluation.gradient)),
-            energy: evaluation.duration_gradient.abs(),
-            constraint: norm(&self.constraints.defect(&path)),
-        };
         Ok(ArcState {
+            residuals: self.residuals(&path, arc_duration, &evaluation),
             path,
             native,
             arc_duration,
             evaluation,
             force_gradient,
-            residuals,
             counts: self.counts,
         })
     }
@@ -531,15 +518,36 @@ impl<S: PathSurface + ?Sized> Search<'_, S> {
     /// The loop of `state` with the links of the search Hessians.
     fn quadratic(&mut self, state: &ArcState) -> Result<ArcTailEvaluation, SaddleError> {
         let hessians = self.search_hessians(&state.path)?;
-        let Some(correction) = &state.force_gradient else {
-            return self.action.evaluate_with(
+        let (path, native, arc_duration) = (&state.path, &state.native, state.arc_duration);
+        match &state.force_gradient {
+            None => self.action.evaluate_with(
                 self.options.quadrature,
-                &state.path,
-                &state.native,
-                state.arc_duration,
+                path,
+                native,
+                arc_duration,
                 Some(&hessians),
-            );
-        };
+            ),
+            Some(correction) => {
+                let third = self.third_derivatives(path, correction)?;
+                self.action.evaluate_force_gradient(
+                    path,
+                    native,
+                    arc_duration,
+                    correction,
+                    Some(&hessians),
+                    Some(&third),
+                )
+            }
+        }
+    }
+
+    /// The change of the search Hessian along the gradient of the residual at
+    /// every node, from central differences.
+    fn third_derivatives(
+        &mut self,
+        path: &[Array1<f64>],
+        correction: &ArcForceGradient,
+    ) -> Result<Vec<Array2<f64>>, SaddleError> {
         let step = self.options.hessian_step;
         let norms: Vec<f64> = correction.residual_gradients.iter().map(norm).collect();
         let active: Vec<usize> = (0..norms.len()).filter(|&j| norms[j] > 0.0).collect();
@@ -547,7 +555,7 @@ impl<S: PathSurface + ?Sized> Search<'_, S> {
             .iter()
             .flat_map(|&j| {
                 let shift = &correction.residual_gradients[j] * (step / norms[j]);
-                [&state.path[j] + &shift, &state.path[j] - &shift]
+                [&path[j] + &shift, &path[j] - &shift]
             })
             .collect();
         let d = self.action.dimension();
@@ -559,21 +567,14 @@ impl<S: PathSurface + ?Sized> Search<'_, S> {
                 third[j] = symmetrized(slope.view());
             }
         }
-        self.action.evaluate_force_gradient(
-            &state.path,
-            &state.native,
-            state.arc_duration,
-            correction,
-            Some(&hessians),
-            Some(&third),
-        )
+        Ok(third)
     }
 
     /// The residuals of `state` in units of their tolerances. Forces are
     /// compared as action gradients of a loop of `reference_duration`, so a
     /// longer arc does not look better for its weights alone.
     fn merit(&self, state: &ArcState, reference_duration: f64) -> f64 {
-        let (options, residuals) = (self.options, &state.residuals);
+        let (options, residuals) = (&self.options, &state.residuals);
         let force = if options.full_stationarity {
             residuals.force
         } else {
@@ -602,11 +603,12 @@ impl<S: PathSurface + ?Sized> Search<'_, S> {
             .zip(&state.path)
             .map(|(next, now)| next - now)
             .collect();
-        let predicted = quadratic.quadratic_change(&displacement)?;
         let before = state.evaluation.action;
-        let actual = next.evaluation.action - before;
-        let roundoff = 128.0 * f64::EPSILON * before.abs().max(1.0);
-        Ok(predicted.abs() > roundoff && (actual - predicted).abs() <= 0.5 * predicted.abs())
+        Ok(agrees(
+            next.evaluation.action - before,
+            quadratic.quadratic_change(&displacement)?,
+            before,
+        ))
     }
 
     fn accept(&mut self, mut state: ArcState) -> ArcState {
@@ -614,16 +616,23 @@ impl<S: PathSurface + ?Sized> Search<'_, S> {
         state.counts = self.counts;
         state
     }
+}
 
-    /// The next accepted state, or why there is none.
+impl<S: PathSurface + ?Sized> Stepper for Search<'_, S> {
+    type State = ArcState;
+
+    fn outcome(&self, state: &ArcState) -> Option<PathSearchStatus> {
+        self.options
+            .accepts(&state.residuals)
+            .then_some(PathSearchStatus::Converged)
+    }
+
     fn advance(
         &mut self,
         state: &ArcState,
     ) -> Result<Result<ArcState, PathSearchStatus>, SaddleError> {
         let options = self.options;
-        if separation(&state.path, &self.centre)
-            >= options.maximum_displacement * (1.0 - 64.0 * f64::EPSILON)
-        {
+        if self.region.bounds(&state.path) {
             return Ok(Err(PathSearchStatus::TrustBoundary));
         }
         let quadratic = self.quadratic(state)?;

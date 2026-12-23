@@ -72,8 +72,8 @@ use crate::error::SaddleError;
 use crate::gaussian_segment::GaussianSegment;
 use crate::harmonic_reference::PotentialEvaluation;
 use crate::path_search::{
-    PathConstraints, PathSearchCounts, PathSearchStatus, PathSurface, blocks, evaluate_points,
-    flat, hessian_products, hessians_at, largest_norm, norm,
+    PathConstraints, PathSearchCounts, PathSearchStatus, PathSurface, Stepper, blocks,
+    evaluate_points, flat, hessian_products, hessians_at, largest_norm, norm,
 };
 use crate::ring::{RingAction, RingEvaluation};
 
@@ -158,7 +158,7 @@ impl RingSearchOptions {
     }
 
     /// Whether the search has ended with these residuals, and how.
-    fn outcome(&self, residuals: &RingResiduals) -> Option<PathSearchStatus> {
+    fn judge(&self, residuals: &RingResiduals) -> Option<PathSearchStatus> {
         if residuals.constraint > self.constraint_tolerance {
             return None;
         }
@@ -211,12 +211,12 @@ impl RingSearch {
     }
 }
 
-/// What the steps of one search share.
+/// The steps of one search.
 struct Search<'a, S: ?Sized> {
     action: &'a RingAction,
     constraints: &'a PathConstraints,
     surface: &'a S,
-    options: &'a RingSearchOptions,
+    options: RingSearchOptions,
     /// The links without a potential, when steps are refined.
     free: Vec<GaussianSegment>,
     counts: PathSearchCounts,
@@ -235,78 +235,75 @@ pub fn optimize_ring<S: PathSurface + ?Sized>(
     constraints: Option<&PathConstraints>,
     surface: &S,
     options: &RingSearchOptions,
-    mut observe: impl FnMut(&RingState),
+    observe: impl FnMut(&RingState),
 ) -> Result<RingSearch, SaddleError> {
-    options.require()?;
-    let total = action.nodes() * action.dimension();
-    let none = PathConstraints::none(total);
+    let none = PathConstraints::none(action.nodes() * action.dimension());
     let constraints = constraints.unwrap_or(&none);
-    if constraints.normals().nrows() != total {
-        return Err(SaddleError::Shape(format!(
-            "constraints on {} coordinates of a ring with {total}",
-            constraints.normals().nrows()
-        )));
-    }
-    action.ring(initial)?;
-    let free = match options.refine_above {
-        Some(_) => {
-            let d = action.dimension();
-            let points = action.points(initial)?.len();
-            action.stored_links(&vec![Array2::zeros((d, d)); points])?
-        }
-        None => Vec::new(),
-    };
-    let mut search = Search {
-        action,
-        constraints,
-        surface,
-        options,
-        free,
-        counts: PathSearchCounts::default(),
-    };
-    let mut path = initial.to_vec();
-    constraints.enforce(&mut path);
-    let mut state = search.measure(path)?;
-    observe(&state);
-    let mut status = options.outcome(&state.residuals);
-    for _ in 0..options.maximum_iterations {
-        if status.is_some() {
-            break;
-        }
-        match search.advance(&state)? {
-            Ok(next) => {
-                state = next;
-                observe(&state);
-                status = options.outcome(&state.residuals);
-            }
-            Err(reason) => status = Some(reason),
-        }
-    }
+    let (mut search, first) = Search::begin(action, constraints, surface, *options, initial)?;
+    let (mut state, status) = search.run(first, options.maximum_iterations, observe)?;
     state.counts = search.counts;
-    Ok(RingSearch {
-        state,
-        status: status.unwrap_or(PathSearchStatus::IterationLimit),
-    })
+    Ok(RingSearch { state, status })
 }
 
-impl<S: PathSurface + ?Sized> Search<'_, S> {
+impl<'a, S: PathSurface + ?Sized> Search<'a, S> {
+    /// A search from the stored nodes `initial`, and its first state.
+    fn begin(
+        action: &'a RingAction,
+        constraints: &'a PathConstraints,
+        surface: &'a S,
+        options: RingSearchOptions,
+        initial: &[Array1<f64>],
+    ) -> Result<(Self, RingState), SaddleError> {
+        options.require()?;
+        let total = action.nodes() * action.dimension();
+        if constraints.normals().nrows() != total {
+            return Err(SaddleError::Shape(format!(
+                "constraints on {} coordinates of a ring with {total}",
+                constraints.normals().nrows()
+            )));
+        }
+        let points = action.points(initial)?.len();
+        let free = match options.refine_above {
+            Some(_) => {
+                let d = action.dimension();
+                action.stored_links(&vec![Array2::zeros((d, d)); points])?
+            }
+            None => Vec::new(),
+        };
+        let mut path = initial.to_vec();
+        constraints.enforce(&mut path);
+        let mut search = Self {
+            action,
+            constraints,
+            surface,
+            options,
+            free,
+            counts: PathSearchCounts::default(),
+        };
+        let state = search.measure(path)?;
+        Ok((search, state))
+    }
+
+    fn residuals(&self, path: &[Array1<f64>], evaluation: &RingEvaluation) -> RingResiduals {
+        let largest = |gradient: &[Array1<f64>]| largest_norm(gradient) / self.action.step();
+        RingResiduals {
+            force: largest(&evaluation.gradient),
+            constrained_force: largest(&self.constraints.tangent(&evaluation.gradient)),
+            constraint: norm(&self.constraints.defect(path)),
+        }
+    }
+
     fn measure(&mut self, path: Vec<Array1<f64>>) -> Result<RingState, SaddleError> {
         let points = self.action.points(&path)?;
         let native = evaluate_points(self.surface, &points)?;
         self.counts.evaluations += points.len();
         self.counts.batches += 1;
         let evaluation = self.action.evaluate(&path, &native)?;
-        let largest = |gradient: &[Array1<f64>]| largest_norm(gradient) / self.action.step();
-        let residuals = RingResiduals {
-            force: largest(&evaluation.gradient),
-            constrained_force: largest(&self.constraints.tangent(&evaluation.gradient)),
-            constraint: norm(&self.constraints.defect(&path)),
-        };
         Ok(RingState {
+            residuals: self.residuals(&path, &evaluation),
             path,
             native,
             evaluation,
-            residuals,
             counts: self.counts,
         })
     }
@@ -383,8 +380,15 @@ impl<S: PathSurface + ?Sized> Search<'_, S> {
             Err(Failure::Solver(error)) => Err(SaddleError::Solver(error.to_string())),
         }
     }
+}
 
-    /// The next accepted state, or why there is none.
+impl<S: PathSurface + ?Sized> Stepper for Search<'_, S> {
+    type State = RingState;
+
+    fn outcome(&self, state: &RingState) -> Option<PathSearchStatus> {
+        self.options.judge(&state.residuals)
+    }
+
     fn advance(
         &mut self,
         state: &RingState,
