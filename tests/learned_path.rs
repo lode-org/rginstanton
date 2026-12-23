@@ -7,12 +7,12 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, array};
 use rginstanton::{
-    ArcSearch, ArcSearchOptions, ArcState, ArcTailAction, LearnedPathOptions, LearnedSurface,
-    MassMetric, ModelledSurface, PathConstraints, PathSearchCounts, PathSearchStatus, PathSurface,
-    PointSurface, PotentialEvaluation, ReferenceDiscretization, RingAction, RingAmplitudeOptions,
-    RingAmplitudeSearch, RingClosure, RingSearch, RingSearchOptions, SaddleError, SurfaceVariance,
-    WeightedSurface, optimize_arc, optimize_learned_arc, optimize_learned_ring, optimize_ring,
-    optimize_ring_amplitude,
+    ArcSearch, ArcSearchOptions, ArcState, ArcTailAction, CalibratedModel, LearnedPathOptions,
+    LearnedSurface, MassMetric, ModelledSurface, PathConstraints, PathSearchCounts,
+    PathSearchStatus, PathSurface, PointSurface, PotentialEvaluation, ReferenceDiscretization,
+    RingAction, RingAmplitudeOptions, RingAmplitudeSearch, RingClosure, RingSearch,
+    RingSearchOptions, SaddleError, SurfaceVariance, WeightedSurface, optimize_arc,
+    optimize_learned_arc, optimize_learned_ring, optimize_ring, optimize_ring_amplitude,
 };
 
 #[path = "common/gaussian_process.rs"]
@@ -287,9 +287,30 @@ impl Loop {
         model: &M,
         options: &LearnedPathOptions<ArcSearchOptions>,
     ) -> ArcSearch {
+        self.checked(saddle, &weighted(model, saddle), options)
+    }
+
+    /// The same with the curvature of the well in the model.
+    fn informed<M: LearnedSurface + PathSurface>(
+        &self,
+        saddle: &Saddle,
+        model: &M,
+        options: &LearnedPathOptions<ArcSearchOptions>,
+    ) -> ArcSearch {
+        let (model, rest) = (weighted(model, saddle), (0.0, Array1::zeros(2)));
+        let model = CalibratedModel::new(&model, Array1::zeros(2), rest, saddle.well().0);
+        self.checked(saddle, &model.unwrap(), options)
+    }
+
+    fn checked(
+        &self,
+        saddle: &Saddle,
+        model: &(impl LearnedSurface + PathSurface),
+        options: &LearnedPathOptions<ArcSearchOptions>,
+    ) -> ArcSearch {
         let counted = Counted::new(saddle);
-        let (exact, model) = (weighted(&counted, saddle), weighted(model, saddle));
-        let surface = ModelledSurface::new(&exact, &model);
+        let exact = weighted(&counted, saddle);
+        let surface = ModelledSurface::new(&exact, model);
         let found = self.on(saddle, &surface, options, |_| ()).unwrap();
         let state = &found.state;
         counted.verify(&exact, state.counts, &state.path, &state.native);
@@ -411,16 +432,21 @@ fn a_gaussian_process_finds_the_loop_of_the_surface() {
     ] {
         let direct = case.direct(&saddle);
         let options = LearnedPathOptions::new(case.options);
-        let found = case.learned(&saddle, &process(), &options);
-        let (counts, reference) = (found.state.counts, direct.state.counts);
-        assert!(found.converged(), "{name} {:?}", found.status);
-        let apart = separation(&found.state.path, &direct.state.path);
-        assert!(apart < 1e-6, "{name} {apart}");
-        let change = found.state.evaluation.action - direct.state.evaluation.action;
-        assert!(change.abs() < 1e-12, "{change}");
-        let longer = found.state.arc_duration - direct.state.arc_duration;
-        assert!(longer.abs() < 1e-6, "{longer}");
-        assert!(counts.evaluations < reference.evaluations);
+        for found in [
+            case.learned(&saddle, &process(), &options),
+            case.informed(&saddle, &process(), &options),
+        ] {
+            assert!(found.converged(), "{name} {:?}", found.status);
+            let apart = separation(&found.state.path, &direct.state.path);
+            assert!(apart < 1e-6, "{name} {apart}");
+            let change = found.state.evaluation.action - direct.state.evaluation.action;
+            assert!(change.abs() < 1e-12, "{change}");
+            let longer = found.state.arc_duration - direct.state.arc_duration;
+            assert!(longer.abs() < 1e-6, "{longer}");
+            // The direct search has a Hessian for every node of every step.
+            let (counts, reference) = (found.state.counts, direct.state.counts);
+            assert!(counts.evaluations < reference.evaluations + reference.search_hessians);
+        }
     }
 }
 
@@ -468,20 +494,44 @@ fn a_wrong_model_costs_rounds_and_not_the_result() {
     assert!(apart < 1e-6, "{apart}");
 }
 
-/// The operator of a broad seed has more than one negative direction. A step
-/// out of that raises the residuals, and is judged by the action.
+/// The operator of a broad seed has more than one negative direction.
 #[test]
 fn a_broad_seed_reaches_the_loop_on_the_model() {
     let saddle = Saddle::with_well(BEND);
     let near = Loop::fixed(&saddle, 1.0).direct(&saddle);
-    for index_one in [false, true] {
+    let [plain, shifted] = [false, true].map(|index_one| {
         let mut case = Loop::fixed(&saddle, 3.0);
         case.options = case.options.with_index_one(index_one);
         let options = LearnedPathOptions::new(case.options);
-        let found = case.learned(&saddle, &process(), &options);
-        assert!(found.converged(), "{index_one} {:?}", found.status);
-        let apart = separation(&found.state.path, &near.state.path);
-        assert!(apart < 1e-6, "{apart}");
+        case.learned(&saddle, &process(), &options)
+    });
+    assert!(plain.converged(), "{:?}", plain.status);
+    let apart = separation(&plain.state.path, &near.state.path);
+    assert!(apart < 1e-6, "{apart}");
+    // A search on a model shifts in any case.
+    assert_eq!(plain, shifted);
+}
+
+/// The process learns one path and knows nothing across it, where it finds
+/// negative directions that the surface does not have. A search that would
+/// contract the loop for them ends in the well.
+#[test]
+fn a_model_that_is_wrong_across_the_path_does_not_lose_the_loop() {
+    let saddle = Saddle::with_well(BEND);
+    let near = Loop::fixed(&saddle, 1.0).direct(&saddle);
+    for aside in [0.1, 0.3] {
+        let mut case = Loop::fixed(&saddle, 1.0);
+        case.start = bounce(&saddle, &arc_times(ARC), 0.6, aside);
+        case.start.iter_mut().for_each(|q| *q *= 0.7);
+        let options = LearnedPathOptions::new(case.options);
+        for found in [
+            case.learned(&saddle, &process(), &options),
+            case.informed(&saddle, &process(), &options),
+        ] {
+            assert!(found.converged(), "{:?}", found.status);
+            let apart = separation(&found.state.path, &near.state.path);
+            assert!(apart < 1e-6, "{apart}");
+        }
     }
 }
 

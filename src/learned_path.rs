@@ -8,15 +8,24 @@
 //! what they find. The model learns the values, and the next round begins.
 //!
 //! The surface alone decides whether a path is stationary and whether it is
-//! better than the last one. To the action on the model belongs a correction
-//! of first order in the path, so that its value and gradient at the last
-//! measured path are those of the surface. Models with this consistency lead
-//! to the stationary point of the surface itself (Alexandrov, Dennis, Lewis
-//! and Torczon, Struct. Optim. 15, 16 (1998), doi:10.1007/BF01197433): the
-//! errors of a model cost rounds and not accuracy. The trust radius follows
-//! the ratio of the measured to the foretold change (Nocedal and Wright,
-//! Numerical Optimization (2006), algorithm 4.1,
-//! doi:10.1007/978-0-387-40065-5).
+//! better than the last one: its residuals must be smaller. To the action on
+//! the model belongs a correction of first order in the path, so that its
+//! value and gradient at the last measured path are those of the surface.
+//! Models with this consistency lead to the stationary point of the surface
+//! itself (Alexandrov, Dennis, Lewis and Torczon, Struct. Optim. 15, 16
+//! (1998), doi:10.1007/BF01197433): the errors of a model cost rounds and not
+//! accuracy. The trust radius follows the ratio of the measured to the
+//! foretold change (Nocedal and Wright, Numerical Optimization (2006),
+//! algorithm 4.1, doi:10.1007/978-0-387-40065-5).
+//!
+//! At fixed times the steps on the model lead to a saddle with one negative
+//! direction, as with [`ArcSearchOptions::index_one`]. A direct search may
+//! contract a loop with more of them toward the well. The number that a model
+//! has is no reason for that: with the values along one path it knows little
+//! across it, finds directions that the surface does not have, and the search
+//! would end in the well. Such a model is better with the curvature of the
+//! well, which the action needs anyway;
+//! [`CalibratedModel`](crate::CalibratedModel) puts it in.
 //!
 //! The forces of a model have noise, and close to the solution they do not
 //! tell a better path from a worse one. The search then takes the step of
@@ -88,14 +97,15 @@ use ndarray::Array1;
 use rgmin::trust::{reduction_ratio, update_radius};
 
 use crate::PointSurface;
+use crate::arc_newton::ArcDuration;
 use crate::arc_search::{self, ArcSearch, ArcSearchOptions, ArcState};
 use crate::arc_tail::ArcTailAction;
 use crate::error::SaddleError;
 use crate::learned_surface::{LearnedSurface, MODEL_TOLERANCE, most_uncertain_nodes};
 use crate::modelled_surface::ModelledSurface;
 use crate::path_search::{
-    PathConstraints, PathSearchCounts, PathSearchStatus, PathSurface, Stepper, agrees,
-    evaluate_points, separation, stacked,
+    PathConstraints, PathSearchCounts, PathSearchStatus, PathSurface, Stepper, evaluate_points,
+    separation, stacked,
 };
 use crate::ring::{RingAction, RingClosure};
 use crate::ring_search::{self, RingSearch, RingSearchOptions, RingState};
@@ -108,7 +118,8 @@ use crate::ring_search::{self, RingSearch, RingSearchOptions, RingState};
 pub struct LearnedPathOptions<T> {
     /// The search. Its tolerances hold for the forces of the surface, and its
     /// steps are the measured paths it went on from. The same search runs on
-    /// the model, to a tenth of the tolerances.
+    /// the model, to a tenth of the tolerances. At fixed times
+    /// [`ArcSearchOptions::index_one`] is always on.
     pub search: T,
     /// The first trust radius: how far a node may move on the model before
     /// the path is measured. It doubles when the model foretold the change
@@ -196,9 +207,12 @@ where
 {
     options.require(options.search.maximum_displacement)?;
     let before = [surface.evaluations(), surface.batches()];
+    let mut limits = options.search;
+    limits.index_one |= limits.duration == ArcDuration::Fixed;
     let start = (initial, arc_duration);
-    let (search, first) =
-        arc_search::Search::begin(action, constraints, surface, options.search, start)?;
+    let (mut search, first) =
+        arc_search::Search::begin(action, constraints, surface, limits, start)?;
+    search.strict = true;
     let learner = Learner::new(search, surface, options, before);
     let (state, status) = learner.finish(first, options.search.maximum_iterations, observe)?;
     Ok(ArcSearch { state, status })
@@ -242,8 +256,6 @@ struct Proposal<T> {
     state: T,
     /// Steps on the model.
     steps: usize,
-    /// Whether one of them followed the action at the cost of the residuals.
-    by_action: bool,
 }
 
 /// A search on a surface that can go ahead on a model of it.
@@ -274,8 +286,6 @@ trait OnModel: Stepper {
 
     /// How far `next` is from `now`, as the trust radius counts it.
     fn distance(&self, now: &Self::State, next: &Self::State) -> f64;
-
-    fn action(state: &Self::State) -> f64;
 
     /// Where the surface is evaluated, and the time that every point stands
     /// for.
@@ -308,7 +318,6 @@ impl<S: PathSurface + ?Sized> OnModel for arc_search::Search<'_, S> {
         Ok(Proposal {
             state,
             steps: search.counts.steps,
-            by_action: limits.index_one || search.contracted,
         })
     }
 
@@ -332,10 +341,6 @@ impl<S: PathSurface + ?Sized> OnModel for arc_search::Search<'_, S> {
     fn distance(&self, now: &ArcState, next: &ArcState) -> f64 {
         let longer = (next.arc_duration - now.arc_duration).abs();
         separation(&now.path, &next.path).max(longer / self.duration_per_length(now.arc_duration))
-    }
-
-    fn action(state: &ArcState) -> f64 {
-        state.evaluation.action
     }
 
     fn points(&self, state: &ArcState) -> Result<(Vec<Array1<f64>>, Array1<f64>), SaddleError> {
@@ -372,7 +377,6 @@ impl<S: PathSurface + ?Sized> OnModel for ring_search::Search<'_, S> {
         Ok(Proposal {
             state,
             steps: search.counts.steps,
-            by_action: false,
         })
     }
 
@@ -395,10 +399,6 @@ impl<S: PathSurface + ?Sized> OnModel for ring_search::Search<'_, S> {
 
     fn distance(&self, now: &RingState, next: &RingState) -> f64 {
         separation(&now.path, &next.path)
-    }
-
-    fn action(state: &RingState) -> f64 {
-        state.evaluation.action
     }
 
     fn points(&self, state: &RingState) -> Result<(Vec<Array1<f64>>, Array1<f64>), SaddleError> {
@@ -517,22 +517,21 @@ where
         Ok(true)
     }
 
-    /// Whether to go on from `next`. Sets the radius of the next proposal.
+    /// Whether to go on from `next`: its residuals must be the smaller ones.
+    /// Sets the radius of the next proposal.
+    ///
+    /// The action is no such measure. It falls all the way to the well, and
+    /// every model with the measured gradient foretells a short step of it.
     fn judge(&mut self, now: &T::State, proposal: &Proposal<T::State>, next: &T::State) -> bool {
         let current = self.search.merit(now, now);
         let reduction = |state: &T::State| 1.0 - (self.search.merit(state, now) / current).powi(2);
         let (found, foretold) = (reduction(next), reduction(&proposal.state));
-        let mut ratio = if found > 0.0 {
+        let better = found > 0.0;
+        let ratio = if better {
             reduction_ratio(found, foretold)
         } else {
             -1.0
         };
-        let action = T::action(now);
-        let [change, expected] = [next, &proposal.state].map(|state| T::action(state) - action);
-        let follows = proposal.by_action && agrees(change, expected, action);
-        if follows {
-            ratio = ratio.max(change / expected);
-        }
         let moved = self.search.distance(now, next);
         // The next path must be shorter than a refused one, not only than the
         // way that was open to it.
@@ -542,7 +541,7 @@ where
             self.radius
         };
         self.radius = update_radius(radius, ratio, moved, f64::INFINITY);
-        found > 0.0 || follows
+        better
     }
 }
 

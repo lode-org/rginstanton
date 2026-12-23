@@ -325,8 +325,9 @@ pub(crate) struct Search<'a, S: ?Sized> {
     pub(crate) duration_radius: f64,
     /// Of the surface of this search, when it is a model.
     error: Option<ModelError>,
-    /// Whether a step contracted the loop, whatever that did to its residuals.
-    pub(crate) contracted: bool,
+    /// Whether the residuals have to fall in every step. Else a step toward a
+    /// saddle may raise them when it changes the action as foretold.
+    pub(crate) strict: bool,
     /// Fractions of one step that are tried.
     pub(crate) trials: usize,
     pub(crate) counts: PathSearchCounts,
@@ -391,7 +392,7 @@ impl<'a, S: PathSurface + ?Sized> Search<'a, S> {
             first_duration: arc_duration,
             duration_radius: f64::INFINITY,
             error: None,
-            contracted: false,
+            strict: !options.index_one,
             trials: options.maximum_backtracks,
             counts: PathSearchCounts::default(),
         };
@@ -755,7 +756,6 @@ impl<S: PathSurface + ?Sized> Stepper for Search<'_, S> {
                 let fraction = (1.0 - options.maximum_step / radius).max(0.5);
                 let path = self.admit(contracted(&origin, &state.path, fraction))?;
                 let next = self.measure(path, state.arc_duration)?;
-                self.contracted = true;
                 return Ok(Ok(self.accept(next)));
             }
             Err(error) => return Ok(Err(PathSearchStatus::Unresolved(error.to_string()))),
@@ -781,7 +781,7 @@ impl<S: PathSurface + ?Sized> Stepper for Search<'_, S> {
             let arc_duration = self.admit_duration(state.arc_duration + scale * step.duration);
             let next = self.measure(path, arc_duration)?;
             if self.merit(&next, state.arc_duration) < current
-                || (options.index_one && Self::follows_model(state, &quadratic, &next)?)
+                || (!self.strict && Self::follows_model(state, &quadratic, &next)?)
             {
                 return Ok(Ok(self.accept(next)));
             }
