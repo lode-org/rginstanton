@@ -6,7 +6,7 @@ costs dominate a fixed-energy instanton rate: relaxing the path images to native
 stationarity and building the Cartesian Hessians used in the fluctuation
 determinant. =rginstanton= addresses both through two composable interfaces:
 
-1. Multi-pass active learning over =TheochemUI/gpridge= (C ABI =1.12=–=1.26=) in
+1. Multi-pass active learning over =TheochemUI/gpridge= (C ABI =1.12=–=1.27=) in
    =LinebSession::propose_gpridge= / =propose_gpridge_with_prior=, which drives
    the LI-NEB optimizer on a Gaussian-process surrogate and verifies every
    proposed band directly against the physical potential.
@@ -15,6 +15,11 @@ determinant. =rginstanton= addresses both through two composable interfaces:
    =rginstanton.lineb_rate_from_hessians=, which interpolates precomputed
    Cartesian Hessians supplied on a chosen subset of band images onto an
    arbitrary bead ring.
+
+From Rust, =rginstanton::gpridge::Model= is also the model of the searches in
+[[file:line-neb.org][Host-stepped LI-NEB]] and
+[[file:thermal.org][Instantons at a fixed temperature]]. It learns the new measurements of
+each round and returns energies, gradients and Hessians.
 
 * Multi-pass GPRidge active learning
 

@@ -183,11 +183,11 @@ of successive solves.
 * Use a typed configuration profile
 
 The optional Python integration uses rgconf to validate the INI and resolve
-aliases, units and profile defaults. For direct and GPRidge searches, install the
-Python binding from the rgconf 0.2.0 release:
+aliases, units and profile defaults. For direct and GPRidge searches, install its
+Python binding, version 0.6.0 or later:
 
 #+begin_src sh
-uv pip install --python .venv/bin/python --only-binary=:all: 'rgconf==0.2.0'
+uv pip install --python .venv/bin/python --only-binary=:all: 'rgconf>=0.6.0'
 #+end_src
 
 Supply the band coordinates in the same atom order as the callback and
@@ -244,7 +244,7 @@ multi-pass active-learning loop (=maxOuterIterations=, =localWindow=,
 =judgedAppendSigmas=, =trustRadius=, =activeFrozenRadius=, tight noise tuning)
 and decoupled support-subset Hessian rates (=lineb_rate_from_hessians=).
 
-rgconf 0.2.0 exposes the GPRidge search settings through
+rgconf provides the GPRidge search settings through
 =resolve_lineb_ini_fields=. Use =search_model = gpridge= in the rgconf =[Lineb]= section. Pass the mobile
 atomic numbers and any fixed atoms and their coordinates to the configured
 solver. Fixed reference atoms provide pair descriptors in an external field.

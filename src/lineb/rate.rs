@@ -25,7 +25,8 @@
 //!
 //! The projected flux uses Richardson's
 //! ring-polymer instanton expression (Int. Rev. Phys. Chem. 37, 171
-//! (2018), eq. 52), which is the harmonic quantum TST prefactor:
+//! (2018), doi:10.1080/0144235X.2018.1472353, eq. 52), which is the
+//! harmonic quantum TST prefactor:
 //!
 //! `F = Λ_N^{−1} (β_N ℏ)^{−1} √B_N  Π' (β_N ℏ √|λ_k|)^{−1}  exp(−β_N U)`.
 //!
