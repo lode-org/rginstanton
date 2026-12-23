@@ -50,7 +50,7 @@ jobs:
           CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
           CIBW_BEFORE_ALL_LINUX: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal
           CIBW_ENVIRONMENT_LINUX: 'PATH="/root/.cargo/bin:$PATH"'
-      - run: python -c "import glob,subprocess,sys;subprocess.check_call([sys.executable,'-m','pip','install',glob.glob('dist/*.whl')[0]])"
+      - run: python -c "import glob,subprocess,sys;subprocess.check_call([sys.executable,'-m','pip','install',glob.glob('dist/*.whl')[0]+'[config]'])"
       - name: Verify installed license notices
         shell: python
         run: |
@@ -65,7 +65,7 @@ jobs:
               suffix = ".dist-info/licenses/" + source.as_posix()
               installed, = (item for item in dist.files if item.as_posix().endswith(suffix))
               assert installed.locate().read_text(encoding="utf-8") == source.read_text(encoding="utf-8")
-      - run: python -m pytest -q tests/python
+      - run: python -m pytest -q tests/python tests/rgconf
       - run: python examples/eckart.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
