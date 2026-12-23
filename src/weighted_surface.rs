@@ -32,6 +32,7 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
 use crate::PointSurface;
 use crate::error::SaddleError;
+use crate::learned_surface::{LearnedSurface, SurfaceVariance};
 use crate::mass_metric::MassMetric;
 use crate::path_search::PathSurface;
 
@@ -161,6 +162,46 @@ impl<S: PathSurface + ?Sized> PathSurface for WeightedSurface<'_, S> {
     }
 }
 
+impl<S: LearnedSurface + ?Sized> LearnedSurface for WeightedSurface<'_, S> {
+    fn learn(
+        &self,
+        q: ArrayView2<'_, f64>,
+        values: &[(f64, Array1<f64>)],
+        focus: ArrayView2<'_, f64>,
+    ) -> Result<(), SaddleError> {
+        self.require(q.ncols())?;
+        self.require(focus.ncols())?;
+        let values = values
+            .iter()
+            .map(|(energy, gradient)| {
+                self.require(gradient.len())?;
+                Ok((energy + self.energy, gradient * &self.roots))
+            })
+            .collect::<Result<Vec<_>, SaddleError>>()?;
+        self.surface
+            .learn(self.points(q).view(), &values, self.points(focus).view())
+    }
+
+    fn variances(&self, q: ArrayView2<'_, f64>) -> Result<Option<SurfaceVariance>, SaddleError> {
+        self.require(q.ncols())?;
+        self.surface
+            .variances(self.points(q).view())?
+            .map(|variance| {
+                self.require(variance.gradients.ncols())?;
+                Ok(SurfaceVariance {
+                    energies: variance.energies,
+                    gradients: variance.gradients / &(&self.roots * &self.roots),
+                })
+            })
+            .transpose()
+    }
+
+    fn distances(&self, q: ArrayView2<'_, f64>) -> Result<Option<Array1<f64>>, SaddleError> {
+        self.require(q.ncols())?;
+        self.surface.distances(self.points(q).view())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,6 +209,7 @@ mod tests {
     use crate::ring::{RingAction, RingClosure};
     use crate::ring_search::{RingSearchOptions, optimize_ring};
     use ndarray::array;
+    use std::sync::Mutex;
 
     /// `y (1 - y) (1 + y) z^2 + sin(y)` with `y = x_0` and `z = x_1`.
     struct Wavy;
@@ -303,6 +345,86 @@ mod tests {
         let (light, heavy) = (bounce(1.0), bounce(7.0));
         assert!((heavy.0 / (7.0_f64.sqrt() * light.0) - 1.0).abs() < 1e-14);
         assert!((heavy.1 - light.1).abs() < 1e-11);
+    }
+
+    /// A model that knows the last value it was given, at every point.
+    #[derive(Default)]
+    struct Echo(Mutex<Option<Lesson>>);
+
+    #[derive(Clone)]
+    struct Lesson {
+        points: Array2<f64>,
+        value: (f64, Array1<f64>),
+        focus: Array2<f64>,
+    }
+
+    impl PointSurface for Echo {
+        fn eval(&self, _: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+            Ok(self.0.lock().unwrap().clone().unwrap().value)
+        }
+    }
+
+    impl LearnedSurface for Echo {
+        fn learn(
+            &self,
+            points: ArrayView2<f64>,
+            values: &[(f64, Array1<f64>)],
+            focus: ArrayView2<f64>,
+        ) -> Result<(), SaddleError> {
+            *self.0.lock().unwrap() = Some(Lesson {
+                points: points.to_owned(),
+                value: values.last().unwrap().clone(),
+                focus: focus.to_owned(),
+            });
+            Ok(())
+        }
+
+        fn variances(&self, x: ArrayView2<f64>) -> Result<Option<SurfaceVariance>, SaddleError> {
+            Ok(Some(SurfaceVariance {
+                energies: x.column(0).to_owned(),
+                gradients: Array2::ones(x.raw_dim()),
+            }))
+        }
+
+        fn distances(&self, x: ArrayView2<f64>) -> Result<Option<Array1<f64>>, SaddleError> {
+            Ok(Some(x.column(1).to_owned()))
+        }
+    }
+
+    #[test]
+    fn a_model_learns_in_the_coordinates_of_the_surface() {
+        let metric = MassMetric::coordinates(array![4.0, 0.25].view(), 2).unwrap();
+        let model = Echo::default();
+        let surface = WeightedSurface::new(&model, &metric, array![1.0, -1.0].view(), 0.5).unwrap();
+        let (q, focus) = (array![[2.0, 1.0]], array![[0.0, 0.0], [4.0, 0.5]]);
+        let value = (0.25, array![3.0, 4.0]);
+        surface
+            .learn(q.view(), std::slice::from_ref(&value), focus.view())
+            .unwrap();
+        // x = origin + q / sqrt(m), and dV/dx = sqrt(m) dV/dq.
+        let lesson = model.0.lock().unwrap().clone().unwrap();
+        assert_eq!(lesson.points, array![[2.0, 1.0]]);
+        assert_eq!(lesson.value, (0.75, array![6.0, 2.0]));
+        assert_eq!(lesson.focus, array![[1.0, -1.0], [3.0, 0.0]]);
+        assert_eq!(surface.eval(q.row(0)).unwrap(), value);
+
+        let variance = surface.variances(q.view()).unwrap().unwrap();
+        assert_eq!(variance.energies, array![2.0]);
+        assert_eq!(variance.gradients, array![[0.25, 4.0]]);
+        let distances = surface.distances(focus.view()).unwrap().unwrap();
+        assert_eq!(distances, array![-1.0, 0.0]);
+
+        let narrow = array![[0.0]];
+        let short = [(0.0, array![0.0])];
+        assert!(surface.learn(narrow.view(), &short, focus.view()).is_err());
+        assert!(surface.learn(q.view(), &short, focus.view()).is_err());
+        assert!(
+            surface
+                .learn(q.view(), std::slice::from_ref(&value), narrow.view())
+                .is_err()
+        );
+        assert!(surface.variances(narrow.view()).is_err());
+        assert!(surface.distances(narrow.view()).is_err());
     }
 
     #[test]
