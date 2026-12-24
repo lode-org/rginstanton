@@ -167,7 +167,8 @@ mod tests {
         // sum of the Lagrangian loses the action there, so the reference is
         // a 50-digit quadrature:
         // `python3` with `mpmath.mp.dps = 50` and `mpmath.quad` of the same
-        // Lagrangian on `[-h/2, h/2]`, `h = pi - 1e-3`.
+        // Lagrangian on `[-h/2, h/2]`, `h = pi - 1e-3`. It gives
+        // -191.32666219599575771159466167510964987, rounded below.
         let duration = std::f64::consts::PI - 1.0e-3;
         let actual = midpoint_taylor_action(
             array![[-1.0]].view(),
@@ -177,7 +178,7 @@ mod tests {
             duration,
         )
         .unwrap();
-        let expected = -191.32666219599575771159466167510964987159309103763;
+        let expected = -191.326_662_195_995_76;
         eprintln!("midpoint lambda=-1 h={duration} closed={actual} mpmath={expected}");
         assert!((actual - expected).abs() <= 2e-10);
     }
