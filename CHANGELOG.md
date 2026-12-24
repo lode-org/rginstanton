@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `RigidOrbit::log_volume_gradient`.
 - `midpoint_taylor_action`, the classical action of one frozen quadratic potential over a single imaginary-time segment, including a constant gradient and a negative mode short of its first caustic.
 
+### Changed
+
+- Require `rgsafemath-core` 0.11, whose logarithms have smaller errors. The exponents and factors of `goswami_factor` change by at most 5e-15. In the examples, the rates of rings and arcs, the action of a path at a fixed energy, and the thermal factors keep all their digits.
+
 ### Fixed
 
 - The rates of rings and arcs accept the Hessians of a model, which are symmetric to its rounding only. A skew part between the rounding of the elimination and 1e-12 of the norm passed the first check and then failed as "Schur block asymmetry exceeds arithmetic roundoff", and a larger one was refused. A link now has the symmetric parts of the Hessians at its ends. `ArcTailAction::evaluate_force_gradient` does the same with the derivatives of the Hessians, and `ArcTailAction::curvature_changes` with its Hessians.
