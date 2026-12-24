@@ -1,7 +1,10 @@
 //! One time link measured against a harmonic reference.
 //!
 //! A link of duration `h` joins two points `x` and `y` in mass-weighted
-//! coordinates relative to the centre of a reference curvature `K`. Two
+//! coordinates relative to the centre of a reference curvature `K`. It takes
+//! the motion in `K` out of its error, as the discretized path integrals of
+//! Friesner and Levy do (J. Chem. Phys. 80, 4488 (1984),
+//! doi:10.1063/1.447232), so that stiff vibrations do not dictate `h`. Two
 //! constructions are offered:
 //!
 //! - [`ReferenceDiscretization::SymmetricResidual`] takes the exact bridge of
@@ -39,7 +42,9 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
 use crate::error::SaddleError;
 use crate::exact_eigh;
-use crate::gaussian_segment::{GaussianSegment, exact_segment, from_modes, require_symmetric};
+use crate::gaussian_segment::{
+    GaussianSegment, exact_segment, from_modes, require_symmetric, symmetrized,
+};
 
 /// A potential value and its gradient at one point.
 #[derive(Debug, Clone, PartialEq)]
@@ -73,6 +78,13 @@ pub struct HarmonicLinkEvaluation {
 /// potential term. Adding `h V / 2` at each end keeps every constant
 /// stationary point, and the harmonic trace is exact when the Hessian equals
 /// `curvature`. An unstable mode must satisfy `h sqrt(-lambda) < pi`.
+///
+/// This is the difference formula of Gautschi for a known frequency (Numer.
+/// Math. 3, 381 (1961), doi:10.1007/BF01386037) in imaginary time. For a mode
+/// `lambda` the coupling is `h lambda / (4 sinh^2 x)`, `x = h sqrt(lambda) / 2`,
+/// and with it the equation of motion of a node,
+/// `L (2 q_j - q_(j-1) - q_(j+1)) + h lambda q_j = 0`, holds on the exact paths
+/// `exp(+-sqrt(lambda) t)` of the harmonic potential.
 pub fn frequency_fitted_kinetic(
     curvature: ArrayView2<'_, f64>,
     duration: f64,
@@ -282,8 +294,8 @@ impl HarmonicReference {
         })
     }
 
-    /// The link's own quadratic for fluctuations, from the Hessians of the
-    /// potential at its two ends.
+    /// The link's own quadratic for fluctuations, from the symmetric parts of
+    /// the Hessians of the potential at its two ends.
     pub fn quadratic(
         &self,
         left_hessian: ArrayView2<'_, f64>,
@@ -298,33 +310,31 @@ impl HarmonicReference {
             )));
         }
         let half = 0.5 * self.kernel.duration;
-        let mut result = self.kernel.clone();
-        let (left, right) = if self.fitted {
-            (left_hessian.to_owned(), right_hessian.to_owned())
-        } else {
-            (
-                &left_hessian - &self.curvature,
-                &right_hessian - &self.curvature,
-            )
+        // The elimination of a chain takes a skew part for an error of its own.
+        let end = |hessian: ArrayView2<'_, f64>| {
+            let own = if self.fitted {
+                symmetrized(hessian)
+            } else {
+                symmetrized((&hessian - &self.curvature).view())
+            };
+            &self.kernel.a + &(own * half)
         };
-        result.a = &self.kernel.a + &(left * half);
-        let right_a = &self.kernel.a + &(right * half);
-        if result
-            .a
-            .iter()
-            .chain(right_a.iter())
-            .any(|v| !v.is_finite())
-        {
+        let (a, right_a) = (end(left_hessian), end(right_hessian));
+        if a.iter().chain(&right_a).any(|v| !v.is_finite()) {
             return Err(SaddleError::NonFinite("harmonic link Hessian"));
         }
-        result.right_a = Some(right_a);
-        Ok(result)
+        Ok(GaussianSegment {
+            a,
+            right_a: Some(right_a),
+            ..self.kernel.clone()
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SegmentChain;
     use ndarray::array;
 
     fn close(a: f64, b: f64, rel: f64) -> bool {
@@ -523,6 +533,30 @@ mod tests {
             1e-12
         ));
         assert!(reference.quadratic(array![[1.0]].view(), k.view()).is_err());
+    }
+
+    #[test]
+    fn a_link_has_the_symmetric_parts_of_its_hessians() {
+        let k = curvature();
+        let skew = array![[0.0, 1e-12], [-1e-12, 0.0]];
+        for kind in [
+            ReferenceDiscretization::SymmetricResidual,
+            ReferenceDiscretization::FrequencyFittedKinetic,
+        ] {
+            let reference = HarmonicReference::with_discretization(k.view(), 0.4, kind).unwrap();
+            let even = reference.quadratic(k.view(), k.view()).unwrap();
+            let (left, right) = (&k + &skew, &k - &skew);
+            let link = reference.quadratic(left.view(), right.view()).unwrap();
+            for (own, expected) in [
+                (&link.a, &even.a),
+                (link.right_endpoint(), even.right_endpoint()),
+            ] {
+                assert!((own - expected).iter().all(|v| v.abs() < 1e-15));
+            }
+            assert!(SegmentChain::new(&vec![link; 3]).is_ok());
+            let uneven = &k + &(&skew * 1e2);
+            assert!(reference.quadratic(uneven.view(), k.view()).is_err());
+        }
     }
 
     #[test]

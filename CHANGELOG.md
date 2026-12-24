@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The error of a rate.** `MetastableWell::ring_response` gives the derivative of the logarithm of the rate through a ring in the energies, gradients and Hessians of the surface. `RateResponse::change` corrects a rate on a model or a cheaper surface by the values of a better one at the same points, and `RateResponse::variance` takes the covariance of a model. `curvature_trace_gradients` takes the third derivatives that this needs from differences of gradients.
+- `RingFluctuations` holds the fluctuations about a stationary ring: its unstable direction (`unstable_mode`), its move under other forces (`shift`, `shift_width`) and its width (`spread`).
+- `LearnedSurface::covariance` gives the joint covariance of the energies and gradients of a model at a set of points. `gpridge::Model` and `WeightedSurface` answer it.
+- `RigidOrbit::log_volume_gradient`.
+- `midpoint_taylor_action`, the classical action of one frozen quadratic potential over a single imaginary-time segment, including a constant gradient and a negative mode short of its first caustic.
+
+### Fixed
+
+- The rates of rings and arcs accept the Hessians of a model, which are symmetric to its rounding only. A skew part between the rounding of the elimination and 1e-12 of the norm passed the first check and then failed as "Schur block asymmetry exceeds arithmetic roundoff", and a larger one was refused. A link now has the symmetric parts of the Hessians at its ends. `ArcTailAction::evaluate_force_gradient` does the same with the derivatives of the Hessians, and `ArcTailAction::curvature_changes` with its Hessians.
+
+### Documentation
+
+- The Rust modules and the manual name the sources of the links with a harmonic reference, of the determinants and of the fluctuations about a ring. The module `arc_tail` derives its harmonic tail and the order of the error that the tail leaves.
+
 ## [0.7.0] - 2026-12-23
 
 This release adds instantons at a fixed temperature: ring polymers and arcs with harmonic tails, decay rates through them, and searches on a model that learns the surface on the way. The new interface is Rust only. The C interface and the Python package keep theirs.

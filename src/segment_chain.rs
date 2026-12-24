@@ -10,7 +10,8 @@
 //!
 //! With `K` the operator and `L_i` the couplings,
 //! `log |D| = log |det K| - sum_i log det L_i` is the logarithm of the
-//! Van Vleck determinant ratio of the whole path: for links that are exact
+//! determinant ratio of Van Vleck (Proc. Natl. Acad. Sci. USA 14, 178 (1928),
+//! doi:10.1073/pnas.14.2.178) for the whole path: for links that are exact
 //! bridges of one Hessian it equals minus `log det L` of the single bridge
 //! over the total duration, whatever the mesh. The number of negative Schur
 //! eigenvalues is the Morse index of the fixed-end path.
@@ -374,6 +375,10 @@ impl SegmentChain {
 
     /// The diagonal blocks of `K^{-1}`: the fluctuation covariance of each
     /// interior node in units of `hbar`.
+    ///
+    /// They follow from the factors alone, from the last node back to the
+    /// first (Erisman and Tinney, Commun. ACM 18, 177 (1975),
+    /// doi:10.1145/360680.360704), in a time linear in the number of nodes.
     pub fn inverse_diagonal_blocks(&self) -> Vec<Array2<f64>> {
         let Some(last) = self.pivots.last() else {
             return Vec::new();

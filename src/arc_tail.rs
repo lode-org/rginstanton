@@ -18,12 +18,47 @@
 //! itself, with nothing subtracted. Every term of its arc is positive when
 //! the potential is, which the residual form does not guarantee far from the
 //! well. The tail is the same exact bridge.
+//!
+//! # Why one link is enough for the dwell
+//!
+//! The action of a loop is the sum of the actions of its parts. Near the
+//! minimum the potential is `q^T K q / 2` with the curvature `K` of the well,
+//! up to a rest `R(q)` of third order in `q`. Without this rest the integral
+//! over all paths from the end `a` of the arc to its start `b` in the time
+//! `t = period - T` is Gaussian, and it is the propagator of the harmonic
+//! oscillator,
+//!
+//! ```text
+//! det(L / 2 pi hbar)^(1/2) exp(-S / hbar),   S = (a^T A a + b^T A b) / 2 - a^T L b
+//! A = w coth(w t),   L = w / sinh(w t),   w = sqrt(K)
+//! ```
+//!
+//! which is the bridge of [`exact_segment`]. It contains the stationary path
+//! of the dwell with every fluctuation about it.
+//!
+//! The rest `R` is what the loop leaves out. The path of the dwell falls from
+//! both ends toward the minimum as `exp(-w tau)`, so to first order the action
+//! misses the integral of `R` along it, a term of the third order in `a` and
+//! `b` that does not grow with `t`. The curvatures of `R` are of the first
+//! order, and so is what the fluctuations and with them the logarithm of a
+//! rate miss. For the well `q^2 (1 - q) / 2` and an arc that ends at a small
+//! `q` on both sides the action misses `-q^3 / 3`.
+//!
+//! The derivative of the action in `T` is the difference between the energies
+//! `V - |dq/dt|^2 / 2` of the arc and of the tail.
+//!
+//! A ring of equal links has most of its nodes near the minimum when the
+//! temperature is low. Time grids that adapt to the path are the other way
+//! out (Rommel and Kästner, J. Chem. Phys. 134, 184107 (2011),
+//! doi:10.1063/1.3587240).
 
 use ndarray::{Array1, Array2, ArrayView2};
 
 use crate::cyclic_chain::CyclicChain;
 use crate::error::SaddleError;
-use crate::gaussian_segment::{GaussianSegment, NormalModes, exact_segment, symmetrized};
+use crate::gaussian_segment::{
+    GaussianSegment, NormalModes, exact_segment, symmetric_part, symmetrized,
+};
 use crate::harmonic_reference::{HarmonicReference, PotentialEvaluation};
 
 /// How the potential enters the links of the arc.
@@ -203,6 +238,25 @@ impl ArcTailAction {
         Ok(())
     }
 
+    /// The symmetric parts of `hessians`, which `what` names in an error.
+    /// Those of a model are symmetric to its rounding only.
+    pub(crate) fn symmetric_hessians(
+        &self,
+        hessians: &[Array2<f64>],
+        what: &'static str,
+    ) -> Result<Vec<Array2<f64>>, SaddleError> {
+        let d = self.well.nrows();
+        hessians
+            .iter()
+            .map(|hessian| {
+                if hessian.dim() != (d, d) {
+                    return Err(SaddleError::Shape(format!("{what} is not {d} by {d}")));
+                }
+                symmetric_part(hessian.view(), what)
+            })
+            .collect()
+    }
+
     /// The loop with the arc of the named quadrature.
     pub fn evaluate_with(
         &self,
@@ -220,8 +274,8 @@ impl ArcTailAction {
 
     /// The loop through the nodes `q` with the potential values `native` at
     /// them, the arc taking `arc_duration` of the period. `native_hessians`,
-    /// when given, are the Hessians of the potential at the nodes and define
-    /// the fluctuation quadratic of every arc link.
+    /// when given, are the Hessians of the potential at the nodes, and their
+    /// symmetric parts define the fluctuation quadratic of every arc link.
     pub fn evaluate(
         &self,
         q: &[Array1<f64>],
@@ -230,6 +284,9 @@ impl ArcTailAction {
         native_hessians: Option<&[Array2<f64>]>,
     ) -> Result<ArcTailEvaluation, SaddleError> {
         self.require_points(q, native, arc_duration, native_hessians)?;
+        let native_hessians = native_hessians
+            .map(|hessians| self.symmetric_hessians(hessians, "arc Hessian"))
+            .transpose()?;
         let n = self.weights.len() + 1;
         let d = self.well.nrows();
         let mut out = ArcTailEvaluation {
@@ -293,7 +350,7 @@ impl ArcTailAction {
             }
             out.duration_cross_gradient[a] += &(cross_a * slope);
             out.duration_cross_gradient[b] += &(cross_b * slope);
-            if let Some(hessians) = native_hessians {
+            if let Some(hessians) = &native_hessians {
                 out.fluctuation_segments.push(if tail {
                     kernel.clone()
                 } else {
@@ -335,7 +392,8 @@ impl ArcTailAction {
     /// The loop with a primitive arc: kinetic links `|dq|^2 / (2 h)` and the
     /// trapezoid of the potential itself, closed by the exact tail. With
     /// `hessians`, each arc link's quadratic carries the nodal weight times
-    /// the Hessian at its left node, and the tail carries the last node's.
+    /// the symmetric part of the Hessian at its left node, and the tail
+    /// carries the last node's.
     pub fn evaluate_positive(
         &self,
         q: &[Array1<f64>],
@@ -344,20 +402,11 @@ impl ArcTailAction {
         hessians: Option<&[Array2<f64>]>,
     ) -> Result<ArcTailEvaluation, SaddleError> {
         self.require_points(q, native, arc_duration, hessians)?;
+        let hessians = hessians
+            .map(|hessians| self.symmetric_hessians(hessians, "arc Hessian"))
+            .transpose()?;
         let n = self.weights.len() + 1;
         let d = self.well.nrows();
-        if let Some(hessians) = hessians {
-            for hessian in hessians {
-                if hessian.nrows() != d || hessian.ncols() != d {
-                    return Err(SaddleError::Shape(format!(
-                        "an arc Hessian is not {d} by {d}"
-                    )));
-                }
-                if hessian.iter().any(|v| !v.is_finite()) {
-                    return Err(SaddleError::NonFinite("arc Hessian"));
-                }
-            }
-        }
         let weights = self.nodal_weights(arc_duration);
         let log_scale = (2.0 * std::f64::consts::PI * self.reduced_planck).ln();
         let mut out = ArcTailEvaluation {
@@ -385,7 +434,7 @@ impl ArcTailAction {
             out.duration_cross_gradient[j] += &cross;
             out.duration_cross_gradient[j + 1] -= &cross;
             out.log_kernel_normalization += 0.5 * d as f64 * (-h.ln() - log_scale);
-            if let Some(hessians) = hessians {
+            if let Some(hessians) = &hessians {
                 out.fluctuation_segments
                     .push(primitive_link(h, &hessians[j] * weights[j]));
             }
@@ -429,7 +478,7 @@ impl ArcTailAction {
         out.duration_cross_gradient[n - 1] += &modes.dot(&left_time);
         out.duration_cross_gradient[0] += &modes.dot(&right_time);
         out.log_kernel_normalization += 0.5 * (kernel.log_det_l - d as f64 * log_scale);
-        if let Some(hessians) = hessians {
+        if let Some(hessians) = &hessians {
             out.fluctuation_segments
                 .push(primitive_tail(kernel, &hessians[n - 1] * weights[n - 1]));
         }
@@ -713,6 +762,37 @@ mod tests {
                 .evaluate_positive(&q, &native, 1.0, Some(&[well()][..]))
                 .is_err()
         );
+    }
+
+    /// A model adds its Hessian up from terms that are larger than the sum.
+    #[test]
+    fn an_arc_has_the_links_of_its_symmetric_hessians() {
+        let (q, action) = (nodes(), loop_action());
+        let native: Vec<_> = q.iter().map(|point| potential(point, 0.7)).collect();
+        let bent = |point: &Array1<f64>| well() + Array2::from_diag(&point.mapv(|v| 8.4 * v * v));
+        for quadrature in [ArcQuadrature::Residual, ArcQuadrature::Positive] {
+            let links = |skew: f64| {
+                let skew = array![[0.0, skew], [-skew, 0.0]];
+                let hessians: Vec<_> = q.iter().map(|point| bent(point) + &skew).collect();
+                action
+                    .evaluate_with(quadrature, &q, &native, 1.5, Some(&hessians))
+                    .map(|out| out.fluctuation_segments)
+            };
+            let even = links(0.0).unwrap();
+            for skew in [1e-12, 1e-8] {
+                let own = links(skew).unwrap();
+                for (own, even) in own.iter().zip(&even) {
+                    for (own, even) in [
+                        (&own.a, &even.a),
+                        (own.right_endpoint(), even.right_endpoint()),
+                    ] {
+                        assert!((own - even).iter().all(|v| v.abs() < 1e-15));
+                    }
+                }
+                assert!(CyclicChain::new(&own, None, None).is_ok(), "{skew:e}");
+            }
+            assert!(matches!(links(1e-3), Err(SaddleError::Invalid(_))));
+        }
     }
 
     #[test]

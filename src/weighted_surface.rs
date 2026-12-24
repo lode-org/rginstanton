@@ -32,7 +32,7 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
 use crate::PointSurface;
 use crate::error::SaddleError;
-use crate::learned_surface::{LearnedSurface, SurfaceVariance};
+use crate::learned_surface::{LearnedSurface, SurfaceVariance, require_covariance};
 use crate::mass_metric::MassMetric;
 use crate::path_search::PathSurface;
 
@@ -194,6 +194,24 @@ impl<S: LearnedSurface + ?Sized> LearnedSurface for WeightedSurface<'_, S> {
                 })
             })
             .transpose()
+    }
+
+    fn covariance(&self, q: ArrayView2<'_, f64>) -> Result<Option<Array2<f64>>, SaddleError> {
+        let (points, d) = q.dim();
+        self.require(d)?;
+        let Some(mut covariance) = self.surface.covariance(self.points(q).view())? else {
+            return Ok(None);
+        };
+        require_covariance(covariance.view(), points, d)?;
+        // The energies have the weight one, a component that of its mass.
+        let root = |row: usize| match row / points {
+            0 => 1.0,
+            component => self.roots[component - 1],
+        };
+        for ((i, j), entry) in covariance.indexed_iter_mut() {
+            *entry /= root(i) * root(j);
+        }
+        Ok(Some(covariance))
     }
 
     fn distances(&self, q: ArrayView2<'_, f64>) -> Result<Option<Array1<f64>>, SaddleError> {
@@ -386,6 +404,11 @@ mod tests {
             }))
         }
 
+        fn covariance(&self, x: ArrayView2<f64>) -> Result<Option<Array2<f64>>, SaddleError> {
+            let order = 3 * x.nrows();
+            Ok((x[(0, 0)] < 9.0).then(|| Array2::ones((order, order))))
+        }
+
         fn distances(&self, x: ArrayView2<f64>) -> Result<Option<Array1<f64>>, SaddleError> {
             Ok(Some(x.column(1).to_owned()))
         }
@@ -413,6 +436,13 @@ mod tests {
         assert_eq!(variance.gradients, array![[0.25, 4.0]]);
         let distances = surface.distances(focus.view()).unwrap().unwrap();
         assert_eq!(distances, array![-1.0, 0.0]);
+        // The energies of both points, then their first and second components.
+        let covariance = surface.covariance(focus.view()).unwrap().unwrap();
+        let weight = array![1.0, 1.0, 0.5, 0.5, 2.0, 2.0];
+        let expected = Array2::from_shape_fn((6, 6), |(i, j)| weight[i] * weight[j]);
+        assert_eq!(covariance, expected);
+        let unknown = surface.covariance(array![[20.0, 0.0]].view()).unwrap();
+        assert_eq!(unknown, None);
 
         let narrow = array![[0.0]];
         let short = [(0.0, array![0.0])];
@@ -424,6 +454,7 @@ mod tests {
                 .is_err()
         );
         assert!(surface.variances(narrow.view()).is_err());
+        assert!(surface.covariance(narrow.view()).is_err());
         assert!(surface.distances(narrow.view()).is_err());
     }
 

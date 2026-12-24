@@ -32,7 +32,7 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use crate::PointSurface;
 use crate::arc_tail::{ArcTailAction, ArcTailEvaluation};
 use crate::error::SaddleError;
-use crate::gaussian_segment::{GaussianSegment, exact_segment, require_symmetric};
+use crate::gaussian_segment::{GaussianSegment, exact_segment, require_symmetric, symmetrized};
 use crate::harmonic_reference::PotentialEvaluation;
 use crate::path_search::evaluate_points;
 
@@ -94,7 +94,8 @@ pub fn reference_force_gradient_quadratic(
         )));
     }
     let residual = &native - &reference;
-    link.a += &(&residual * (0.5 * step) + residual.dot(&residual) * (step.powi(3) / 24.0));
+    let added = &residual * (0.5 * step) + residual.dot(&residual) * (step.powi(3) / 24.0);
+    link.a += &symmetrized(added.view());
     if link.a.iter().any(|v| !v.is_finite()) {
         return Err(SaddleError::NonFinite("corrected link"));
     }
@@ -320,9 +321,10 @@ impl ArcTailAction {
     ///
     /// `hessians` are those of the potential, and `third` their derivatives
     /// along the residual gradients, `sum_k r_k dH / dq_k`, both one per
-    /// node. The fluctuation links are the second derivative of the corrected
-    /// action only when both are given; without `third` they are its
-    /// Gauss-Newton part, which is enough to steer a search.
+    /// node; their symmetric parts are taken. The fluctuation links are the
+    /// second derivative of the corrected action only when both are given;
+    /// without `third` they are its Gauss-Newton part, which is enough to
+    /// steer a search.
     ///
     /// The loop is closed by the harmonic tail, which has nothing to correct:
     /// the fourth order applies to the mesh of the arc, not to the place
@@ -366,25 +368,18 @@ impl ArcTailAction {
             added += weights[j] * node.potential;
             added_gradient.push(node.gradient * weights[j]);
         }
-        let d = self.dimension();
-        let mut curvature = hessians.map(<[_]>::to_vec);
+        let symmetric = |matrices: Option<&[Array2<f64>]>, what| {
+            matrices
+                .map(|matrices| self.symmetric_hessians(matrices, what))
+                .transpose()
+        };
+        let mut curvature = symmetric(hessians, "arc Hessian")?;
+        let third = symmetric(third, "derivative of an arc Hessian")?;
         for (j, hessian) in curvature.iter_mut().flatten().enumerate() {
-            require_symmetric(hessian.view(), "arc Hessian")?;
-            if hessian.nrows() != d {
-                return Err(SaddleError::Shape(format!(
-                    "an arc Hessian is not {d} by {d}"
-                )));
-            }
             let scale = steps[j] * steps[j] / 12.0;
             let residual = &*hessian - self.well_curvature();
             *hessian += &(residual.dot(&residual) * scale);
-            if let Some(third) = third {
-                require_symmetric(third[j].view(), "derivative of an arc Hessian")?;
-                if third[j].nrows() != d {
-                    return Err(SaddleError::Shape(format!(
-                        "a derivative of an arc Hessian is not {d} by {d}"
-                    )));
-                }
+            if let Some(third) = &third {
                 hessian.scaled_add(scale, &third[j]);
             }
         }
@@ -538,6 +533,14 @@ mod tests {
     }
 
     #[test]
+    fn a_corrected_link_has_the_symmetric_part_of_its_hessian() {
+        let skew = array![[0.0, 1e-12], [-1e-12, 0.0]];
+        let native = well() * 1.5 + skew;
+        let link = reference_force_gradient_quadratic(native.view(), well().view(), 0.7).unwrap();
+        assert!((&link.a - &link.a.t()).iter().all(|v| v.abs() < 1e-15));
+    }
+
+    #[test]
     fn the_correction_raises_the_order_of_the_trace_from_two_to_four() {
         for (corrected, order) in [(false, 2.0), (true, 4.0)] {
             let ratio = trace_error(16, corrected) / trace_error(32, corrected);
@@ -606,6 +609,35 @@ mod tests {
                 assert!(close(out.duration_cross_gradient[j][c], cross, 1e-6));
             }
         }
+    }
+
+    /// A model adds its derivatives up from terms that are larger than the sum.
+    #[test]
+    fn a_corrected_arc_has_the_links_of_its_symmetric_derivatives() {
+        let (q, arc, action) = (nodes(), 1.5, loop_action());
+        let native = evaluate_points(&ANALYTIC, &q).unwrap();
+        let options = HessianDifferences::default();
+        let data = ArcForceGradient::measure(&action, &q, &native, arc, &ANALYTIC, &options);
+        let data = data.unwrap();
+        let skew = array![[0.0, 1.0], [-1.0, 0.0]];
+        let links = |second: f64, higher: f64| {
+            let hessians: Vec<_> = q.iter().map(|q| hessian(q) + &skew * second).collect();
+            let along = q.iter().zip(&data.residual_gradients);
+            let third: Vec<_> = along.map(|(q, r)| third(q, r) + &skew * higher).collect();
+            action
+                .evaluate_force_gradient(&q, &native, arc, &data, Some(&hessians), Some(&third))
+                .map(|out| out.fluctuation_segments)
+        };
+        let even = links(0.0, 0.0).unwrap();
+        for size in [1e-12, 1e-8] {
+            let own = links(size, -size).unwrap();
+            for (own, even) in own.iter().zip(&even) {
+                assert!((&own.a - &even.a).iter().all(|v| v.abs() < 1e-15));
+            }
+            assert!(CyclicChain::new(&own, None, None).is_ok(), "{size:e}");
+        }
+        assert!(matches!(links(1e-3, 0.0), Err(SaddleError::Invalid(_))));
+        assert!(matches!(links(0.0, 1e-3), Err(SaddleError::Invalid(_))));
     }
 
     #[test]

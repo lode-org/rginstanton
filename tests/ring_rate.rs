@@ -1,109 +1,28 @@
 //! Rates through ring polymers and over barriers against closed forms.
 
 use std::f64::consts::PI;
-use std::slice::from_ref;
 
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, array, s};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array, s};
 use rginstanton::{
-    MassMetric, MetastableWell, PathConstraints, PathSurface, PointSurface, PotentialEvaluation,
-    ReferenceDiscretization, RigidMotion, RingAction, RingClosure, RingRate, RingSearchOptions,
-    RingState, SaddleError, StationaryPoint, WeightedSurface, optimize_ring,
+    MassMetric, MetastableWell, PathSurface, PointSurface, PotentialEvaluation,
+    ReferenceDiscretization, RigidMotion, RingAction, RingClosure, RingRate, RingState,
+    SaddleError, StationaryPoint, WeightedSurface,
 };
 
 #[path = "common/molecule.rs"]
 mod molecule;
+#[path = "common/rings.rs"]
+mod rings;
 #[path = "common/saddle.rs"]
 mod saddle;
 use molecule::{Molecule, moved};
+use rings::{Cubic, HBAR, PERIOD, bounce, flat, hessians, planes, relaxed, stationary, times};
 use saddle::Saddle;
 
-const HBAR: f64 = 0.05;
-const PERIOD: f64 = 30.0;
-
-/// `q^2 (1 - q) / 2`, whose bounce is `sech^2(t / 2)`.
-struct Cubic;
-
-impl PointSurface for Cubic {
-    fn eval(&self, q: ArrayView1<'_, f64>) -> Result<(f64, Array1<f64>), SaddleError> {
-        let q = q[0];
-        Ok((0.5 * q * q * (1.0 - q), array![q - 1.5 * q * q]))
-    }
-}
-
-impl PathSurface for Cubic {
-    fn search_hessians(&self, q: ArrayView2<'_, f64>) -> Result<Vec<Array2<f64>>, SaddleError> {
-        Ok(q.column(0)
-            .iter()
-            .map(|q| array![[1.0 - 3.0 * q]])
-            .collect())
-    }
-}
-
-/// Its rate at low temperature, `4 exp(-S / hbar) / sqrt(pi hbar)` with the
-/// action `S = 8 / 15` of the bounce.
+/// The rate of [`Cubic`] at low temperature, `4 exp(-S / hbar) / sqrt(pi
+/// hbar)` with the action `S = 8 / 15` of the bounce.
 fn cubic_rate() -> f64 {
     4.0_f64.ln() - 0.5 * (PI * HBAR).ln() - 8.0 / (15.0 * HBAR)
-}
-
-fn bounce(t: f64) -> f64 {
-    (0.5 * t).cosh().powi(-2)
-}
-
-/// Times of the stored nodes, with the top of the bounce at zero.
-fn times(ring: &RingAction) -> Vec<f64> {
-    let middle = match ring.closure() {
-        RingClosure::Reflected => 0.0,
-        _ => 0.5 * ring.nodes() as f64,
-    };
-    (0..ring.nodes())
-        .map(|j| ring.step() * (j as f64 + 0.5 - middle))
-        .collect()
-}
-
-fn flat(path: &[Array1<f64>]) -> Array1<f64> {
-    path.iter().flatten().copied().collect()
-}
-
-/// The plane through `path` across its motion.
-fn phase(path: &[Array1<f64>]) -> PathConstraints {
-    let n = path.len();
-    let velocity: Vec<_> = (0..n)
-        .map(|j| &path[(j + 1) % n] - &path[(j + n - 1) % n])
-        .collect();
-    let velocity = flat(&velocity);
-    let normal = (&velocity / velocity.dot(&velocity).sqrt()).insert_axis(Axis(1));
-    let target = normal.t().dot(&flat(path));
-    PathConstraints::new(normal, target).unwrap()
-}
-
-fn relaxed(
-    ring: &RingAction,
-    start: &[Array1<f64>],
-    planes: Option<&PathConstraints>,
-    surface: &impl PathSurface,
-) -> RingState {
-    let options = RingSearchOptions::default().with_force_tolerance(1e-11);
-    let found = optimize_ring(ring, start, planes, surface, &options, |_| ()).unwrap();
-    let residuals = &found.state.residuals;
-    assert!(found.converged(), "{:?} {residuals:?}", found.status);
-    found.state
-}
-
-fn hessians(points: &[Array1<f64>], surface: &impl PathSurface) -> Vec<Array2<f64>> {
-    let rows: Vec<_> = points.iter().map(|q| q.view()).collect();
-    let points = ndarray::stack(Axis(0), &rows).unwrap();
-    surface.search_hessians(points.view()).unwrap()
-}
-
-fn stationary(position: Array1<f64>, surface: &impl PathSurface) -> StationaryPoint {
-    let (energy, gradient) = surface.eval(position.view()).unwrap();
-    assert!(gradient.iter().all(|g| g.abs() < 1e-13), "{gradient}");
-    let hessian = hessians(from_ref(&position), surface).remove(0);
-    StationaryPoint {
-        position,
-        energy,
-        hessian,
-    }
 }
 
 fn rate(
@@ -136,8 +55,8 @@ fn cubic_ring(links: usize, kind: Option<ReferenceDiscretization>, whole: bool) 
     let ring = RingAction::new(reference.view(), kind, PERIOD, nodes, closure).unwrap();
     let soft = saddle.well().1;
     let start: Vec<_> = times(&ring).iter().map(|t| &soft * bounce(*t)).collect();
-    let plane = whole.then(|| phase(&start));
-    let state = relaxed(&ring, &start, plane.as_ref(), &surface);
+    let phase = planes(&RigidMotion::Held, &start, whole);
+    let state = relaxed(&ring, &start, phase.as_ref(), &surface);
     let minimum = stationary(Array1::zeros(2), &surface);
     let well = MetastableWell::new(minimum, RigidMotion::Held, HBAR).unwrap();
     rate(&well, &ring, &state, &surface)
@@ -336,10 +255,8 @@ fn molecule_rate(angles: [f64; 3], shift: [f64; 3], nodes: usize) -> (RingRate, 
         .iter()
         .map(|t| place(Molecule::at(bounce(2.3 * t))))
         .collect();
-    let normals = motion.orbit(&start).unwrap().directions;
-    let target = normals.t().dot(&flat(&start));
-    let planes = PathConstraints::new(normals, target).unwrap();
-    let state = relaxed(&ring, &start, Some(&planes), &surface);
+    let held = planes(&motion, &start, false);
+    let state = relaxed(&ring, &start, held.as_ref(), &surface);
     let minimum = stationary(place(Molecule::WELL), &surface);
     let top = stationary(place(Molecule::SADDLE), &surface);
     let well = MetastableWell::new(minimum, motion, HBAR).unwrap();

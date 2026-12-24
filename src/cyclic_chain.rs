@@ -551,6 +551,11 @@ impl<'a> CyclicChain<'a> {
 
     /// The diagonal blocks of `K^{-1}` on the constraint planes, one per
     /// node.
+    ///
+    /// Those of the open chain come from its factors by the recursion of
+    /// Erisman and Tinney (Commun. ACM 18, 177 (1975),
+    /// doi:10.1145/360680.360704), and the border adds its part to each. The
+    /// time is linear in the number of nodes.
     pub fn inverse_diagonal_blocks(&self) -> Result<Vec<Array2<f64>>, SaddleError> {
         if self.determinant.inertia.zero > 0 {
             return Err(SaddleError::Solver(

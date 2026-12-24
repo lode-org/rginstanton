@@ -76,6 +76,10 @@ pub struct RigidOrbit {
     /// Logarithm of the volume of the orbit in mass-weighted coordinates, in
     /// a box of unit volume.
     pub log_volume: f64,
+    /// Its derivative in the coordinates of all nodes. A line and a bent body
+    /// have orbits of different dimensions, so at a line this is the
+    /// derivative among lines.
+    pub log_volume_gradient: Array1<f64>,
 }
 
 impl RigidMotion {
@@ -88,6 +92,7 @@ impl RigidMotion {
                 return Ok(RigidOrbit {
                     directions: Array2::zeros((coordinates, 0)),
                     log_volume: 0.0,
+                    log_volume_gradient: Array1::zeros(coordinates),
                 });
             }
             Self::Translation(metric) => (metric, false),
@@ -120,6 +125,7 @@ impl RigidMotion {
             })
             .collect();
         let mut log_volume = 0.0;
+        let mut log_volume_gradient = Array1::zeros(body.len());
         if turns {
             let centre = centre_of_mass(body.view(), &metric, atoms)?;
             // Centring a body rounds it by its distance from the origin.
@@ -132,7 +138,13 @@ impl RigidMotion {
                 2 => (4.0 * PI).ln(),
                 _ => (8.0 * PI * PI).ln(),
             };
-            generators.extend(rotations);
+            // The rest is `sum_a ln |t_a|` with `t_a = e_a x q`, about the
+            // principal axes `e_a`, whose own turn has no first order.
+            for [axis, turned] in rotations {
+                let square = turned.dot(&turned);
+                log_volume_gradient.scaled_add(-1.0 / square, &about(axis.view(), &turned));
+                generators.push(turned);
+            }
         }
         let columns: Vec<_> = generators.iter().map(|g| g.view()).collect();
         let columns = stack(Axis(1), &columns).expect("generators of one length");
@@ -140,14 +152,33 @@ impl RigidMotion {
         Ok(RigidOrbit {
             directions,
             log_volume: log_volume + spanned,
+            log_volume_gradient,
         })
     }
 }
 
-/// Rotations of a body about its principal axes that move it by more than its
-/// `rounding`. The generators about other axes are not orthogonal, and for a
-/// line it takes three of them to span the two that it has.
-fn rotations(centred: &Array1<f64>, rounding: f64) -> Result<Vec<Array1<f64>>, SaddleError> {
+/// `axis x p` for the three coordinates `p` of every atom. With `q = sqrt(m) x`
+/// this is how a small rotation moves the atoms.
+fn about(axis: ArrayView1<'_, f64>, body: &Array1<f64>) -> Array1<f64> {
+    let mut turned = Array1::zeros(body.len());
+    for (mut out, p) in turned
+        .exact_chunks_mut(3)
+        .into_iter()
+        .zip(body.exact_chunks(3))
+    {
+        for i in 0..3 {
+            let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+            out[i] = axis[j] * p[k] - axis[k] * p[j];
+        }
+    }
+    turned
+}
+
+/// The principal axes of a body about which a rotation moves it by more than
+/// its `rounding`, each with its generator. The generators about other axes
+/// are not orthogonal, and for a line it takes three of them to span the two
+/// that it has.
+fn rotations(centred: &Array1<f64>, rounding: f64) -> Result<Vec<[Array1<f64>; 2]>, SaddleError> {
     let mut inertia = Array2::<f64>::eye(3) * centred.dot(centred);
     for p in centred.exact_chunks(3) {
         for (i, j) in (0..3).flat_map(|i| (0..3).map(move |j| (i, j))) {
@@ -159,22 +190,8 @@ fn rotations(centred: &Array1<f64>, rounding: f64) -> Result<Vec<Array1<f64>>, S
     Ok(axes
         .columns()
         .into_iter()
-        .map(|axis| {
-            // `q = sqrt(m) x`, so a small rotation moves it by `axis x q`.
-            let mut turned = Array1::zeros(centred.len());
-            for (mut out, p) in turned
-                .exact_chunks_mut(3)
-                .into_iter()
-                .zip(centred.exact_chunks(3))
-            {
-                for i in 0..3 {
-                    let (j, k) = ((i + 1) % 3, (i + 2) % 3);
-                    out[i] = axis[j] * p[k] - axis[k] * p[j];
-                }
-            }
-            turned
-        })
-        .filter(|turned| turned.dot(turned).sqrt() > least)
+        .map(|axis| [axis.to_owned(), about(axis, centred)])
+        .filter(|[_, turned]| turned.dot(turned).sqrt() > least)
         .collect())
 }
 
@@ -378,6 +395,41 @@ mod tests {
         }
     }
 
+    /// Along any direction for a bent body, and along the line for a line.
+    #[test]
+    fn the_volume_changes_as_its_gradient_says() {
+        let motion = RigidMotion::Molecule(metric());
+        let wave = |i: usize| (1.7 * i as f64 + 0.3).sin();
+        let line = [1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0];
+        let any = Array1::from_shape_fn(18, wave);
+        let stretch = Array1::from_shape_fn(18, |i| wave(i / 3) * line[i % 3]);
+        for (path, change) in [(bent(), any), (straight(line), stretch)] {
+            let found = orbit(&motion, &path);
+            let at = |step: f64| {
+                let moved: Vec<_> = path
+                    .iter()
+                    .zip(change.exact_chunks(9))
+                    .map(|(x, along)| x + &(&along * step))
+                    .collect();
+                orbit(&motion, &moved).log_volume
+            };
+            // The central difference of fourth order.
+            let step = 3e-4;
+            let across = |width: f64| at(width * step) - at(-width * step);
+            let slope = (8.0 * across(1.0) - across(2.0)) / (12.0 * step);
+            let weighted: Array1<f64> = change
+                .exact_chunks(9)
+                .into_iter()
+                .flat_map(|along| &along * &metric().sqrt_vector())
+                .collect();
+            let along = found.log_volume_gradient.dot(&weighted);
+            assert!((along - slope).abs() < 1e-10, "{along} {slope}");
+            // Moving and turning the body as a whole changes nothing.
+            let rigid = found.directions.t().dot(&found.log_volume_gradient);
+            assert!(rigid.iter().all(|v| v.abs() < 1e-14), "{rigid}");
+        }
+    }
+
     /// The directions are those in which a function of the distances is flat,
     /// at a node that is not stationary for it.
     #[test]
@@ -407,6 +459,7 @@ mod tests {
         let found = orbit(&RigidMotion::Held, &bent());
         assert_eq!(found.directions.dim(), (18, 0));
         assert_eq!(found.log_volume, 0.0);
+        assert_eq!(found.log_volume_gradient, Array1::<f64>::zeros(18));
     }
 
     #[test]
@@ -416,6 +469,7 @@ mod tests {
         let found = motion.orbit(&[array![0.3, 0.1, -2.0]]).unwrap();
         assert_eq!(found.directions.dim(), (3, 3));
         assert!((found.log_volume - 1.5 * 2.0_f64.ln()).abs() < 1e-15);
+        assert_eq!(found.log_volume_gradient, Array1::<f64>::zeros(3));
     }
 
     #[test]

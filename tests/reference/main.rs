@@ -11,4 +11,5 @@ mod gp;
 mod paths;
 mod rates;
 mod read;
+mod ring_rates;
 mod segments;

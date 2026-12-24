@@ -67,18 +67,18 @@
 use std::f64::consts::PI;
 use std::slice::from_ref;
 
-use ndarray::{Array1, Array2, Axis, concatenate, s};
+use ndarray::{Array1, Array2, s};
 use rgsafemath_core::log_sinh_positive;
 
-use crate::cyclic_chain::CyclicChain;
 use crate::error::SaddleError;
 use crate::exact_eigh;
-use crate::gaussian_segment::{GaussianSegment, exceeds, symmetric_part, symmetrized};
+use crate::gaussian_segment::{symmetric_part, symmetrized};
 use crate::harmonic_reference::PotentialEvaluation;
 use crate::loop_rate::{FamilyLoop, log_family_rate};
-use crate::path_search::{flat, norm};
+use crate::path_search::norm;
 use crate::rigid_motion::{RigidMotion, RigidOrbit};
-use crate::ring::{RingAction, RingClosure};
+use crate::ring::{RingAction, RingEvaluation};
+use crate::ring_fluctuations::{HeldLoop, RingFluctuations};
 use crate::segment_chain::{Inertia, require_reduced_planck};
 
 /// A point of the surface without a force, in mass-weighted coordinates.
@@ -174,21 +174,6 @@ pub struct RingRate {
     pub rigid_residual: f64,
 }
 
-/// A loop with the planes that hold its kept directions.
-pub(crate) struct HeldLoop {
-    pub(crate) links: Vec<GaussianSegment>,
-    pub(crate) orbit: RigidOrbit,
-    /// The rigid directions, and the phase of a ring as the last column.
-    pub(crate) planes: Array2<f64>,
-}
-
-impl HeldLoop {
-    pub(crate) fn chain(&self) -> Result<CyclicChain<'_>, SaddleError> {
-        let planes = (self.planes.ncols() > 0).then(|| self.planes.view());
-        CyclicChain::new(&self.links, None, planes)
-    }
-}
-
 /// A minimum of the surface that a system leaves by tunnelling or over a
 /// barrier.
 #[derive(Debug, Clone)]
@@ -270,7 +255,9 @@ impl MetastableWell {
         native: &[PotentialEvaluation],
         hessians: &[Array2<f64>],
     ) -> Result<RingRate, SaddleError> {
-        let (moving, phase_speed) = self.moving(ring, path, hessians)?;
+        let about = RingFluctuations::new(ring, path, hessians, &self.motion)?;
+        let moving = &about.held;
+        let phase_speed = phase_speed(&momenta(ring, &about.nodes));
         let resting = self.resting(ring)?;
         let chain = moving.chain()?;
         let still = resting.chain()?;
@@ -280,18 +267,8 @@ impl MetastableWell {
                 "the fluctuations of the ring or of its well are singular or unresolved".into(),
             ));
         };
-        let d = self.minimum.position.len();
-        let at_minimum = PotentialEvaluation {
-            energy: self.minimum.energy,
-            gradient: Array1::zeros(d),
-        };
-        let nodes = ring.nodes();
-        let collapsed = ring.evaluate(
-            &vec![self.minimum.position.clone(); nodes],
-            &vec![at_minimum; nodes],
-        )?;
         let well = FamilyLoop {
-            action: collapsed.action,
+            action: self.collapsed(ring)?.action,
             weight: 1.0,
             log_jacobian: resting.orbit.log_volume,
             fluctuations: rest.clone(),
@@ -315,50 +292,16 @@ impl MetastableWell {
         })
     }
 
-    /// The whole ring on the planes of its rigid motions and of its phase, and
-    /// its speed.
-    pub(crate) fn moving(
-        &self,
-        ring: &RingAction,
-        path: &[Array1<f64>],
-        hessians: &[Array2<f64>],
-    ) -> Result<(HeldLoop, f64), SaddleError> {
-        if matches!(ring.closure(), RingClosure::Image { .. }) {
-            return Err(SaddleError::Invalid(
-                "a path that ends on an image of its start does not decay".into(),
-            ));
-        }
-        let nodes = ring.ring(path)?;
-        let count = nodes.len();
-        let links = ring.fluctuation_links(hessians)?;
-        let orbit = self.motion.orbit(&nodes)?;
-        let rigid = &orbit.directions;
-        let across: Vec<_> = (0..count)
-            .map(|j| &nodes[(j + 1) % count] - &nodes[(j + count - 1) % count])
-            .collect();
-        let mut along = flat(&across);
-        let size = norm(&flat(&nodes)).max(norm(&along));
-        for _ in 0..2 {
-            along -= &rigid.dot(&rigid.t().dot(&along));
-        }
-        let length = norm(&along);
-        if !exceeds(length, 128.0 * f64::EPSILON * count as f64 * size) {
-            return Err(SaddleError::Invalid(
-                "a ring that is collapsed to a point has no phase".into(),
-            ));
-        }
-        let normal = (along / length).insert_axis(Axis(1));
-        let planes = concatenate(Axis(1), &[rigid.view(), normal.view()])
-            .map_err(|error| SaddleError::Shape(error.to_string()))?;
-        let speed = phase_speed(ring, &nodes);
-        Ok((
-            HeldLoop {
-                links,
-                orbit,
-                planes,
-            },
-            speed,
-        ))
+    /// The action of the ring collapsed to the minimum.
+    pub(crate) fn collapsed(&self, ring: &RingAction) -> Result<RingEvaluation, SaddleError> {
+        let at_minimum = PotentialEvaluation {
+            energy: self.minimum.energy,
+            gradient: Array1::zeros(self.minimum.position.len()),
+        };
+        ring.evaluate(
+            &vec![self.minimum.position.clone(); ring.nodes()],
+            &vec![at_minimum; ring.nodes()],
+        )
     }
 
     /// The ring collapsed to the minimum, on the planes of its rigid motions.
@@ -384,21 +327,42 @@ impl MetastableWell {
     }
 }
 
-/// Length of the velocity of all nodes: the mean square of the momenta at the
-/// two ends of every link.
-fn phase_speed(ring: &RingAction, nodes: &[Array1<f64>]) -> f64 {
+/// The momenta with which every link leaves its first node and arrives at its
+/// second one.
+fn momenta(ring: &RingAction, nodes: &[Array1<f64>]) -> Vec<[Array1<f64>; 2]> {
     let kernel = ring.reference().kernel();
-    let squares: f64 = nodes
+    nodes
         .iter()
         .enumerate()
         .map(|(j, q)| {
             let next = &nodes[(j + 1) % nodes.len()];
-            let leaving = kernel.l.dot(next) - kernel.a.dot(q);
-            let arriving = kernel.right_endpoint().dot(next) - kernel.l.t().dot(q);
-            leaving.dot(&leaving) + arriving.dot(&arriving)
+            [
+                kernel.l.dot(next) - kernel.a.dot(q),
+                kernel.right_endpoint().dot(next) - kernel.l.t().dot(q),
+            ]
         })
-        .sum();
+        .collect()
+}
+
+/// Length of the velocity of all nodes: the mean square of the momenta at the
+/// two ends of every link.
+fn phase_speed(momenta: &[[Array1<f64>; 2]]) -> f64 {
+    let squares: f64 = momenta.iter().flatten().map(|p| p.dot(p)).sum();
     (0.5 * squares).sqrt()
+}
+
+/// The derivative of the logarithm of the phase speed in every node.
+pub(crate) fn phase_speed_slopes(ring: &RingAction, nodes: &[Array1<f64>]) -> Vec<Array1<f64>> {
+    let kernel = ring.reference().kernel();
+    let momenta = momenta(ring, nodes);
+    let share = 0.5 / phase_speed(&momenta).powi(2);
+    let mut slopes = vec![Array1::zeros(ring.dimension()); nodes.len()];
+    for (j, [leaving, arriving]) in momenta.iter().enumerate() {
+        slopes[j].scaled_add(-share, &(kernel.a.dot(leaving) + kernel.l.dot(arriving)));
+        let next = kernel.l.t().dot(leaving) + kernel.right_endpoint().dot(arriving);
+        slopes[(j + 1) % nodes.len()].scaled_add(share, &next);
+    }
+    slopes
 }
 
 #[cfg(test)]
@@ -406,7 +370,8 @@ mod tests {
     use super::*;
     use crate::harmonic_reference::ReferenceDiscretization;
     use crate::mass_metric::MassMetric;
-    use ndarray::array;
+    use crate::ring::RingClosure;
+    use ndarray::{Axis, array};
 
     /// Atoms at `x` with a spring of the stiffness `4 + pair` between every
     /// two of them, all at rest.

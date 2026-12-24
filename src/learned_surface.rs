@@ -41,6 +41,18 @@ pub trait LearnedSurface: PointSurface {
         Ok(None)
     }
 
+    /// Covariance of the errors of the model at `points`, `None` when it cannot
+    /// tell.
+    ///
+    /// With `n` points of `d` coordinates the matrix has `n (1 + d)` rows: the
+    /// energies of all points come first, then component 0 of all gradients,
+    /// and so on. So the energy of point `p` is row `p`, and component `c` of
+    /// its gradient is row `(1 + c) n + p`.
+    fn covariance(&self, points: ArrayView2<'_, f64>) -> Result<Option<Array2<f64>>, SaddleError> {
+        let _ = points;
+        Ok(None)
+    }
+
     /// Distance from each of `points` to the closest measured one, in lengths
     /// over which the surface of the model changes, `None` when it has no such
     /// length.
@@ -48,6 +60,27 @@ pub trait LearnedSurface: PointSurface {
         let _ = points;
         Ok(None)
     }
+}
+
+/// `covariance` is one of the energies and gradients at `points` points of `d`
+/// coordinates, in the order of [`LearnedSurface::covariance`].
+pub(crate) fn require_covariance(
+    covariance: ArrayView2<'_, f64>,
+    points: usize,
+    d: usize,
+) -> Result<(), SaddleError> {
+    let order = points * (1 + d);
+    if covariance.dim() != (order, order) {
+        return Err(SaddleError::Shape(format!(
+            "a covariance of {} by {} for the energies and gradients of {points} points in {d} coordinates",
+            covariance.nrows(),
+            covariance.ncols()
+        )));
+    }
+    if covariance.iter().any(|v| !v.is_finite()) {
+        return Err(SaddleError::NonFinite("covariance of a surface"));
+    }
+    Ok(())
 }
 
 /// Variances of a model, one row per point.

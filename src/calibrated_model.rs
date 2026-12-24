@@ -244,6 +244,13 @@ impl<M: LearnedSurface + PathSurface + ?Sized> LearnedSurface for CalibratedMode
     fn distances(&self, points: ArrayView2<'_, f64>) -> Result<Option<Array1<f64>>, SaddleError> {
         self.model.distances(points)
     }
+
+    /// `None`: what the calibration adds has the errors of the model at the
+    /// point, with those of its Hessian, of which no covariance tells.
+    fn covariance(&self, points: ArrayView2<'_, f64>) -> Result<Option<Array2<f64>>, SaddleError> {
+        self.require(points.ncols())?;
+        Ok(None)
+    }
 }
 
 #[cfg(test)]
