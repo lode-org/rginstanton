@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-24
+
+This release moves to `rgsaddle` 3 and `rgmin` 2, so a program that links them next to this crate has one copy of each. It also gives the error of a rate: how the rate through a ring changes with the surface, and how uncertain it is on a learned one. The new interface is Rust only. The C interface and the Python package keep theirs.
+
 ### Added
 
 - **The error of a rate.** `MetastableWell::ring_response` gives the derivative of the logarithm of the rate through a ring in the energies, gradients and Hessians of the surface. `RateResponse::change` corrects a rate on a model or a cheaper surface by the values of a better one at the same points, and `RateResponse::variance` takes the covariance of a model. `curvature_trace_gradients` takes the third derivatives that this needs from differences of gradients.
