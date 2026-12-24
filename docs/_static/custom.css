@@ -280,3 +280,14 @@ html.dark .rgi-figure figcaption {
     padding-right: 0.5rem;
   }
 }
+
+/* Long identifiers must fit before the optional separator hints load. */
+@media (max-width: 44rem) {
+  .yue :is(p, li, dt, dd, blockquote) code:not(pre code),
+  .yue :is(p, li, dt, dd, blockquote) code span.pre:not(pre *) {
+    min-width: 0;
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
