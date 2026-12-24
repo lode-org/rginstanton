@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `RingFluctuations` holds the fluctuations about a stationary ring: its unstable direction (`unstable_mode`), its move under other forces (`shift`, `shift_width`) and its width (`spread`).
 - `LearnedSurface::covariance` gives the joint covariance of the energies and gradients of a model at a set of points. `gpridge::Model` and `WeightedSurface` answer it.
 - `RigidOrbit::log_volume_gradient`.
+- `midpoint_taylor_action`, the classical action of one frozen quadratic potential over a single imaginary-time segment, including a constant gradient and a negative mode short of its first caustic.
 
 ### Fixed
 

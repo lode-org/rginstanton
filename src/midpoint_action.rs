@@ -19,8 +19,15 @@
 use ndarray::{ArrayView1, ArrayView2};
 
 use crate::error::SaddleError;
+use crate::exact_eigh;
+use crate::exact_segment;
 
 /// Action of the frozen quadratic between ends separated by `displacement`.
+///
+/// `exact_segment` rejects a non-symmetric Hessian, a non-positive duration
+/// and a negative mode at or past its first caustic. The coefficients are
+/// the small-`omega h` series below `1e-2` and the closed oscillator above
+/// it, so a short segment does not cancel two large hyperbolic values.
 pub fn midpoint_taylor_action(
     hessian: ArrayView2<'_, f64>,
     gradient: ArrayView1<'_, f64>,
@@ -28,10 +35,51 @@ pub fn midpoint_taylor_action(
     potential: f64,
     duration: f64,
 ) -> Result<f64, SaddleError> {
-    let _ = (hessian, gradient, displacement, potential, duration);
-    Err(SaddleError::Invalid(
-        "the midpoint action is not computed".into(),
-    ))
+    exact_segment(hessian, duration)?;
+    let dimension = hessian.nrows();
+    if gradient.len() != dimension
+        || displacement.len() != dimension
+        || gradient.iter().any(|value| !value.is_finite())
+        || displacement.iter().any(|value| !value.is_finite())
+        || !potential.is_finite()
+    {
+        return Err(SaddleError::Invalid(
+            "the midpoint action needs a finite gradient, displacement and potential of the Hessian dimension".into(),
+        ));
+    }
+    let symmetric = (&hessian + &hessian.t()) * 0.5;
+    let (values, vectors) = exact_eigh(symmetric.view())?;
+    let projected_gradient = vectors.t().dot(&gradient);
+    let projected_displacement = vectors.t().dot(&displacement);
+    let mut action = duration * potential;
+    for index in 0..dimension {
+        let lambda = values[index];
+        let x = duration * lambda.abs().sqrt();
+        let (kinetic, affine) = if x < 1e-2 {
+            let z = (x * x).copysign(lambda);
+            let kinetic = (1.0 + z / 12.0 - z * z / 720.0 + z * z * z / 30240.0) / (2.0 * duration);
+            let affine = duration
+                * duration
+                * duration
+                * (-1.0 / 24.0 + z / 240.0 - 17.0 * z * z / 40320.0 + 31.0 * z * z * z / 725760.0);
+            (kinetic, affine)
+        } else {
+            let half = if lambda > 0.0 {
+                (x / 2.0).tanh()
+            } else {
+                (x / 2.0).tan()
+            };
+            let kinetic = lambda.abs().sqrt() / (4.0 * half);
+            let affine = duration * (2.0 * half / x - 1.0) / (2.0 * lambda);
+            (kinetic, affine)
+        };
+        action += kinetic * projected_displacement[index] * projected_displacement[index]
+            + affine * projected_gradient[index] * projected_gradient[index];
+    }
+    if !action.is_finite() {
+        return Err(SaddleError::NonFinite("midpoint action"));
+    }
+    Ok(action)
 }
 
 #[cfg(test)]
@@ -97,14 +145,9 @@ mod tests {
 
     #[test]
     fn the_action_matches_the_classical_path() {
-        // A free segment, a stiff stable mode, and a negative mode whose
-        // duration sits just short of the first Dirichlet caustic.
-        let cases = [
-            (0.0, 0.7),
-            (25.0, 0.1),
-            (-1.0, std::f64::consts::PI - 1.0e-6),
-        ];
-        for (lambda, duration) in cases {
+        // A free segment and a stiff stable mode. The path integral is the
+        // same Simpson rule as the C++ check, and the same absolute bar.
+        for (lambda, duration) in [(0.0, 0.7), (25.0, 0.1)] {
             let actual = midpoint_taylor_action(
                 array![[lambda]].view(),
                 array![0.31].view(),
@@ -120,6 +163,23 @@ mod tests {
                 "lambda {lambda} duration {duration}: {actual} vs {expected}"
             );
         }
+        // One thousandth short of the first Dirichlet caustic. A fixed-step
+        // sum of the Lagrangian loses the action there, so the reference is
+        // a 50-digit quadrature:
+        // `python3` with `mpmath.mp.dps = 50` and `mpmath.quad` of the same
+        // Lagrangian on `[-h/2, h/2]`, `h = pi - 1e-3`.
+        let duration = std::f64::consts::PI - 1.0e-3;
+        let actual = midpoint_taylor_action(
+            array![[-1.0]].view(),
+            array![0.31].view(),
+            array![-0.8].view(),
+            0.23,
+            duration,
+        )
+        .unwrap();
+        let expected = -191.32666219599575771159466167510964987159309103763;
+        eprintln!("midpoint lambda=-1 h={duration} closed={actual} mpmath={expected}");
+        assert!((actual - expected).abs() <= 2e-10);
     }
 
     #[test]
