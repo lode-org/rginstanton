@@ -73,7 +73,7 @@ pub(crate) fn project_rigid(
     aligned: ArrayView1<f64>,
     metric: &MassMetric,
     atoms: usize,
-) {
+) -> Result<(), SaddleError> {
     let masses: Vec<f64> = (0..atoms)
         .map(|atom| {
             let root = metric.sqrt_at(3 * atom);
@@ -84,8 +84,11 @@ pub(crate) fn project_rigid(
         let mut request = RigidRequest::cartesian(positions, RigidMode::TranslationRotation);
         request.masses = Some(&masses);
         request.mass_weighted_coords = true;
-        RigidWorkspace::new().project(values, &request);
+        RigidWorkspace::new()
+            .project(values, &request)
+            .map_err(|error| SaddleError::Solver(format!("rigid projection: {error}")))?;
     }
+    Ok(())
 }
 
 /// Rotate a mass-weighted force back to the stored orientation and remove
@@ -97,8 +100,8 @@ pub(crate) fn restore_force(
     aligned: ArrayView1<f64>,
     metric: &MassMetric,
     atoms: usize,
-) {
-    project_rigid(force, aligned, metric, atoms);
+) -> Result<(), SaddleError> {
+    project_rigid(force, aligned, metric, atoms)?;
     let mut rotated = Array1::zeros(force.len());
     for atom in 0..atoms {
         let f = [force[3 * atom], force[3 * atom + 1], force[3 * atom + 2]];
@@ -111,6 +114,7 @@ pub(crate) fn restore_force(
         }
     }
     *force = rotated;
+    Ok(())
 }
 
 fn align_to_reference(
@@ -186,7 +190,7 @@ mod tests {
             rotation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
         };
         let scale = force.dot(&force).sqrt();
-        restore_force(&mut force, &identity, aligned.view(), &metric, 4);
+        restore_force(&mut force, &identity, aligned.view(), &metric, 4).unwrap();
         let body = RigidMotion::Molecule(metric).orbit(&[aligned]).unwrap();
         for mode in body.directions.columns() {
             assert!(
