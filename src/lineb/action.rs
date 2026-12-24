@@ -228,8 +228,8 @@ fn assemble_with(
             energies[j + 1],
         )?;
         if let (Some(atoms), Some(_)) = (masses.atoms, &placements) {
-            align::project_rigid(&mut g, aligned.row(j), masses.metric(), atoms);
-            align::project_rigid(&mut tangent, aligned.row(j), masses.metric(), atoms);
+            align::project_rigid(&mut g, aligned.row(j), masses.metric(), atoms)?;
+            align::project_rigid(&mut tangent, aligned.row(j), masses.metric(), atoms)?;
             let t_norm = l2(tangent.view());
             if t_norm <= 0.0 || !t_norm.is_finite() {
                 return Err(SaddleError::Invalid(
@@ -273,7 +273,7 @@ fn assemble_with(
     if let (Some(atoms), Some(placements)) = (masses.atoms, &placements) {
         for (i, placement) in placements.iter().enumerate() {
             let mut row = drive.row(i).to_owned();
-            align::restore_force(&mut row, placement, aligned.row(i), masses.metric(), atoms);
+            align::restore_force(&mut row, placement, aligned.row(i), masses.metric(), atoms)?;
             drive.row_mut(i).assign(&row);
         }
     }

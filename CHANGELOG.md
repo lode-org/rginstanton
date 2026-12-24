@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** require `rgsaddle` 3 and `rgmin` 2, which bring `linkcell` 0.8 and `minimage` 0.3. The modules and types that this crate re-exports from `rgsaddle`, the optimizer of `LinebConfig` and the types of `rgmin::laplace_quad` are those of these versions. The logarithms and errors of `goswami_thermal_factor` change by at most 1e-15.
 - Require `rgsafemath-core` 0.11, whose logarithms have smaller errors. The exponents and factors of `goswami_factor` change by at most 5e-15. In the examples, the rates of rings and arcs, the action of a path at a fixed energy, and the thermal factors keep all their digits.
 
 ### Fixed

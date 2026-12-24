@@ -31,8 +31,8 @@ pkg-config = { version = "0.3", optional = true }
 [dependencies]
 serde_json = { version = "1", optional = true }
 rgpot-core = { version = "3.8", default-features = false, features = ["engine"], optional = true }
-rgsaddle = { version = "2.1.0", default-features = false }
-rgmin = "1.7.0"
+rgsaddle = { version = "3", default-features = false }
+rgmin = "2"
 ndarray = "0.17"
 rgsafemath-core = { version = "0.11", features = ["ndarray"] }
 gauss-jacobi-quad = { version = "0.6", optional = true }
