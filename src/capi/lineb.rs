@@ -1413,7 +1413,9 @@ unsafe fn solve_inner(
     };
     #[cfg(feature = "gpridge")]
     if let Some(settings) = settings {
-        let (numbers, fixed, fixed_x) = environment.expect("checked GPRidge environment");
+        let Some((numbers, fixed, fixed_x)) = environment else {
+            return fail(&SaddleError::Invalid("missing GPRidge environment".into()));
+        };
         let seed_requests = cs.callback.rows.load(std::sync::atomic::Ordering::Relaxed);
         if let Err(e) = session.propose_gpridge(
             &cs,

@@ -1367,9 +1367,11 @@ impl LinebSession {
                 let delta = &trial.weighted - &self.weighted;
                 let admitted = if max_outer == 1 && settings.trust_radius.is_none() {
                     let flat = delta.as_standard_layout();
-                    self.cap.admits(ArrayView1::from(
-                        flat.as_slice().expect("contiguous band displacement"),
-                    ))
+                    let slice: std::borrow::Cow<'_, [f64]> = match flat.as_slice() {
+                        Some(slice) => std::borrow::Cow::Borrowed(slice),
+                        None => std::borrow::Cow::Owned(flat.iter().copied().collect()),
+                    };
+                    self.cap.admits(ArrayView1::from(slice.as_ref()))
                 } else {
                     max_image_move(&trial.weighted, &self.weighted) <= per_image_trust
                 };
@@ -1393,13 +1395,11 @@ impl LinebSession {
 
             // Selective OIE acquisition when requested, surrogate has not yet
             // settled to tolerance, and more outer passes remain.
-            let do_full_audit = !matches!(
-                oie_batch,
-                Some(k) if k < n_images && !surrogate_settled && outer + 1 < max_outer
-            );
+            let oie_select =
+                oie_batch.filter(|&k| k < n_images && !surrogate_settled && outer + 1 < max_outer);
 
-            if !do_full_audit {
-                let k = oie_batch.unwrap().min(n_images);
+            if let Some(k) = oie_select {
+                let k = k.min(n_images);
                 let (var_e, var_g) = model.predict_variance_batch(cand_cart.view())?;
                 let mut scores: Vec<(f64, usize)> = (0..n_images)
                     .filter(|&i| !cache.contains_key(&row_key(cand_cart.row(i))))

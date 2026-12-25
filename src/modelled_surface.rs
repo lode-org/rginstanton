@@ -310,7 +310,9 @@ where
 {
     fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
         let mut values = self.eval_batch(x.insert_axis(Axis(0)))?;
-        Ok(values.pop().expect("one value for one point"))
+        values.pop().ok_or_else(|| {
+            SaddleError::Surface("batch evaluation returned no value for one point".into())
+        })
     }
 
     fn eval_batch(&self, points: ArrayView2<f64>) -> Result<Vec<(f64, Array1<f64>)>, SaddleError> {
