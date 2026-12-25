@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A harmonic bath on a ring. `bound_response` and `bound_kernel` bound the imaginary-time kernel, `influence` evaluates the Gaussian influence functional, and `log_escape_rate` is the rate of a parabolic barrier with that bath integrated out. `discretize_drude` builds the same bath as oscillators. For friction 0.8, cutoff 2, temperature 0.35 and unit barrier frequencies, `cargo +1.89.0 test --locked --offline --release --features capi,rgpot --test harmonic_bath -- --nocapture` prints absolute gaps of `ln k` equal to 2.0191021130600006e-6, 8.268941087408166e-12, 2.6645352591003757e-15 and 8.881784197001252e-16 at 8, 16, 32 and 64 modes.
+
 ## [0.9.0] - 2026-12-24
 
 This release starts a thermal search without a guess for the path, and places an image of a fixed-energy seed with about ten surface calls instead of about eighty. The new interface is Rust only. The C interface and the Python package keep theirs.

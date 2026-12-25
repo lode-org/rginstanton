@@ -1,0 +1,41 @@
+#+TITLE: A ring coupled to a harmonic bath
+#+OPTIONS: toc:nil num:nil ^:{}
+
+A harmonic bath coupled to one coordinate can be removed before the rate is
+computed. The imaginary-time kernel at a Matsubara frequency is the Laplace
+transform of the memory friction @@rst::cite:`hanggi1987,hanggiTalknerBorkovec1990`@@.
+The influence functional of the bath is the one introduced for a dissipative
+system @@rst::cite:`caldeiraLeggett1983`@@. Above the crossover temperature the
+rate of a parabolic barrier is the classical Kramers-Grote-Hynes rate times
+the Wolynes product over those frequencies @@rst::cite:`wolynes1981,grabertWeissHanggi1984`@@.
+
+The same rate with the kernel replaced by a sum of oscillators is the system
+before the bath is integrated out. For a Drude spectral density the two
+agree to the error of the quadrature.
+
+* A worked example
+
+The barrier has =well_frequency = barrier_frequency = 1= and height 2. The
+bath is Drude with friction 0.8 and cutoff 2. The temperature is 0.35 and
+=hbar = k_B = 1=. =log_escape_rate= uses the closed kernel.
+=discretize_drude= builds 8, 16, 32 and 64 oscillators by Gauss-Legendre on
+=omega = omega_c (1 + x) / (1 - x)=, and =log_escape_rate_with_kernel= uses
+their sum. The test =eight_to_sixty_four_modes_approach_the_integrated_rate=
+runs this comparison.
+
+#+begin_src sh
+cargo test --locked --release --features capi,rgpot --test harmonic_bath eight_to_sixty_four -- --nocapture
+#+end_src
+
+The command prints the absolute gaps of =ln k=. On the run
+=cargo +1.89.0 test --locked --offline --release --features capi,rgpot --test harmonic_bath -- --nocapture=
+they are =2.0191021130600006e-6=, =8.268941087408166e-12=,
+=2.6645352591003757e-15= and =8.881784197001252e-16= at 8, 16, 32 and 64 modes.
+Each gap is smaller than the one with half as many modes. The same test checks
+that the Schur complement of the explicit oscillators equals their sum.
+
+An ohmic spectral density, =J(omega) = eta omega=, makes the reorganization
+integral diverge, so =MemoryFriction::kernel= and =discretize_drude= refuse
+it. The crossover and the Wolynes product still evaluate the friction at
+finite Matsubara frequencies, where it is finite. A negative friction, a
+cutoff of zero, or an oscillator of frequency zero is refused as well.

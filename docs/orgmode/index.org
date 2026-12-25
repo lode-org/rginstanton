@@ -41,6 +41,8 @@ example, follow the [[file:lineb.org][LI-NEB tutorial]] for a full
 calculation, or read [[file:theory.org][Theory and comparison]] for what the
 path search finds and how it compares with ring-polymer instanton codes.
 [[file:thermal.org][Instantons at a fixed temperature]] covers the closed paths.
+[[file:bath.org][A ring coupled to a harmonic bath]] removes a harmonic bath
+from the rate.
 
 * Why rginstanton
 
