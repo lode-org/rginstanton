@@ -10,6 +10,11 @@
 //! difference `(V_top − E) τ − W` keeps only what is not parabolic. Separate
 //! sums for `W` and `τ` leave their quadrature errors in it, which outweigh
 //! it near the top.
+//!
+//! A band can end above `E`, where `σ` is not zero. The term `½ s σ` that this
+//! leaves is not added: it belongs to the difference for the piece of path, and
+//! would give a parabola a weight. The integral without it is that of the
+//! whole orbit less the short piece beyond the band.
 
 use super::{Curve, Sample, end_rate};
 use crate::lineb::action::l2;
@@ -32,9 +37,21 @@ impl Node {
 
     /// A node of an end chord, with weight `weight` in `u`.
     pub(super) fn end(sample: &Sample, u: f64, from_start: bool, weight: f64) -> Self {
-        // A node without a rate makes the sums non-finite, and `Shape::new`
-        // then returns `None`. The action alone does not need the rate.
-        let rate = end_rate(sample, u, from_start).unwrap_or(f64::NAN);
+        let rise = if from_start {
+            sample.slope
+        } else {
+            -sample.slope
+        };
+        let rate = if u <= 0.0 && rise > 0.0 {
+            // The turning-point limit, also when the band ends a little above
+            // `E`. The rate falls to 0 there only within a layer that is much
+            // thinner than the first panel, and the orbit goes on to `V = E`.
+            2.0 * sample.speed / (2.0 * rise).sqrt()
+        } else {
+            // A node without a rate makes the sums non-finite, and `Shape::new`
+            // then returns `None`. The action alone does not need the rate.
+            end_rate(sample, u, from_start).unwrap_or(f64::NAN)
+        };
         Self::with_duration(sample, weight * rate)
     }
 
