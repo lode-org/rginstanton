@@ -20,6 +20,11 @@ This release starts a thermal search without a guess for the path, and places an
 - The crate needs `rgsaddle` 3.2, `rgmin` 2.2.1 and `rgsafemath-core` 0.12.
 - `fixed_energy_mep_seed` finds the images of its branches with about ten surface calls each, where it took about eighty. The first step of an energy slice is the one a straight slope needs, and the crossing is the root of `rgmin::root::brent`. Where the straight line to the next level reaches it, the image is the same to rounding error. Where a valley bends, a branch turns at other points.
 
+### Fixed
+
+- `goswami_factor` keeps the anharmonic shift for every energy above the reactant energy. It returned a shift of 0 when `alpha_e` was below about 1.8e-12, where the exact shift of a barrier `cos^2 s` at an energy of 1e-14 is about 48. The transmission there was too large by that exponent.
+- `goswami_factor` keeps the digits of the shift on a very thin barrier, with an action far below `hbar`. The error was 0.013 at an action of 4e-8 `hbar`.
+
 ## [0.8.0] - 2026-12-24
 
 This release moves to `rgsaddle` 3 and `rgmin` 2, so a program that links them next to this crate has one copy of each. It also gives the error of a rate: how the rate through a ring changes with the surface, and how uncertain it is on a learned one. The new interface is Rust only. The C interface and the Python package keep theirs.

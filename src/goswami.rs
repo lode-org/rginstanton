@@ -717,8 +717,9 @@ pub fn goswami_factor(input: &GoswamiInput) -> Result<GoswamiFactor, SaddleError
                 exact_sum_f64(&[d_minus_2b0, cosh_tail, sinh_tail])
             } else {
                 // Thin-barrier analytic continuation: cosh(½ √(4 b_0² − π²))
-                // becomes cos(½ √(π² − 4 b_0²)) when 4 b_0² < π².
-                let c = (0.5 * (-disc).sqrt()).cos();
+                // becomes cos(½ √(π² − 4 b_0²)) when 4 b_0² < π². The sine of the
+                // complement keeps its digits as b_0 → 0, where the cosine cancels.
+                let c = (2.0 * b0 * b0 / (std::f64::consts::PI + (-disc).sqrt())).sin();
                 if c <= 0.0 {
                     return Err(SaddleError::Invalid(
                         "thin-barrier Eckart continuation encountered non-positive cosine".into(),
@@ -1087,6 +1088,20 @@ mod tests {
             let input = GoswamiInput::new(energy, 1.0, 0.0, action, half_period, 1.0);
             let got = goswami_factor(&input).unwrap().delta_sigma_dunham;
             assert!((got - shift).abs() < 3e-14, "{energy:e}: {got} vs {shift}");
+        }
+    }
+
+    #[test]
+    fn goswami_factor_keeps_its_digits_on_a_very_thin_barrier() {
+        // Shifts from mpmath at 80 digits. b_0 goes from 0.4 to 4e-8.
+        for (hbar, shift) in [
+            (1.0, 29.246_054_842_095_177),
+            (1e3, 18.806_920_067_693_217),
+            (1e7, 4.070_720_661_920_594_6),
+        ] {
+            let input = GoswamiInput::new(1e-10, 1.0, 0.0, 0.4, 2.0, hbar);
+            let got = goswami_factor(&input).unwrap().delta_sigma_dunham;
+            assert!((got - shift).abs() < 3e-14, "{hbar:e}: {got} vs {shift}");
         }
     }
 
