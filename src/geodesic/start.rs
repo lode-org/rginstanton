@@ -407,8 +407,9 @@ fn entrance_on_sphere(
     radius: f64,
     maximum_step: f64,
 ) -> Result<Vec<Array1<f64>>, SaddleError> {
+    let on_sphere = |distance: f64| (distance - radius).abs() <= radius * 1e-12;
     let first = norm(path[0].view());
-    if (first - radius).abs() <= radius * 1e-12 {
+    if on_sphere(first) {
         return Ok(path.to_vec());
     }
     if first > radius {
@@ -430,7 +431,12 @@ fn entrance_on_sphere(
             "The harmonic entrance lies beyond the fixed-energy seed".into(),
         ));
     }
-    // The link starts inside the sphere and ends on it or outside, so
+    // An image on the sphere is the entrance. A second one at the same place
+    // would leave a link without length.
+    if on_sphere(norm(path[cross].view())) {
+        return at_least_three(path[cross..].to_vec());
+    }
+    // The link starts inside the sphere and ends outside, so
     // `|left + t step| = radius` has one root in the unit interval. Either form
     // of it adds two terms of one sign.
     let left = &path[cross - 1];
@@ -453,12 +459,16 @@ fn entrance_on_sphere(
     let mut out = Vec::with_capacity(path.len() - cross + 1);
     out.push(hit);
     out.extend(path[cross..].iter().cloned());
-    if out.len() < 3 {
+    at_least_three(out)
+}
+
+fn at_least_three(path: Vec<Array1<f64>>) -> Result<Vec<Array1<f64>>, SaddleError> {
+    if path.len() < 3 {
         return Err(SaddleError::Invalid(
             "The harmonic entrance leaves fewer than three geodesic nodes".into(),
         ));
     }
-    Ok(out)
+    Ok(path)
 }
 
 fn native_geodesic<S: PathSurface + ?Sized>(
@@ -523,5 +533,27 @@ impl<S: PathSurface + ?Sized> PathSurface for Shifted<'_, S> {
             row += &self.origin;
         }
         self.surface.search_hessians(shifted.view())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ndarray::array;
+
+    use super::{entrance_on_sphere, regrid_geodesic_path};
+
+    #[test]
+    fn an_image_on_the_entrance_sphere_is_the_first_image() {
+        let path = [array![0.1], array![0.3], array![0.5], array![0.7]];
+        for radius in [0.3, 0.3 * (1.0 - f64::EPSILON)] {
+            let cut = entrance_on_sphere(&path, radius, 1.0).unwrap();
+            assert_eq!(cut, path[1..], "{radius}");
+            regrid_geodesic_path(&cut, &[1.0; 4]).unwrap();
+        }
+        let refused = entrance_on_sphere(&path, 0.5, 1.0).unwrap_err();
+        assert!(
+            refused.to_string().contains("fewer than three"),
+            "{refused}"
+        );
     }
 }
