@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The crate needs `rgsaddle` 3.2, `rgmin` 2.2.1 and `rgsafemath-core` 0.12.
+- `fixed_energy_mep_seed` finds the images of its branches with about ten surface calls each, where it took about eighty. The first step of an energy slice is the one a straight slope needs, and the crossing is the root of `rgmin::root::brent`. Where the straight line to the next level reaches it, the image is the same to rounding error. Where a valley bends, a branch turns at other points.
 
 ## [0.8.0] - 2026-12-24
 

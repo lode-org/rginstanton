@@ -135,11 +135,11 @@ More images close that gap, and ~LineNebAction::LinearPotential~ closes most of 
 
 * Step by step
 ** 1. Seed the band
-~fixed_energy_mep_seed~ starts from the saddle and its unstable mode. Each branch follows the mass-scaled force down from the saddle, places images at equal energy drops by bracketing, and both branches are resampled to equal arc length. The returned band has ~images~ rows in physical coordinates, and both of its ends lie on =V = E=.
+~fixed_energy_mep_seed~ starts from the saddle and its unstable mode. Each branch follows the mass-scaled force down from the saddle, places images at equal energy drops by a bracketed root search, and both branches are resampled to equal arc length. The returned band has ~images~ rows in physical coordinates, and both of its ends lie on =V = E=.
 
 ~FixedEnergySeed~ is non-exhaustive: build it with ~Default~ and ~with_saddle_energy~, ~with_target_energy~, ~with_images~, and ~with_max_evaluations~. The default energies are equal and are refused until both are set. A spent budget is ~SaddleError::Invalid~ with a message that starts =work budget exhausted=.
 
-The opening step off the saddle, and the first bracket of each energy slice, is the square root of machine epsilon times a distance along the path. The opening step uses the distance from the saddle, along the mode of that branch, at which the energy has fallen by a tenth of the first energy drop or rises again. A slice uses the distance between the last two images already placed on its branch. Both are measured on the surface in mass-scaled coordinates, so translating the saddle and the surface together leaves the seed unchanged, and a change of length unit scales the step with the coordinates. The step is fixed for a given saddle, mode, masses, and ~FixedEnergySeed~.
+The opening step off the saddle is the square root of machine epsilon times the distance from the saddle, along the mode of that branch, at which the energy has fallen by a tenth of the first energy drop or rises again. The first step of an energy slice is the one a straight slope needs to reach its level, and at most the distance between the last two images already placed on its branch. Both are measured on the surface in mass-scaled coordinates, so translating the saddle and the surface together leaves the seed unchanged, and a change of length unit scales the steps with the coordinates. The seed is fixed for a given saddle, mode, masses, and ~FixedEnergySeed~.
 
 A branch stays in a valley that bends. When the energy along a line rises again above the next level, the branch turns to the force at the last point before the rise and goes on from there. A mode along which the energy does not fall is ~SaddleError::Invalid~.
 
