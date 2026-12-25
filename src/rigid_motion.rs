@@ -147,7 +147,8 @@ impl RigidMotion {
             }
         }
         let columns: Vec<_> = generators.iter().map(|g| g.view()).collect();
-        let columns = stack(Axis(1), &columns).expect("generators of one length");
+        let columns = stack(Axis(1), &columns)
+            .map_err(|_| SaddleError::Shape("rigid generators differ in length".into()))?;
         let (directions, spanned) = orthonormalized(columns.view())?;
         Ok(RigidOrbit {
             directions,

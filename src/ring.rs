@@ -278,9 +278,11 @@ impl RingAction {
     /// The derivative in the nodes of a function with the derivatives
     /// `at_points` in the points.
     fn nodal_derivative(&self, mut at_points: Vec<Array1<f64>>) -> Vec<Array1<f64>> {
-        if let Some(twist) = self.twist() {
-            let end = at_points.pop().expect("one value for each point");
-            at_points[0] += &twist.t().dot(&end);
+        if let Some(twist) = self.twist()
+            && let Some(end) = at_points.pop()
+            && let Some(first) = at_points.first_mut()
+        {
+            *first += &twist.t().dot(&end);
         }
         at_points
     }

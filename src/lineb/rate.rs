@@ -538,7 +538,9 @@ pub fn hqtst_rate_ward_interpolated_hessian_supports<S: PointSurface>(
 fn validate_support_indices(support_indices: &[usize], n_images: usize) -> Result<(), SaddleError> {
     if support_indices.len() < 2
         || support_indices[0] != 0
-        || *support_indices.last().unwrap() + 1 != n_images
+        || support_indices
+            .last()
+            .is_none_or(|&last| last + 1 != n_images)
         || support_indices.windows(2).any(|w| w[1] <= w[0])
     {
         return Err(SaddleError::Invalid(

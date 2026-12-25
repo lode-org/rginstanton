@@ -7,6 +7,7 @@ mod bands;
 mod determinants;
 #[path = "../common/gaussian_process.rs"]
 mod gaussian_process;
+mod geodesics;
 mod gp;
 mod paths;
 mod rates;

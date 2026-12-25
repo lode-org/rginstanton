@@ -1,288 +1,76 @@
-name: Publish distributions
+name: release
+
+# PyPI and crates.io know this file as the publisher of rginstanton, with the environments
+# `pypi` and `crates-io`. A run on a branch builds and tests the distributions and uploads
+# nothing.
 on:
   push:
-    tags: ['v*']
+    tags: ["v*"]
   workflow_dispatch:
-    inputs:
-      tag:
-        description: Version tag to verify
-        required: true
-        type: string
-      verified_run:
-        description: Successful staging run for this tag to publish to PyPI
-        required: false
-        type: string
-      crate_run:
-        description: Run for this tag whose tested crate to publish to crates.io
-        required: false
-        type: string
-  release:
-    types: [published]
 
 permissions:
   contents: read
 
-concurrency:
-  group: distribute-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
-  build:
-    if: ${{ !inputs.verified_run && !inputs.crate_run }}
-    uses: ./.github/workflows/ci.yml
+  tag:
+    if: github.ref_type == 'tag'
+    uses: stackhands/.github/.github/workflows/release-tag.yml@77b2459c70fae932514bb7d581046b78b79a94bc # main
 
-  stage:
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      actions: read
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Find staged distributions for the release tag
-        if: github.event_name == 'release'
-        id: tagged
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          sha=$(git rev-parse HEAD)
-          find_run() {
-            gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs" \
-              -f event="$1" -f status=success -f branch="$GITHUB_REF_NAME" -f head_sha="$sha" \
-              --jq 'first(.workflow_runs[] | select(.head_repository.full_name == .repository.full_name) | .id) // empty'
-          }
-          run=$(find_run push)
-          run=${run:-$(find_run workflow_dispatch)}
-          echo "run=$run" >> "$GITHUB_OUTPUT"
-      - name: Restore the distributions tested on the tag
-        if: steps.tagged.outputs.run != ''
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: verified-distributions
-          github-token: ${{ github.token }}
-          run-id: ${{ steps.tagged.outputs.run }}
-          path: staging
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: steps.tagged.outputs.run == ''
-        with:
-          pattern: rginstanton-*
-          path: artifacts
-      - run: python3 scripts/stage_release.py "$EXPECTED_TAG" artifacts staging
-        if: steps.tagged.outputs.run == ''
-        env:
-          EXPECTED_TAG: ${{ inputs.tag || github.ref_name }}
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: verified-distributions
-          path: staging/
-          if-no-files-found: error
-          overwrite: true
+  wheels:
+    uses: stackhands/.github/.github/workflows/wheels.yml@77b2459c70fae932514bb7d581046b78b79a94bc # main
+    with:
+      systems: linux-x86_64 macos-arm64 windows-x86_64
+      from-sdist: true
 
-  assets:
-    if: github.event_name == 'release'
-    needs: stage
+  publish:
+    needs: wheels
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: verified-distributions
-          path: staging
-      - name: Attach missing distributions and verify existing digests
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          version=${GITHUB_REF_NAME#v}
-          status=$(curl -sS --retry 3 -o registry.json -w '%{http_code}' "https://pypi.org/pypi/rginstanton/$version/json")
-          case "$status" in
-            200)
-              jq -er '.urls[] | [.digests.sha256, .filename] | join("  ")' registry.json > registry.sha256
-              (cd staging/python && sha256sum --check ../../registry.sha256)
-              ;;
-            404) ;;
-            *) echo "PyPI returned HTTP $status" >&2; exit 1 ;;
-          esac
-          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME" > assets.json
-          (cd staging && sha256sum *.crate && cd python && sha256sum *.whl *.tar.gz) | LC_ALL=C sort -k2 > staging/SHA256SUMS
-          for file in staging/*.crate staging/python/* staging/SHA256SUMS; do
-            name=$(basename "$file")
-            if jq -e --arg name "$name" '.assets[] | select(.name == $name)' assets.json > existing.json; then
-              digest=$(sha256sum "$file" | cut -d' ' -f1)
-              jq -e --arg digest "sha256:$digest" '.digest == $digest' existing.json
-            else
-              gh release upload "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" "$file"
-            fi
-          done
-
-  pypi:
-    needs: [stage, assets, verify_run]
-    if: >-
-      always() && !cancelled() &&
-      (needs.assets.result == 'success' || needs.verify_run.result == 'success' ||
-       (github.event_name == 'push' && needs.stage.result == 'success'))
-    runs-on: ubuntu-latest
+    timeout-minutes: 15
     environment: pypi
     permissions:
+      contents: read
       id-token: write
-      actions: read
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: verified-distributions
-          path: staging
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.verified_run || github.run_id }}
-      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
-          packages-dir: staging/python
           skip-existing: true
+      - uses: stackhands/.github/.github/actions/verify-pypi@77b2459c70fae932514bb7d581046b78b79a94bc # main
 
-      - name: Verify published file digests
-        env:
-          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-        run: |
-          version=${RELEASE_TAG#v}
-          cd staging/python
-          export LC_ALL=C
-          sha256sum *.whl *.tar.gz | sort > expected.sha256
-          for attempt in {1..12}; do
-            if curl -fsS "https://pypi.org/pypi/rginstanton/$version/json" -o published.json &&
-              jq -r '.urls[] | [.digests.sha256, .filename] | join("  ")' published.json > registry.sha256 &&
-              sort registry.sha256 > registry.names &&
-              comm -23 expected.sha256 registry.names > missing.sha256 &&
-              [[ ! -s missing.sha256 ]]; then
-              exit 0
-            fi
-            sleep 5
-          done
-          echo "PyPI is missing the following filename and digest pairs:" >&2
-          if [[ -f missing.sha256 ]]; then cat missing.sha256 >&2; fi
-          exit 1
-
-  verify_run:
-    if: ${{ inputs.verified_run != '' }}
-    runs-on: ubuntu-latest
-    permissions:
-      actions: read
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: refs/tags/${{ inputs.tag }}
-          persist-credentials: false
-      - name: Verify the staging workflow, repository and tagged commit
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SOURCE_RUN: ${{ inputs.verified_run }}
-          TAG: ${{ inputs.tag }}
-        run: |
-          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$SOURCE_RUN" =~ ^[0-9]+$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" |
-            jq -e --arg sha "$(git rev-parse HEAD)" --arg repo "$GITHUB_REPOSITORY" --arg tag "$TAG" '
-              .path == ".github/workflows/release.yml" and .event == "workflow_dispatch" and
-              .head_repository.full_name == $repo and .head_branch == $tag and
-              .head_sha == $sha and .conclusion == "success"'
-
-  # The crate does not depend on the wheels. When one of their runners is
-  # missing, it can go first, from the job that has tested it.
-  verify_crate:
-    if: ${{ inputs.crate_run != '' }}
-    runs-on: ubuntu-latest
-    permissions:
-      actions: read
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: refs/tags/${{ inputs.tag }}
-          persist-credentials: false
-      - name: Verify the workflow, repository, tagged commit and tests of the crate
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SOURCE_RUN: ${{ inputs.crate_run }}
-          TAG: ${{ inputs.tag }}
-        run: |
-          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$SOURCE_RUN" =~ ^[0-9]+$ ]]
-          run="repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN"
-          gh api "$run" |
-            jq -e --arg sha "$(git rev-parse HEAD)" --arg repo "$GITHUB_REPOSITORY" --arg tag "$TAG" '
-              .path == ".github/workflows/release.yml" and
-              (.event == "push" or .event == "workflow_dispatch") and
-              .head_repository.full_name == $repo and .head_branch == $tag and
-              .head_sha == $sha'
-          gh api --paginate "$run/jobs?filter=all" |
-            jq -es 'any(.[].jobs[]; .name == "build / native" and .conclusion == "success")'
-
+  # The crate does not wait for the wheels, whose runners are sometimes missing. The token is
+  # for a crate that crates.io does not know yet.
   crates:
-    needs: [stage, assets, verify_crate]
-    if: >-
-      always() && !cancelled() &&
-      (needs.assets.result == 'success' || needs.verify_crate.result == 'success' ||
-       (github.event_name == 'push' && needs.stage.result == 'success'))
+    needs: tag
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     environment: crates-io
     permissions:
-      actions: read
       contents: read
       id-token: write
-    env:
-      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/tags/${{ inputs.tag || github.ref_name }}
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: stackhands/.github/.github/actions/publish-crates@77b2459c70fae932514bb7d581046b78b79a94bc # main
         with:
-          name: ${{ inputs.crate_run && 'rginstanton-crate' || 'verified-distributions' }}
-          path: ${{ runner.temp }}/verified
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.crate_run || github.run_id }}
-      - name: Check the registry version against the release asset
-        id: registry
-        run: |
-          version=${RELEASE_TAG#v}
-          crate="rginstanton-$version.crate"
-          digest=$(sha256sum "$RUNNER_TEMP/verified/$crate" | cut -d' ' -f1)
-          url="https://crates.io/api/v1/crates/rginstanton/$version"
-          status=$(curl -sS --retry 3 -o "$RUNNER_TEMP/crate.json" -w '%{http_code}' -A 'rginstanton release' "$url")
-          case "$status" in
-            200) jq -e --arg digest "$digest" '.version.checksum == $digest' "$RUNNER_TEMP/crate.json" ;;
-            404) echo 'publish=true' >> "$GITHUB_OUTPUT" ;;
-            *) echo "crates.io returned HTTP $status" >&2; exit 1 ;;
-          esac
-      - if: steps.registry.outputs.publish == 'true'
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-      - name: Compare the local Cargo archive with the release asset
-        if: steps.registry.outputs.publish == 'true'
-        run: |
-          crate="rginstanton-${RELEASE_TAG#v}.crate"
-          cargo package --locked
-          cmp "target/package/$crate" "$RUNNER_TEMP/verified/$crate"
-      - name: Select registry authentication
-        id: credential
-        if: steps.registry.outputs.publish == 'true'
-        env:
-          FIRST_RELEASE_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: |
-          if [ -z "$FIRST_RELEASE_TOKEN" ]; then
-            echo 'trusted=true' >> "$GITHUB_OUTPUT"
-          fi
-      - name: Obtain a short-lived registry credential
-        if: steps.credential.outputs.trusted == 'true'
-        uses: rust-lang/crates-io-auth-action@c6f97d42243bad5fab37ca0427f495c86d5b1a18
-        id: auth
-      - name: Publish and verify the tagged crate
-        if: steps.registry.outputs.publish == 'true'
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}
-        run: |
-          version=${RELEASE_TAG#v}
-          digest=$(sha256sum "$RUNNER_TEMP/verified/rginstanton-$version.crate" | cut -d' ' -f1)
-          cargo publish --locked
-          curl -fsS --retry 5 --retry-all-errors -A 'rginstanton release' \
-            "https://crates.io/api/v1/crates/rginstanton/$version" -o "$RUNNER_TEMP/crate.json"
-          jq -e --arg digest "$digest" '.version.checksum == $digest' "$RUNNER_TEMP/crate.json"
+          crates: rginstanton
+          token: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+
+  release:
+    needs: wheels
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: stackhands/.github/.github/actions/release@77b2459c70fae932514bb7d581046b78b79a94bc # main
+        with:
+          artifacts: 'dist-*'

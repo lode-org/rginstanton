@@ -3,7 +3,8 @@
 use super::*;
 use crate::lineb::LinebTurning;
 
-/// Integrate the action on the same Simpson grid as the quadrature clock.
+/// Integrate the action and the shape on the same Simpson grid as the
+/// quadrature clock.
 /// The force-interpolated period needs no adaptive endpoint time integral.
 pub(in crate::lineb) fn action_only<S: PointSurface>(
     surface: &S,
@@ -11,7 +12,7 @@ pub(in crate::lineb) fn action_only<S: PointSurface>(
     curve: &Curve,
     energy: f64,
     pairs: usize,
-) -> Result<f64, SaddleError> {
+) -> Result<(f64, Option<Shape>), SaddleError> {
     let level = Level {
         surface,
         masses,
@@ -19,10 +20,11 @@ pub(in crate::lineb) fn action_only<S: PointSurface>(
         energy,
     };
     let mut action = 0.;
+    let mut nodes = Vec::new();
     for (j, bounds) in curve.knots.windows(2).enumerate() {
         let (a, b) = (bounds[0], bounds[1]);
         if j == 0 || j + 2 == curve.knots.len() {
-            action += end_action(&level, EndChord::new(a, b, j == 0)?, pairs)?;
+            action += end_action(&level, EndChord::new(a, b, j == 0)?, pairs, &mut nodes)?;
         } else {
             let n = 2 * pairs;
             let h = (b - a) / n as f64;
@@ -35,11 +37,12 @@ pub(in crate::lineb) fn action_only<S: PointSurface>(
                     ));
                 }
                 sum += simpson_weight(i, n) * v.sigma * v.speed;
+                nodes.push(Node::interior(&v, simpson_weight(i, n) * h / 3.));
             }
             action += sum * h / 3.;
         }
     }
-    Ok(action)
+    Ok((action, Shape::new(curve, nodes)))
 }
 
 /// Project +∇V onto the mass-weighted unit tangent at each image. Propagate
@@ -54,11 +57,13 @@ pub(in crate::lineb) fn force_clock<S: PointSurface>(
     let mut arc = vec![0.];
     let mut lambda = vec![0.];
     let mut image_arc = vec![0.];
+    let mut last_lambda = 0.;
+    let mut last_arc = 0.;
     let panels = 8 * pairs;
     let metric = |x| l2(curve.tangent(x).view());
     for chord in curve.knots.windows(2) {
         for i in 1..=panels {
-            let a = *lambda.last().unwrap();
+            let a = last_lambda;
             let b = if i == panels {
                 chord[1]
             } else {
@@ -68,10 +73,12 @@ pub(in crate::lineb) fn force_clock<S: PointSurface>(
             if !ds.is_finite() || ds <= 0. {
                 return Err(SaddleError::Invalid("invalid spline arc length".into()));
             }
-            arc.push(arc.last().unwrap() + ds);
+            last_arc += ds;
+            last_lambda = b;
+            arc.push(last_arc);
             lambda.push(b);
         }
-        image_arc.push(*arc.last().unwrap());
+        image_arc.push(last_arc);
     }
     let inverse = Spline::new(&arc, &lambda);
     let samples: Vec<_> = curve

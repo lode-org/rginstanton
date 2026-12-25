@@ -56,6 +56,15 @@ pub struct QuadraticPrior {
     pub hessian: Array2<f64>,
 }
 
+fn contiguous_slice<'a, D: ndarray::Dimension>(
+    array: &'a ndarray::CowArray<'_, f64, D>,
+) -> std::borrow::Cow<'a, [f64]> {
+    match array.as_slice() {
+        Some(slice) => std::borrow::Cow::Borrowed(slice),
+        None => std::borrow::Cow::Owned(array.iter().copied().collect()),
+    }
+}
+
 impl QuadraticPrior {
     pub fn new(
         reference: Array1<f64>,
@@ -96,13 +105,11 @@ impl QuadraticPrior {
         let dx_std = dx.as_standard_layout();
         let hdx_std = hdx.as_standard_layout();
         let grad_std = self.gradient.as_standard_layout();
-        let dx_slice = dx_std.as_slice().expect("contiguous displacement");
-        let hdx_slice = hdx_std
-            .as_slice()
-            .expect("contiguous Hessian-vector product");
-        let grad_slice = grad_std.as_slice().expect("contiguous prior gradient");
-        let linear = exact_dot_f64(grad_slice, dx_slice);
-        let quad = 0.5 * exact_dot_f64(dx_slice, hdx_slice);
+        let dx_slice = contiguous_slice(&dx_std);
+        let hdx_slice = contiguous_slice(&hdx_std);
+        let grad_slice = contiguous_slice(&grad_std);
+        let linear = exact_dot_f64(&grad_slice, &dx_slice);
+        let quad = 0.5 * exact_dot_f64(&dx_slice, &hdx_slice);
         let e = exact_sum_f64(&[self.energy, linear, quad]);
         let g = &self.gradient + &hdx;
         (e, g)
@@ -547,8 +554,13 @@ impl Model {
         species.dedup();
         let types = numbers
             .iter()
-            .map(|a| species.binary_search(a).expect("atom species is present") as i32)
-            .collect::<Vec<_>>();
+            .map(|a| {
+                species
+                    .binary_search(a)
+                    .map(|idx| idx as i32)
+                    .map_err(|_| SaddleError::Invalid("atom species missing from table".into()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let p = [
             settings.covariance_noise_variance,
             settings.jitter_variance,
@@ -558,7 +570,7 @@ impl Model {
         ]
         .map(|v| v.unwrap_or(f64::NAN));
         let x_std = coords.as_standard_layout();
-        let x_slice = x_std.as_slice().expect("contiguous band");
+        let x_slice = contiguous_slice(&x_std);
         let reference = [&x_slice[..dof], fixed_positions].concat();
         let prefer_cholesky = i32::from(
             settings.judged_append_sigmas.is_some()
@@ -605,7 +617,7 @@ impl Model {
         let mut archive = Archive::new();
         for (row, (energy, grad)) in coords.rows().into_iter().zip(samples.iter()) {
             let row_std = row.as_standard_layout();
-            let r_slice = row_std.as_slice().expect("contiguous geometry");
+            let r_slice = contiguous_slice(&row_std);
             let (e_target, g_target) = match &prior {
                 Some(qp) => {
                     let (eq, gq) = qp.eval(row);
@@ -614,11 +626,8 @@ impl Model {
                 None => (*energy, grad.clone()),
             };
             let g_std = g_target.as_standard_layout();
-            archive.push_unique(
-                r_slice,
-                e_target,
-                g_std.as_slice().expect("contiguous grad"),
-            );
+            let g_slice = contiguous_slice(&g_std);
+            archive.push_unique(&r_slice, e_target, &g_slice);
         }
         let k = i32::try_from(archive.len())
             .map_err(|_| SaddleError::Shape("GPRidge row count exceeds i32".into()))?;
@@ -696,7 +705,7 @@ impl Model {
                 ));
             }
             let row_std = row.as_standard_layout();
-            let r_slice = row_std.as_slice().expect("contiguous geometry");
+            let r_slice = contiguous_slice(&row_std);
             let (e_target, g_target) = match &self.prior {
                 Some(qp) => {
                     let (eq, gq) = qp.eval(row);
@@ -705,11 +714,8 @@ impl Model {
                 None => (*energy, grad.clone()),
             };
             let g_std = g_target.as_standard_layout();
-            archive.push_unique(
-                r_slice,
-                e_target,
-                g_std.as_slice().expect("contiguous grad"),
-            );
+            let g_slice = contiguous_slice(&g_std);
+            archive.push_unique(&r_slice, e_target, &g_slice);
         }
         let added = archive.len() - before;
         let selected = archive.window(self.local_window, focus_band);
@@ -960,7 +966,7 @@ impl Model {
         let n_i32 = i32::try_from(n)
             .map_err(|_| SaddleError::Shape("GPRidge variance query count exceeds i32".into()))?;
         let x_std = points.as_standard_layout();
-        let x_slice = x_std.as_slice().expect("contiguous query matrix");
+        let x_slice = contiguous_slice(&x_std);
         let mut var_e = vec![0.0; n];
         let mut var_g = vec![0.0; n * dof];
         let handle = self
@@ -1010,7 +1016,7 @@ impl Model {
         let n_i32 = i32::try_from(n)
             .map_err(|_| SaddleError::Shape("GPRidge Hessian point count exceeds i32".into()))?;
         let x_std = points.as_standard_layout();
-        let x_slice = x_std.as_slice().expect("contiguous query matrix");
+        let x_slice = contiguous_slice(&x_std);
         let stride = dof * dof;
         let mut raw = vec![0.0; n * stride];
         let handle = self
@@ -1072,10 +1078,10 @@ impl Model {
                 ));
             }
             let w_std = w.as_standard_layout();
-            a_flat.extend_from_slice(w_std.as_slice().expect("contiguous weight matrix"));
+            a_flat.extend_from_slice(&contiguous_slice(&w_std));
         }
         let x_std = points.as_standard_layout();
-        let x_slice = x_std.as_slice().expect("contiguous query matrix");
+        let x_slice = contiguous_slice(&x_std);
         let mut out = vec![0.0; n];
         let handle = self
             .handle
@@ -1112,7 +1118,7 @@ impl PointSurface for Model {
             ));
         }
         let x_std = x.as_standard_layout();
-        let x_slice = x_std.as_slice().expect("contiguous geometry");
+        let x_slice = contiguous_slice(&x_std);
         let mut e = 0.0;
         let mut g = Array1::zeros(x_slice.len());
         let handle = self
@@ -1161,7 +1167,7 @@ impl PointSurface for Model {
         let n_i32 = i32::try_from(n)
             .map_err(|_| SaddleError::Shape("GPRidge batch prediction count exceeds i32".into()))?;
         let x_std = points.as_standard_layout();
-        let x_slice = x_std.as_slice().expect("contiguous batch matrix");
+        let x_slice = contiguous_slice(&x_std);
         let mut e_out = vec![0.0; n];
         let mut g_out = vec![0.0; n * dof];
         let handle = self

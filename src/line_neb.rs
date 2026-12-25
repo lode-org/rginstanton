@@ -49,6 +49,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
+use rgmin::root::{RootError, brent};
 use rgmin::{Control, Method, Oracle, Solver};
 
 use crate::mass_metric::{MassMetric, MetricCovector, MetricPoint, MetricTangent};
@@ -1344,13 +1345,20 @@ fn energy_and_force(
     Ok((energy, force))
 }
 
+/// Evaluations [`brent`] may use for one crossing. The bracket is no wider
+/// than twice the image spacing, and a smooth surface needs about ten.
+const CROSSING_LIMIT: usize = 100;
+
 /// Descend from `q` along the mass-scaled force to the energy `target`.
 ///
-/// Each line starts along the force at its first point and doubles its step
-/// until the energy is at the target or rises again. In a curved valley the
-/// lowest point of a line can lie above the target. The descent then goes on
-/// along the force at the last point before the rise, so no step runs out of
-/// the valley. The crossing is bisected to the last bit.
+/// Each line starts along the force at its first point. Its first step is the
+/// one a straight slope needs to reach the target, and at most `spacing`, the
+/// distance of the last two images. The step doubles until the energy is at the
+/// target or rises again. In a curved valley the lowest point of a line can lie
+/// above the target. The descent then goes on along the force at a point before
+/// the rise, so no step runs out of the valley. The crossing is the root
+/// [`brent`] finds to rounding error, and the last point whose energy is not below
+/// the target is returned.
 fn energy_slice(
     surface: &impl BandSurface,
     q: ArrayView1<'_, f64>,
@@ -1360,59 +1368,77 @@ fn energy_slice(
     budget: &mut usize,
 ) -> Result<Array1<f64>, SaddleError> {
     let mut at = |q: ArrayView1<'_, f64>| energy_and_force(surface, q, metric, budget);
+    let stationary = || {
+        SaddleError::Invalid("MEP energy slice reached a stationary point above its target".into())
+    };
+    let shortest = opening_step(spacing)?;
     let mut start = q.to_owned();
     let (mut energy, mut force) = at(start.view())?;
     while energy > target {
-        let norm = force.dot(&force).sqrt();
-        if norm <= 0.0 || norm.is_nan() {
-            return Err(SaddleError::Invalid(
-                "MEP energy slice reached a stationary point above its target".into(),
-            ));
+        let slope = force.dot(&force).sqrt();
+        if slope <= 0.0 || slope.is_nan() {
+            return Err(stationary());
         }
-        let direction = &force / norm;
-        let mut lower = 0.0;
-        // Linear in the spacing of the images already placed, so a change of
-        // length unit scales the bracket with the path and a translation of
-        // the path leaves it unchanged.
-        let mut upper = opening_step(spacing)?;
+        let direction = &force / slope;
+        let mut falling = 0.0;
+        let mut rising = f64::INFINITY;
+        let mut step = ((energy - target) / slope).clamp(shortest, spacing);
         let crossed = loop {
-            let (trial_energy, trial_force) = at((&start + upper * &direction).view())?;
+            let (trial_energy, trial_force) = at((&start + step * &direction).view())?;
             if trial_energy <= target {
-                break true;
+                break Some((step, trial_energy));
             }
-            if trial_force.dot(&direction) < 0.0 {
-                break false;
+            if trial_force.dot(&direction) < 0.0 || trial_energy > energy {
+                rising = step;
+                step *= 0.5;
+                if falling > 0.0 {
+                    break None;
+                }
+                if step < shortest {
+                    return Err(stationary());
+                }
+                continue;
             }
             (energy, force) = (trial_energy, trial_force);
-            lower = upper;
-            upper += upper;
-            if !upper.is_finite() {
+            falling = step;
+            step += step;
+            if step >= rising {
+                break None;
+            }
+            if !step.is_finite() {
                 return Err(SaddleError::Invalid(
                     "MEP energy slice did not cross its target energy".into(),
                 ));
             }
         };
-        if !crossed {
-            if lower == 0.0 {
-                return Err(SaddleError::Invalid(
-                    "MEP energy slice reached a stationary point above its target".into(),
-                ));
-            }
-            start = start + lower * direction;
+        let Some((past, energy_past)) = crossed else {
+            start = start + falling * direction;
             continue;
-        }
-        loop {
-            let middle = lower + 0.5 * (upper - lower);
-            if middle == lower || middle == upper {
-                break;
-            }
-            if at((&start + middle * &direction).view())?.0 > target {
-                lower = middle;
-            } else {
-                upper = middle;
-            }
-        }
-        return Ok(start + lower * direction);
+        };
+        let ends = [(falling, energy), (past, energy_past)];
+        let mut above = falling;
+        let crossing = brent(
+            |step| {
+                let energy = match ends.iter().find(|end| end.0 == step) {
+                    Some(end) => end.1,
+                    None => at((&start + step * &direction).view())?.0,
+                };
+                if energy >= target {
+                    above = step;
+                }
+                Ok(energy - target)
+            },
+            falling,
+            past,
+            4.0 * f64::EPSILON,
+            0.0,
+            CROSSING_LIMIT,
+        );
+        return match crossing {
+            Ok(_) => Ok(start + above * direction),
+            Err(RootError::Evaluator(error)) => Err(error),
+            Err(error) => Err(SaddleError::Invalid(format!("MEP energy slice: {error}"))),
+        };
     }
     Ok(start)
 }
@@ -1467,16 +1493,15 @@ with_setters!(FixedEnergySeed {
 /// resolution. [`FixedEnergySeed::max_evaluations`] is the surface-call
 /// budget for every slice on both branches.
 ///
-/// The opening displacement off the saddle, and the first trial step of
-/// each energy slice, is `sqrt(f64::EPSILON)` times a distance along the
-/// path. The opening displacement uses the distance from the saddle, along
-/// the mode of that branch, at which the energy has fallen by a tenth of the
-/// first energy drop or rises again. A slice uses the distance between the
-/// last two images already placed on its branch. Both are measured on the
-/// surface in mass-scaled coordinates, so a translation of the saddle and
-/// the surface together leaves the seed unchanged, and a uniform change of
-/// length unit scales the step with the coordinates. The factor is
-/// dimensionless. The seed is fixed for a given saddle, mode, masses, and
+/// The opening displacement off the saddle is `sqrt(f64::EPSILON)` times the
+/// distance from the saddle, along the mode of that branch, at which the
+/// energy has fallen by a tenth of the first energy drop or rises again. The
+/// first step of a slice is the one a straight slope needs to reach its level,
+/// and at most the distance between the last two images already placed on its
+/// branch. Both are measured on the surface in mass-scaled coordinates, so a
+/// translation of the saddle and the surface together leaves the seed
+/// unchanged, and a uniform change of length unit scales the steps with the
+/// coordinates. The seed is fixed for a given saddle, mode, masses, and
 /// [`FixedEnergySeed`].
 ///
 /// # Errors
@@ -1658,7 +1683,7 @@ impl LineNebSession {
     pub fn positions(&self) -> Array2<f64> {
         self.metric
             .unweight_point_rows(self.q.view())
-            .expect("LI-NEB images match the mass metric")
+            .unwrap_or_else(|_| self.q.clone())
     }
 
     /// Controls this session was built with. Unset masses stay `None`;
@@ -2079,6 +2104,51 @@ mod level_distance_tests {
             err,
             Err(SaddleError::Invalid(message)) if message.starts_with("work budget exhausted")
         ));
+    }
+}
+
+#[cfg(test)]
+mod energy_slice_tests {
+    use super::energy_slice;
+    use crate::{BandSurface, MassMetric, SaddleError};
+    use ndarray::{Array1, Array2, ArrayView2, array};
+
+    /// `V(x) = -slope x`.
+    struct Slope(f64);
+
+    impl BandSurface for Slope {
+        fn eval(
+            &self,
+            positions: ArrayView2<'_, f64>,
+            energies: &mut Array1<f64>,
+            gradients: &mut Array2<f64>,
+        ) -> Result<(), SaddleError> {
+            for (i, row) in positions.outer_iter().enumerate() {
+                energies[i] = -self.0 * row[0];
+                gradients[(i, 0)] = -self.0;
+            }
+            Ok(())
+        }
+    }
+
+    /// The first step of a straight slope ends on the level, and that point
+    /// is the image.
+    #[test]
+    fn a_straight_slope_is_left_at_its_level() {
+        for (slope, level) in [(1.0, -0.5), (2.0, -0.25), (0.25, -0.125)] {
+            let mut budget = 2;
+            let end = energy_slice(
+                &Slope(slope),
+                array![0.0].view(),
+                &MassMetric::unit(1).unwrap(),
+                level,
+                1.0,
+                &mut budget,
+            )
+            .unwrap();
+            assert_eq!(end, array![-level / slope]);
+            assert_eq!(budget, 0);
+        }
     }
 }
 

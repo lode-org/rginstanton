@@ -52,8 +52,12 @@ impl PointSurface for RgpotSurface {
             ));
         }
         let contiguous = x.as_standard_layout();
+        let positions: std::borrow::Cow<'_, [f64]> = match contiguous.as_slice() {
+            Some(slice) => std::borrow::Cow::Borrowed(slice),
+            None => std::borrow::Cow::Owned(contiguous.iter().copied().collect()),
+        };
         let request = EngineRequest {
-            positions: contiguous.as_slice().expect("standard contiguous layout"),
+            positions: &positions,
             atomic_numbers: &self.atomic_numbers,
             box_matrix: &self.cell,
         };

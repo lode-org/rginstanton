@@ -266,6 +266,9 @@ fn links_from<'a>(
 
 /// `turn` on the rows of every node.
 fn turned_nodes(x: ArrayView2<'_, f64>, turn: Option<ArrayView2<'_, f64>>) -> Array2<f64> {
+    if x.is_empty() {
+        return Array2::zeros(x.raw_dim());
+    }
     let mut out = x.to_owned();
     if let Some(turn) = turn {
         for mut node in out.axis_chunks_iter_mut(Axis(0), turn.nrows()) {
@@ -279,6 +282,12 @@ fn turned_nodes(x: ArrayView2<'_, f64>, turn: Option<ArrayView2<'_, f64>>) -> Ar
 /// The nodal rows `x` from the row `start` on. The rows before it follow as
 /// those of the images of their nodes.
 fn rows_from(x: ArrayView2<'_, f64>, start: usize, twist: Option<&Array2<f64>>) -> Array2<f64> {
+    if x.is_empty() {
+        return Array2::zeros(x.raw_dim());
+    }
+    if start == 0 {
+        return x.to_owned();
+    }
     let (before, after) = x.split_at(Axis(0), start);
     let images = turned_nodes(before, twist.map(|t| t.view()));
     concatenate![Axis(0), after, images]
@@ -286,6 +295,12 @@ fn rows_from(x: ArrayView2<'_, f64>, start: usize, twist: Option<&Array2<f64>>) 
 
 /// The inverse of [`rows_from`].
 fn rows_in_order(x: ArrayView2<'_, f64>, start: usize, twist: Option<&Array2<f64>>) -> Array2<f64> {
+    if x.is_empty() {
+        return Array2::zeros(x.raw_dim());
+    }
+    if start == 0 {
+        return x.to_owned();
+    }
     let (after, images) = x.split_at(Axis(0), x.nrows() - start);
     let before = turned_nodes(images, twist.map(|t| t.t()));
     concatenate![Axis(0), before, after]
@@ -491,7 +506,11 @@ impl<'a> CyclicChain<'a> {
         values.slice_mut(s![d.., ..]).assign(&interior);
         let values = rows_in_order(values.view(), start, self.twist.as_ref());
         size += frobenius(values.view());
-        let multipliers = solved.slice(s![d.., ..]).to_owned();
+        let multipliers = if k == 0 {
+            Array2::zeros((0, sources.ncols()))
+        } else {
+            solved.slice(s![d.., ..]).to_owned()
+        };
         let mut residual = self.apply(values.view())? - sources;
         let mut defect = 0.0;
         if k > 0 {
