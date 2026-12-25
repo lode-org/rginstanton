@@ -12,7 +12,7 @@
 //! environment frozen, and `Gamma_k = C^T [A^{-1} - (A + nu_k^2)^{-1}] C`
 //! when the potential is the relaxed one. The relaxed kernel is zero on the
 //! centroid. Both are exact at every bead count. Their bounds are the
-//! Loewner bounds of [`bound_response`](crate::bound_response).
+//! Loewner bounds of [`bound_response`].
 //!
 //! The eigenvalues of a constant barrier, `n^2 v^2 - omega_b^2 + |n| v gamma(|n| v)`
 //! with `v = 2 pi / (hbar beta)`, and the crossover `v^2 - omega_b^2 + v gamma(v) = 0`,
