@@ -7,7 +7,7 @@ license = "MIT"
 description = "Instanton paths at a fixed energy or temperature and harmonic quantum transition-state rates"
 documentation = "https://rginstanton.rgoswami.me/"
 repository = "https://github.com/lode-org/rginstanton"
-include = ["/build.rs", "/src", "/include", "/tests", "/examples", "/python", "/bind", "/docs", "/CMakeLists.txt", "/pyproject.toml", "/README.md", "/LICENSE", "/LICENSES"]
+include = ["/build.rs", "/src", "/include", "/tests", "/examples", "/python", "/bind", "/docs", "/CMakeLists.txt", "/pyproject.toml", "/README.md", "/LICENSE", "/LICENSES", "!__pycache__"]
 
 [lib]
 crate-type = ["rlib", "cdylib", "staticlib"]
