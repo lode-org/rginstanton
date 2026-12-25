@@ -696,7 +696,7 @@ pub fn goswami_factor(input: &GoswamiInput) -> Result<GoswamiFactor, SaddleError
         (None, 0.0, w_1mom)
     };
 
-    let delta_sigma_dunham = if alpha_e > zero_tol && anharmonic_weight > 0.0 {
+    let delta_sigma_dunham = if alpha_e > 0.0 && anharmonic_weight > 0.0 {
         let log_sinh_alpha = log_sinh_positive(alpha_e);
         if log_sinh_alpha.is_finite() {
             let disc = 4.0 * b0 * b0 - std::f64::consts::PI * std::f64::consts::PI;
@@ -1058,6 +1058,36 @@ mod tests {
         let gf_deep = goswami_factor_two_moment(e, v_top, v_react, &quad, 0.005).unwrap();
         assert!(gf_deep.sigma_eff > 500.0);
         assert!((gf_deep.log_g + gf_deep.delta_sigma_dunham).abs() < 1e-12);
+    }
+
+    #[test]
+    fn goswami_factor_keeps_the_dunham_shift_near_the_reactant_energy() {
+        // V(s) = cos² s with the closed W = 2√2 [E(k) − ε K(k)] and τ = √2 K(k)
+        // at k² = 1 − ε, and the shift from mpmath at 60 digits.
+        for (energy, action, half_period, shift) in [
+            (
+                1e-8,
+                2.828_426_967_816_076_5,
+                14.985_904_588_987_497,
+                22.492_669_376_023_44,
+            ),
+            (
+                1e-10,
+                2.828_427_122_851_254,
+                18.242_251_622_509_265,
+                30.872_712_022_204_844,
+            ),
+            (
+                1e-14,
+                2.828_427_124_745_935_4,
+                24.754_945_756_149_21,
+                48.137_672_534_088_38,
+            ),
+        ] {
+            let input = GoswamiInput::new(energy, 1.0, 0.0, action, half_period, 1.0);
+            let got = goswami_factor(&input).unwrap().delta_sigma_dunham;
+            assert!((got - shift).abs() < 3e-14, "{energy:e}: {got} vs {shift}");
+        }
     }
 
     #[test]
