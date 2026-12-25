@@ -26,6 +26,7 @@
 - [LI-NEB tutorial](https://rginstanton.rgoswami.me/lineb.html)
 - [Host-stepped LI-NEB](https://rginstanton.rgoswami.me/line-neb.html)
 - [Instantons at a fixed temperature](https://rginstanton.rgoswami.me/thermal.html)
+- [A geodesic start](https://rginstanton.rgoswami.me/geodesic.html)
 - [GPRidge active learning](https://rginstanton.rgoswami.me/gpridge-active.html)
 - [Goswami quadrature](https://rginstanton.rgoswami.me/goswami.html)
 - [Theory](https://rginstanton.rgoswami.me/theory.html)
