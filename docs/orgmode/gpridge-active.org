@@ -212,5 +212,5 @@ python examples/support_subset_hessians.py --tsv docs/data/support_subset_hessia
 python docs/data/make_gpridge_active_figures.py \
   docs/data/gpridge_active_benchmark.tsv \
   docs/data/support_subset_hessians.tsv \
-  docs/_static
+  docs/source/_static
 #+end_src

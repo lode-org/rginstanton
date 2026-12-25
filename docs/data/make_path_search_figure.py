@@ -21,7 +21,7 @@ compares three paths between the two sides of the contour V = E:
   over the image radii, with each end free to slide along V = E.
 
 It prints the abbreviated action W of each path, evaluated by the same
-trapezoid on 401 points, and writes docs/_static/path-search-contour.svg.
+trapezoid on 401 points, and writes docs/source/_static/path-search-contour.svg.
 """
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ from scipy.interpolate import CubicSpline  # noqa: E402
 from scipy.optimize import minimize  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
-STATIC = HERE.parent / "_static"
+STATIC = HERE.parent / "source" / "_static"
 TEXT = "#191919"
 MUTED = "#666666"
 SERIES = {"mep": "#666666", "line": "#257de0", "map": "#f47230"}

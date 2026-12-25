@@ -7,7 +7,7 @@
     uv run --script docs/data/make_comparison_figures.py
 
 Reads the CSV files beside this script and writes SVG files to
-docs/_static/. The rate file holds the LI-NEB rate over the i-PI rate at
+docs/source/_static/. The rate file holds the LI-NEB rate over the i-PI rate at
 the i-PI temperatures; the DL-FIND file holds the LI-NEB rate over the
 DL-FIND rate and the gradient counts of each DL-FIND run; the cost file
 holds the gradient evaluations of the path search and of the rate for one
@@ -24,7 +24,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
-STATIC = HERE.parent / "_static"
+STATIC = HERE.parent / "source" / "_static"
 SERIES = ("#257de0", "#f47230", "#7d56c2")
 TEXT = "#191919"
 MUTED = "#666666"
