@@ -42,6 +42,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 
 use crate::PointSurface;
+use crate::checked;
 use crate::error::SaddleError;
 use crate::gaussian_segment::{require_symmetric, symmetric_part};
 use crate::learned_surface::{LearnedSurface, SurfaceVariance};
@@ -129,17 +130,15 @@ impl<M: PathSurface + ?Sized> CalibratedModel<'_, M> {
         if let Some(missing) = cached.as_ref() {
             return Ok(Arc::clone(missing));
         }
-        let (energy, gradient) = self.model.eval(self.point.view())?;
+        let (energy, gradient) = checked::eval(self.model, self.point.view())?;
         let row = self.point.view().insert_axis(Axis(0));
-        let hessians = self.model.search_hessians(row)?;
-        self.require(gradient.len())?;
+        let hessians = checked::search_hessians(self.model, row)?;
         let [hessian] = hessians.as_slice() else {
             return Err(SaddleError::Shape(format!(
                 "a model returns {} Hessians for one point",
                 hessians.len()
             )));
         };
-        self.require(hessian.nrows())?;
         let missing = Arc::new(Jet {
             energy: self.exact.energy - energy,
             gradient: &self.exact.gradient - &gradient,
@@ -154,14 +153,13 @@ impl<M: PathSurface + ?Sized> CalibratedModel<'_, M> {
         missing: &Jet,
         x: ArrayView1<'_, f64>,
         (energy, gradient): (f64, Array1<f64>),
-    ) -> Result<(f64, Array1<f64>), SaddleError> {
-        self.require(gradient.len())?;
+    ) -> (f64, Array1<f64>) {
         let away = &x - &self.point;
         let bent = missing.hessian.dot(&away);
-        Ok((
+        (
             energy + missing.energy + away.dot(&missing.gradient) + 0.5 * away.dot(&bent),
             gradient + &missing.gradient + bent,
-        ))
+        )
     }
 }
 
@@ -169,19 +167,19 @@ impl<M: PathSurface + ?Sized> PointSurface for CalibratedModel<'_, M> {
     fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
         self.require(x.len())?;
         let missing = self.missing()?;
-        self.complete(&missing, x, self.model.eval(x)?)
+        Ok(self.complete(&missing, x, checked::eval(self.model, x)?))
     }
 
     fn eval_batch(&self, points: ArrayView2<f64>) -> Result<Vec<(f64, Array1<f64>)>, SaddleError> {
         self.require(points.ncols())?;
         let missing = self.missing()?;
-        let values = self.model.eval_batch(points)?;
-        points
+        let values = checked::eval_batch(self.model, points)?;
+        Ok(points
             .rows()
             .into_iter()
             .zip(values)
             .map(|(x, value)| self.complete(&missing, x, value))
-            .collect()
+            .collect())
     }
 
     fn hessian_vector(
@@ -191,15 +189,14 @@ impl<M: PathSurface + ?Sized> PointSurface for CalibratedModel<'_, M> {
     ) -> Result<Option<Array1<f64>>, SaddleError> {
         self.require(x.len())?;
         self.require(v.len())?;
-        let Some(product) = self.model.hessian_vector(x, v)? else {
+        let Some(product) = checked::hessian_vector(self.model, x, v)? else {
             return Ok(None);
         };
-        self.require(product.len())?;
         Ok(Some(product + self.missing()?.hessian.dot(&v)))
     }
 
     fn excluded_modes(&self, x: ArrayView1<f64>) -> Result<Array2<f64>, SaddleError> {
-        self.model.excluded_modes(x)
+        checked::excluded_modes(self.model, x)
     }
 }
 
@@ -210,15 +207,11 @@ impl<M: PathSurface + ?Sized> PathSurface for CalibratedModel<'_, M> {
     ) -> Result<Vec<Array2<f64>>, SaddleError> {
         self.require(points.ncols())?;
         let missing = self.missing()?;
-        self.model
-            .search_hessians(points)?
+        let hessians = checked::search_hessians(self.model, points)?;
+        Ok(hessians
             .into_iter()
-            .map(|hessian| {
-                self.require(hessian.nrows())?;
-                self.require(hessian.ncols())?;
-                Ok(hessian + &missing.hessian)
-            })
-            .collect()
+            .map(|hessian| hessian + &missing.hessian)
+            .collect())
     }
 }
 
@@ -238,11 +231,11 @@ impl<M: LearnedSurface + PathSurface + ?Sized> LearnedSurface for CalibratedMode
         &self,
         points: ArrayView2<'_, f64>,
     ) -> Result<Option<SurfaceVariance>, SaddleError> {
-        self.model.variances(points)
+        checked::variances(self.model, points)
     }
 
     fn distances(&self, points: ArrayView2<'_, f64>) -> Result<Option<Array1<f64>>, SaddleError> {
-        self.model.distances(points)
+        checked::distances(self.model, points)
     }
 
     /// `None`: what the calibration adds has the errors of the model at the

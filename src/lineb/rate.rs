@@ -47,6 +47,7 @@ use super::optimize::LinebPath;
 use super::path;
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
 use super::path::Curve;
+use crate::checked;
 #[cfg(all(
     any(test, feature = "lineb-interpolated-hessian"),
     not(feature = "faer")
@@ -204,11 +205,6 @@ fn hqtst_rate_observed<S: PointSurface>(
     for bead in 0..distinct {
         let cartesian = path.masses.to_cartesian(replicas.weighted.row(bead))?;
         let (energy, gradient) = counted.eval(cartesian.view())?;
-        if gradient.len() != dof {
-            return Err(SaddleError::Shape(
-                "replica gradient dimensions differ".into(),
-            ));
-        }
         if !energy.is_finite() || gradient.iter().any(|component| !component.is_finite()) {
             return Err(SaddleError::NonFinite("ring-polymer replica"));
         }
@@ -467,19 +463,13 @@ pub fn hqtst_rate_ward_interpolated_hessian_supports<S: PointSurface>(
     }
 
     let use_ward_molecule = path.masses.atoms.is_some() && dof >= 6;
-    let fetched_grads: Option<Vec<Array1<f64>>> = if use_ward_molecule
-        && support_gradients.is_none()
-    {
-        let samples = counted.eval_batch(support_coords.view())?;
-        if samples.len() != support_indices.len() || samples.iter().any(|(_, g)| g.len() != dof) {
-            return Err(SaddleError::Shape(
-                "support gradient batch dimensions differ from geometries".into(),
-            ));
-        }
-        Some(samples.into_iter().map(|(_, g)| g).collect())
-    } else {
-        None
-    };
+    let fetched_grads: Option<Vec<Array1<f64>>> =
+        if use_ward_molecule && support_gradients.is_none() {
+            let samples = counted.eval_batch(support_coords.view())?;
+            Some(samples.into_iter().map(|(_, g)| g).collect())
+        } else {
+            None
+        };
 
     let mut hessians = Vec::with_capacity(support_indices.len());
     for slot in 0..support_indices.len() {
@@ -606,20 +596,10 @@ fn interpolated_rate_on_supports<S: PointSurface>(
     for (mut point, row) in coordinates.outer_iter_mut().zip(replicas.weighted.rows()) {
         point.assign(&path.masses.to_cartesian(row)?);
     }
-    let observations = surface.eval_batch(coordinates.view())?;
-    if observations.len() != beads {
-        return Err(SaddleError::Shape(
-            "ring surface returned a different number of replicas".into(),
-        ));
-    }
+    let observations = checked::eval_batch(surface, coordinates.view())?;
     let mut energies = Vec::with_capacity(beads);
     let mut gradients = return_orbit.then(|| Array2::zeros(coordinates.dim()));
     for (i, (energy, gradient)) in observations.into_iter().enumerate() {
-        if gradient.len() != coordinates.ncols() {
-            return Err(SaddleError::Shape(
-                "ring surface gradient length differs from the geometry".into(),
-            ));
-        }
         if !energy.is_finite() || gradient.iter().any(|component| !component.is_finite()) {
             return Err(SaddleError::NonFinite("ring-polymer replica"));
         }
@@ -778,15 +758,10 @@ fn weighted_block<S: PointSurface>(
     for column in 0..dof {
         let mut direction = Array1::zeros(dof);
         direction[column] = masses.inv_sqrt_at(column);
-        let product = match surface.hessian_vector(cartesian, direction.view())? {
+        let product = match checked::hessian_vector(surface, cartesian, direction.view())? {
             Some(product) => product,
             None => numerical_hvp(surface, cartesian, gradient, direction.view(), step, true)?,
         };
-        if product.len() != dof {
-            return Err(SaddleError::Shape(
-                "a Hessian-vector product must match the coordinate length".into(),
-            ));
-        }
         if product.iter().any(|component| !component.is_finite()) {
             return Err(SaddleError::NonFinite("Hessian-vector product"));
         }
@@ -997,12 +972,7 @@ pub fn cartesian_image_hessian<S: PointSurface>(
         displacements[(2 * column, column)] += step;
         displacements[(2 * column + 1, column)] -= step;
     }
-    let samples = surface.eval_batch(displacements.view())?;
-    if samples.len() != 2 * dof || samples.iter().any(|(_, g)| g.len() != dof) {
-        return Err(SaddleError::Shape(
-            "image Hessian gradient batch dimensions differ from the displacements".into(),
-        ));
-    }
+    let samples = checked::eval_batch(surface, displacements.view())?;
     let mut hessian = Array2::zeros((dof, dof));
     for (column, pair) in samples.as_chunks::<2>().0.iter().enumerate() {
         for row in 0..dof {

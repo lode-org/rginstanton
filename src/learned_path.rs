@@ -100,6 +100,7 @@ use crate::PointSurface;
 use crate::arc_newton::ArcDuration;
 use crate::arc_search::{self, ArcSearch, ArcSearchOptions, ArcState};
 use crate::arc_tail::ArcTailAction;
+use crate::checked;
 use crate::error::SaddleError;
 use crate::learned_surface::{LearnedSurface, MODEL_TOLERANCE, most_uncertain_nodes};
 use crate::modelled_surface::ModelledSurface;
@@ -489,7 +490,7 @@ where
     /// the forces is none.
     fn ask(&mut self, points: &[Array1<f64>], times: &Array1<f64>) -> Result<bool, SaddleError> {
         let rows = stacked(points);
-        let Some(variances) = self.surface.model().variances(rows.view())? else {
+        let Some(variances) = checked::variances(self.surface.model(), rows.view())? else {
             return Err(SaddleError::Invalid(
                 "the model of a surface does not tell which nodes it knows least".into(),
             ));

@@ -76,6 +76,7 @@
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, s};
 
 use crate::PointSurface;
+use crate::checked;
 use crate::error::SaddleError;
 use crate::exact_eigh;
 use crate::gaussian_segment::symmetric_part;
@@ -215,14 +216,7 @@ pub fn curvature_trace_gradients<S: PointSurface + ?Sized>(
             shares.push((p, value / (step * step)));
         }
     }
-    let values = surface.eval_batch(stacked(&asked).view())?;
-    if values.len() != asked.len() || values.iter().any(|(_, g)| g.len() != d) {
-        return Err(SaddleError::Shape(format!(
-            "a surface returns {} values for {} points of {d} coordinates",
-            values.len(),
-            asked.len()
-        )));
-    }
+    let values = checked::eval_batch(surface, stacked(&asked).view())?;
     let mut out = Array2::zeros((count, d));
     let (own, around) = values.split_at(count);
     for ((p, share), [(_, ahead), (_, behind)]) in shares.into_iter().zip(around.as_chunks().0) {

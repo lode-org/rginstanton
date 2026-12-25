@@ -15,6 +15,7 @@ use super::period::ThermalJacobiPeriod;
 use super::regrid_geodesic_path;
 use super::seed::ThermalGeodesicSeed;
 use super::trust::GeodesicProposal;
+use crate::checked;
 use crate::error::SaddleError;
 use crate::gaussian_segment::{NormalModes, from_modes, require_symmetric};
 use crate::learned_surface::PointRows;
@@ -502,7 +503,7 @@ struct Shifted<'a, S: ?Sized> {
 impl<S: PointSurface + ?Sized> PointSurface for Shifted<'_, S> {
     fn eval(&self, point: ArrayView1<'_, f64>) -> Result<(f64, Array1<f64>), SaddleError> {
         let shifted = &point.to_owned() + &self.origin;
-        let (energy, gradient) = self.surface.eval(shifted.view())?;
+        let (energy, gradient) = checked::eval(self.surface, shifted.view())?;
         Ok((energy - self.floor, gradient))
     }
 
@@ -514,9 +515,7 @@ impl<S: PointSurface + ?Sized> PointSurface for Shifted<'_, S> {
         for mut row in shifted.rows_mut() {
             row += &self.origin;
         }
-        Ok(self
-            .surface
-            .eval_batch(shifted.view())?
+        Ok(checked::eval_batch(self.surface, shifted.view())?
             .into_iter()
             .map(|(energy, gradient)| (energy - self.floor, gradient))
             .collect())
@@ -532,7 +531,7 @@ impl<S: PathSurface + ?Sized> PathSurface for Shifted<'_, S> {
         for mut row in shifted.rows_mut() {
             row += &self.origin;
         }
-        self.surface.search_hessians(shifted.view())
+        checked::search_hessians(self.surface, shifted.view())
     }
 }
 

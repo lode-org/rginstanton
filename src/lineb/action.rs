@@ -33,6 +33,7 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
 use super::align::{self, Placement};
 use super::mass::Masses;
+use crate::checked;
 use crate::error::SaddleError;
 use crate::minmode::PointSurface;
 use crate::projection::{ProjectionKind, force_perp};
@@ -94,7 +95,7 @@ pub(crate) fn assemble<S: PointSurface>(
                 .row_mut(i)
                 .assign(&masses.to_cartesian(weighted.row(i))?);
         }
-        surface.eval_batch(cartesian.view())
+        checked::eval_batch(surface, cartesian.view())
     })
 }
 

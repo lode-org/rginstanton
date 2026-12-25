@@ -31,6 +31,7 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
 use crate::PointSurface;
 use crate::arc_tail::{ArcTailAction, ArcTailEvaluation};
+use crate::checked;
 use crate::error::SaddleError;
 use crate::gaussian_segment::{GaussianSegment, exact_segment, require_symmetric, symmetrized};
 use crate::harmonic_reference::PotentialEvaluation;
@@ -176,16 +177,12 @@ impl ArcForceGradient {
         let products = q
             .iter()
             .zip(&out.residual_gradients)
-            .map(|(point, residual)| surface.hessian_vector(point.view(), residual.view()))
+            .map(|(point, residual)| {
+                checked::hessian_vector(surface, point.view(), residual.view())
+            })
             .collect::<Result<Option<Vec<_>>, _>>()?;
         if let Some(products) = products {
             for (j, product) in products.iter().enumerate() {
-                if product.len() != action.dimension() {
-                    return Err(SaddleError::Shape(format!(
-                        "a Hessian-vector product has {} coordinates",
-                        product.len()
-                    )));
-                }
                 out.respond(action, j, product)?;
             }
             out.hessian_actions = q.len();

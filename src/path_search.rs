@@ -8,6 +8,7 @@
 use ndarray::{Array1, Array2, ArrayView2, s};
 
 use crate::PointSurface;
+use crate::checked;
 use crate::error::SaddleError;
 use crate::gaussian_segment::{exceeds, frobenius, symmetric_part};
 use crate::harmonic_reference::PotentialEvaluation;
@@ -337,18 +338,7 @@ pub(crate) fn evaluate_points<S: PointSurface + ?Sized>(
     surface: &S,
     points: &[Array1<f64>],
 ) -> Result<Vec<PotentialEvaluation>, SaddleError> {
-    let values = surface.eval_batch(stacked(points).view())?;
-    if values.len() != points.len()
-        || values
-            .iter()
-            .zip(points)
-            .any(|((_, gradient), point)| gradient.len() != point.len())
-    {
-        return Err(SaddleError::Shape(format!(
-            "the surface does not return one gradient for each of {} points",
-            points.len()
-        )));
-    }
+    let values = checked::eval_batch(surface, stacked(points).view())?;
     if values
         .iter()
         .any(|(energy, gradient)| !energy.is_finite() || gradient.iter().any(|v| !v.is_finite()))
@@ -375,7 +365,7 @@ pub(crate) fn hessian_products<S: PointSurface + ?Sized>(
     let own = points
         .iter()
         .zip(directions)
-        .map(|(q, v)| surface.hessian_vector(q.view(), v.view()))
+        .map(|(q, v)| checked::hessian_vector(surface, q.view(), v.view()))
         .collect::<Result<Option<Vec<_>>, _>>()?;
     let products = match own {
         Some(products) => products,
@@ -400,15 +390,6 @@ pub(crate) fn hessian_products<S: PointSurface + ?Sized>(
                 .collect()
         }
     };
-    if products
-        .iter()
-        .zip(directions)
-        .any(|(product, v)| product.len() != v.len())
-    {
-        return Err(SaddleError::Shape(
-            "a Hessian-vector product has another dimension than its vector".into(),
-        ));
-    }
     if products.iter().flatten().any(|v| !v.is_finite()) {
         return Err(SaddleError::NonFinite("Hessian-vector products of a path"));
     }
@@ -420,14 +401,7 @@ pub(crate) fn hessians_at<S: PathSurface + ?Sized>(
     surface: &S,
     points: &[Array1<f64>],
 ) -> Result<Vec<Array2<f64>>, SaddleError> {
-    let hessians = surface.search_hessians(stacked(points).view())?;
-    if hessians.len() != points.len() {
-        return Err(SaddleError::Shape(format!(
-            "{} search Hessians for {} points",
-            hessians.len(),
-            points.len()
-        )));
-    }
+    let hessians = checked::search_hessians(surface, stacked(points).view())?;
     hessians
         .iter()
         .map(|hessian| symmetric_part(hessian.view(), "search Hessian"))

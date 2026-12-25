@@ -31,8 +31,9 @@
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
 use crate::PointSurface;
+use crate::checked;
 use crate::error::SaddleError;
-use crate::learned_surface::{LearnedSurface, SurfaceVariance, require_covariance};
+use crate::learned_surface::{LearnedSurface, SurfaceVariance};
 use crate::mass_metric::MassMetric;
 use crate::path_search::PathSurface;
 
@@ -96,25 +97,21 @@ impl<'a, S: ?Sized> WeightedSurface<'a, S> {
     }
 
     /// An energy and a gradient of the surface in the coordinates `q`.
-    fn weigh(
-        &self,
-        (energy, gradient): (f64, Array1<f64>),
-    ) -> Result<(f64, Array1<f64>), SaddleError> {
-        self.require(gradient.len())?;
-        Ok((energy - self.energy, gradient / &self.roots))
+    fn weigh(&self, (energy, gradient): (f64, Array1<f64>)) -> (f64, Array1<f64>) {
+        (energy - self.energy, gradient / &self.roots)
     }
 }
 
 impl<S: PointSurface + ?Sized> PointSurface for WeightedSurface<'_, S> {
     fn eval(&self, q: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
         self.require(q.len())?;
-        self.weigh(self.surface.eval(self.point(q).view())?)
+        Ok(self.weigh(checked::eval(self.surface, self.point(q).view())?))
     }
 
     fn eval_batch(&self, q: ArrayView2<f64>) -> Result<Vec<(f64, Array1<f64>)>, SaddleError> {
         self.require(q.ncols())?;
-        let values = self.surface.eval_batch(self.points(q).view())?;
-        values.into_iter().map(|value| self.weigh(value)).collect()
+        let values = checked::eval_batch(self.surface, self.points(q).view())?;
+        Ok(values.into_iter().map(|value| self.weigh(value)).collect())
     }
 
     fn hessian_vector(
@@ -125,21 +122,13 @@ impl<S: PointSurface + ?Sized> PointSurface for WeightedSurface<'_, S> {
         self.require(q.len())?;
         self.require(v.len())?;
         let along = &v / &self.roots;
-        let product = self
-            .surface
-            .hessian_vector(self.point(q).view(), along.view())?;
-        product
-            .map(|product| {
-                self.require(product.len())?;
-                Ok(product / &self.roots)
-            })
-            .transpose()
+        let product = checked::hessian_vector(self.surface, self.point(q).view(), along.view())?;
+        Ok(product.map(|product| product / &self.roots))
     }
 
     fn excluded_modes(&self, q: ArrayView1<f64>) -> Result<Array2<f64>, SaddleError> {
         self.require(q.len())?;
-        let modes = self.surface.excluded_modes(self.point(q).view())?;
-        self.require(modes.ncols())?;
+        let modes = checked::excluded_modes(self.surface, self.point(q).view())?;
         Ok(modes * &self.roots)
     }
 }
@@ -147,18 +136,13 @@ impl<S: PointSurface + ?Sized> PointSurface for WeightedSurface<'_, S> {
 impl<S: PathSurface + ?Sized> PathSurface for WeightedSurface<'_, S> {
     fn search_hessians(&self, q: ArrayView2<'_, f64>) -> Result<Vec<Array2<f64>>, SaddleError> {
         self.require(q.ncols())?;
-        let hessians = self.surface.search_hessians(self.points(q).view())?;
-        hessians
-            .into_iter()
-            .map(|mut hessian| {
-                self.require(hessian.nrows())?;
-                self.require(hessian.ncols())?;
-                for ((i, j), entry) in hessian.indexed_iter_mut() {
-                    *entry /= self.roots[i] * self.roots[j];
-                }
-                Ok(hessian)
-            })
-            .collect()
+        let mut hessians = checked::search_hessians(self.surface, self.points(q).view())?;
+        for hessian in &mut hessians {
+            for ((i, j), entry) in hessian.indexed_iter_mut() {
+                *entry /= self.roots[i] * self.roots[j];
+            }
+        }
+        Ok(hessians)
     }
 }
 
@@ -184,25 +168,19 @@ impl<S: LearnedSurface + ?Sized> LearnedSurface for WeightedSurface<'_, S> {
 
     fn variances(&self, q: ArrayView2<'_, f64>) -> Result<Option<SurfaceVariance>, SaddleError> {
         self.require(q.ncols())?;
-        self.surface
-            .variances(self.points(q).view())?
-            .map(|variance| {
-                self.require(variance.gradients.ncols())?;
-                Ok(SurfaceVariance {
-                    energies: variance.energies,
-                    gradients: variance.gradients / &(&self.roots * &self.roots),
-                })
-            })
-            .transpose()
+        let variances = checked::variances(self.surface, self.points(q).view())?;
+        Ok(variances.map(|variance| SurfaceVariance {
+            energies: variance.energies,
+            gradients: variance.gradients / &(&self.roots * &self.roots),
+        }))
     }
 
     fn covariance(&self, q: ArrayView2<'_, f64>) -> Result<Option<Array2<f64>>, SaddleError> {
         let (points, d) = q.dim();
         self.require(d)?;
-        let Some(mut covariance) = self.surface.covariance(self.points(q).view())? else {
+        let Some(mut covariance) = checked::covariance(self.surface, self.points(q).view())? else {
             return Ok(None);
         };
-        require_covariance(covariance.view(), points, d)?;
         // The energies have the weight one, a component that of its mass.
         let root = |row: usize| match row / points {
             0 => 1.0,
@@ -216,7 +194,7 @@ impl<S: LearnedSurface + ?Sized> LearnedSurface for WeightedSurface<'_, S> {
 
     fn distances(&self, q: ArrayView2<'_, f64>) -> Result<Option<Array1<f64>>, SaddleError> {
         self.require(q.ncols())?;
-        self.surface.distances(self.points(q).view())
+        checked::distances(self.surface, self.points(q).view())
     }
 }
 

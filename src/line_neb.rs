@@ -52,6 +52,7 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use rgmin::root::{RootError, brent};
 use rgmin::{Control, Method, Oracle, Solver};
 
+use crate::checked;
 use crate::mass_metric::{MassMetric, MetricCovector, MetricPoint, MetricTangent};
 use crate::reparam::{Reparametrization, reparametrize};
 use crate::{BandSurface, SaddleError};
@@ -428,15 +429,17 @@ impl MeasuredBand {
     ///
     /// # Errors
     ///
-    /// The errors of [`BandSurface::eval`], and [`SaddleError::NonFinite`]
-    /// when it returns a value that is not finite.
+    /// The errors of [`BandSurface::eval`], [`SaddleError::Shape`] when it
+    /// leaves another number of energies or gradients than there are images, or
+    /// gradients of another length, and [`SaddleError::NonFinite`] when it
+    /// returns a value that is not finite.
     pub fn measure(
         surface: &impl BandSurface,
         positions: Array2<f64>,
     ) -> Result<Self, SaddleError> {
         let mut energies = Array1::zeros(positions.nrows());
         let mut gradients = Array2::zeros(positions.raw_dim());
-        surface.eval(positions.view(), &mut energies, &mut gradients)?;
+        checked::eval_band(surface, positions.view(), &mut energies, &mut gradients)?;
         if !energies.iter().all(|v| v.is_finite()) {
             return Err(SaddleError::NonFinite("LI-NEB surface energies"));
         }
@@ -1225,7 +1228,7 @@ fn one_surface(
     let positions = position.insert_axis(ndarray::Axis(0));
     let mut energies = Array1::zeros(1);
     let mut gradients = Array2::zeros((1, position.len()));
-    surface.eval(positions, &mut energies, &mut gradients)?;
+    checked::eval_band(surface, positions, &mut energies, &mut gradients)?;
     if !energies[0].is_finite() || !gradients.iter().all(|value| value.is_finite()) {
         return Err(SaddleError::NonFinite("MEP seed surface"));
     }
