@@ -338,6 +338,13 @@ fn the_goswami_weight_of_a_path_keeps_its_limit_at_the_barrier_top() {
             );
         }
     }
+    // A band can end a little above its energy. A parabola has no weight then
+    // either, and the weight of the others moves with the gap, not in a step.
+    let (depth, high) = (1e-5, 1e-5 * (1.0 - 1e-6));
+    let found = weight(gaussian, gaussian_turn(high), 0.0, depth);
+    assert!((found - 0.75).abs() < 1e-4, "{found}");
+    let found = weight(parabola, (0.99 * depth).sqrt(), 0.0, depth);
+    assert!(found < 1e-6, "{found}");
     // Counted from the reactant, the energies round at 1e-16. That leaves the
     // weight at a depth of 1e-6 and exceeds what it is made of at 1e-9.
     let resolved = weight(gaussian, gaussian_turn(1e-6), 1.0, 1e-6);
