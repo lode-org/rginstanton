@@ -24,7 +24,7 @@ jobs:
       - run: cargo package --locked
 
   wheels:
-    uses: stackhands/.github/.github/workflows/wheels.yml@f8879f21e5e283086d152838bdeaa59a41e4f2cc # main
+    uses: stackhands/.github/.github/workflows/wheels.yml@d926215bb3f54cb2bbeff4be1f9719d326a2812d # main
     with:
       systems: linux-x86_64 macos-arm64 windows-x86_64
       from-sdist: true

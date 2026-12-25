@@ -18,7 +18,7 @@ jobs:
       contents: read
       pages: write
       id-token: write
-    uses: stackhands/.github/.github/workflows/docs-pages.yml@f8879f21e5e283086d152838bdeaa59a41e4f2cc # main
+    uses: stackhands/.github/.github/workflows/docs-pages.yml@d926215bb3f54cb2bbeff4be1f9719d326a2812d # main
     with:
       cloudflare-project: rginstanton-docs
       cloudflare-environment: github-pages
