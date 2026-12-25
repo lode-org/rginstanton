@@ -23,7 +23,7 @@ This release starts a thermal search without a guess for the path, and places an
 ### Fixed
 
 - `goswami_factor` keeps the anharmonic shift for every energy above the reactant energy. It returned a shift of 0 when `alpha_e` was below about 1.8e-12, where the exact shift of a barrier `cos^2 s` at an energy of 1e-14 is about 48. The transmission there was too large by that exponent.
-- `goswami_factor` keeps the digits of the shift on a very thin barrier, with an action far below `hbar`. The error was 0.013 at an action of 4e-8 `hbar`.
+- `goswami_factor` keeps the digits of the shift on a very thin barrier, with an action far below `hbar`. The error was about 0.02 at an action of 4e-8 `hbar`.
 
 ## [0.8.0] - 2026-12-24
 
