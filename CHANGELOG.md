@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `thermal_instanton_start` builds the start of a reflected ring from a minimum, a saddle and a period, without a guess for the shape of the path. It lowers a path of fixed energy from the saddle, shortens it as a geodesic of the Jacobi metric at zero energy, joins a harmonic dwell so that the round trip has the period, and reads the nodes off that orbit. The module `geodesic` holds the steps.
+
 ### Changed
 
 - The crate needs `rgsaddle` 3.2, `rgmin` 2.2.1 and `rgsafemath-core` 0.12.

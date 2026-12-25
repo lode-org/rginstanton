@@ -98,6 +98,7 @@ reports the measurements.
 | Surrogate active learning & sparse Hessians | [[file:gpridge-active.org][GPRidge active learning]] |
 | MEP seed and host-stepped band | [[file:line-neb.org][Host-stepped LI-NEB]] |
 | Path and rate at a fixed temperature | [[file:thermal.org][Instantons at a fixed temperature]] |
+| A first path for that search | [[file:geodesic.org][A geodesic start]] |
 | Thermal flux & Goswami factor | [[file:goswami.org][Goswami thermal factor]] |
 | Rate observation | [[file:reference.org][API reference]] |
 | Native potential | =rgpot= Cargo feature |
@@ -210,6 +211,7 @@ the C consumer and the =rgpot= feature.
    LI-NEB tutorial <lineb>
    Host-stepped LI-NEB <line-neb>
    Instantons at a fixed temperature <thermal>
+   A geodesic start <geodesic>
    GPRidge active learning <gpridge-active>
    Goswami thermal factor <goswami>
 

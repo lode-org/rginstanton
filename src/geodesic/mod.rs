@@ -1,7 +1,7 @@
 //! Geodesics on the energy shell, and the periodic paths they start.
 //!
-//! The public functions are the steps from a path of fixed energy to a periodic
-//! path. Helpers stay private to this module.
+//! [`thermal_instanton_start`] is the call a search makes. The other public
+//! functions are the steps it is built from. Helpers stay private to this module.
 
 mod evaluate;
 mod mesh;
@@ -10,6 +10,7 @@ mod optimize;
 mod period;
 mod seed;
 mod sphere;
+mod start;
 mod trust;
 
 pub use evaluate::{
@@ -21,4 +22,5 @@ pub use optimize::{ZeroEnergyOptions, ZeroEnergyState, optimize_zero_energy_geod
 pub use period::{ThermalJacobiPeriod, jacobi_arc_to_turning_contour, match_thermal_jacobi_period};
 pub use seed::ThermalGeodesicSeed;
 pub use sphere::{SphereEnergyProjection, project_sphere_energy};
+pub use start::{ThermalInstantonStart, ThermalStartOptions, thermal_instanton_start};
 pub use trust::GeodesicProposal;

@@ -79,6 +79,7 @@ pub use force_gradient::{
     reference_force_gradient_quadratic,
 };
 pub use gaussian_segment::{GaussianSegment, exact_segment};
+pub use geodesic::{ThermalInstantonStart, ThermalStartOptions, thermal_instanton_start};
 pub use goswami::{
     GoswamiFactor, GoswamiInput, OrbitFamily, ThermalGoswamiResult, TurningQuadrature,
     TurningQuadratureRule, deep_tunnelling_endpoint_tail, desingularized_turning_quadrature,
