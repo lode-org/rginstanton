@@ -31,10 +31,10 @@ pkg-config = { version = "0.3", optional = true }
 [dependencies]
 serde_json = { version = "1", optional = true }
 rgpot-core = { version = "3.8", default-features = false, features = ["engine"], optional = true }
-rgsaddle = { version = "3", default-features = false }
-rgmin = "2"
+rgsaddle = { version = "3.2", default-features = false }
+rgmin = "2.2.1"
 ndarray = "0.17"
-rgsafemath-core = { version = "0.11", features = ["ndarray"] }
+rgsafemath-core = { version = "0.12", features = ["ndarray"] }
 gauss-jacobi-quad = { version = "0.6", optional = true }
 rayon = { version = "1", optional = true }
 faer = { version = "0.24.4", optional = true, default-features = false, features = ["std", "linalg"] }

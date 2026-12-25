@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The crate needs `rgsaddle` 3.2, `rgmin` 2.2.1 and `rgsafemath-core` 0.12.
+
 ## [0.8.0] - 2026-12-24
 
 This release moves to `rgsaddle` 3 and `rgmin` 2, so a program that links them next to this crate has one copy of each. It also gives the error of a rate: how the rate through a ring changes with the surface, and how uncertain it is on a learned one. The new interface is Rust only. The C interface and the Python package keep theirs.
