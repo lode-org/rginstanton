@@ -19,6 +19,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ndarray::{Array1, Array2, ArrayView1};
+use rgsafemath_core::simpson_sum_certified;
 
 use super::action::l2;
 use super::mass::Masses;
@@ -121,25 +122,16 @@ fn integrands(sample: &Sample, u: Option<f64>) -> Result<(f64, f64), SaddleError
     Ok((action, period))
 }
 
-/// Composite Simpson on `values`, spaced by `width`. Returns the integral
-/// and the sum of the absolute weighted samples.
-fn simpson(values: &[f64], width: f64) -> (f64, f64) {
-    let intervals = values.len() - 1;
-    let mut sum = 0.0;
-    let mut absolute = 0.0;
-    for (index, value) in values.iter().enumerate() {
-        let weight = if index == 0 || index == intervals {
-            1.0
-        } else if index % 2 == 1 {
-            4.0
-        } else {
-            2.0
-        };
-        let scaled = weight * width / 3.0;
-        sum += scaled * value;
-        absolute += scaled * value.abs();
-    }
-    (sum, absolute)
+/// Composite Simpson on `values`, spaced by `width`: the integral, and the
+/// sum of the absolute weighted samples as its roundoff scale.
+fn simpson(values: &[f64], width: f64) -> Result<(f64, f64), SaddleError> {
+    let sum = |values: &[f64]| {
+        simpson_sum_certified(values, width).map_err(|error| {
+            SaddleError::Invalid(format!("reference Simpson sum refused: {error:?}"))
+        })
+    };
+    let magnitudes: Vec<f64> = values.iter().map(|value| value.abs()).collect();
+    Ok((sum(values)?, sum(&magnitudes)?))
 }
 
 fn chord<S: PointSurface>(
@@ -186,8 +178,8 @@ fn chord<S: PointSurface>(
         action_samples.push(action);
         period_samples.push(period);
     }
-    let (action, action_abs) = simpson(&action_samples, width);
-    let (period, period_abs) = simpson(&period_samples, width);
+    let (action, action_abs) = simpson(&action_samples, width)?;
+    let (period, period_abs) = simpson(&period_samples, width)?;
     Ok((action, period, action_abs, period_abs))
 }
 

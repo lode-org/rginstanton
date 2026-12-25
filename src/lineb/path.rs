@@ -26,6 +26,10 @@ use super::action::l2;
 #[path = "path_force_clock.rs"]
 mod force_integrator;
 pub(super) use force_integrator::{action_only, force_clock};
+#[path = "path_shape.rs"]
+mod shape;
+use shape::Node;
+pub(crate) use shape::Shape;
 
 use super::mass::Masses;
 use crate::error::SaddleError;
@@ -415,14 +419,15 @@ fn eval_endpoint<S: PointSurface>(
     Ok((potential, gradient))
 }
 
-/// Spline action, quadrature half-period, and the replica imaginary-time table.
+/// Spline action, quadrature half-period, the replica imaginary-time table and
+/// the shape of the barrier.
 pub(super) fn quadrature<S: PointSurface>(
     surface: &S,
     masses: &Masses,
     curve: &Curve,
     energy: f64,
     pairs: usize,
-) -> Result<(f64, f64, TimeTable), SaddleError> {
+) -> Result<(f64, f64, TimeTable, Option<Shape>), SaddleError> {
     if pairs < 1 {
         return Err(SaddleError::Invalid(
             "the period quadrature needs at least one Simpson pair per chord".into(),
@@ -535,15 +540,16 @@ impl<S: PointSurface> PointSurface for Measured<'_, S> {
     }
 }
 
-/// Action, half period and the `(λ, t)` time table from one pass of
+/// Action, half period, the `(λ, t)` time table and the shape from one pass of
 /// samples. Interior chords use Simpson's duration and split it between
 /// adjacent samples in proportion to their trapezoidal durations.
 fn integrate<S: PointSurface>(
     level: &Level<'_, S>,
     pairs: usize,
-) -> Result<(f64, f64, TimeTable), SaddleError> {
+) -> Result<(f64, f64, TimeTable, Option<Shape>), SaddleError> {
     let mut action = 0.0;
     let mut half = 0.0;
+    let mut nodes = Vec::new();
     let mut table = vec![TimeKnot {
         lambda: 0.,
         time: 0.,
@@ -556,7 +562,7 @@ fn integrate<S: PointSurface>(
         let (left, right) = (knots[j], knots[j + 1]);
         if j == 0 || j + 1 == last {
             let chord = EndChord::new(left, right, j == 0)?;
-            action += end_action(level, chord, pairs)?;
+            action += end_action(level, chord, pairs, &mut nodes)?;
             let samples = end_clock(level, chord, pairs)?;
             let gained = samples.last().map(|knot| knot.time).ok_or_else(|| {
                 SaddleError::Invalid("the end chord produced no period samples".into())
@@ -568,8 +574,9 @@ fn integrate<S: PointSurface>(
             clock += gained;
             half += gained;
         } else {
-            let (segment_action, segment_half) =
-                open_integral(level, left, right, pairs, &mut table, &mut clock)?;
+            let (segment_action, segment_half) = open_integral(
+                level, left, right, pairs, &mut table, &mut clock, &mut nodes,
+            )?;
             action += segment_action;
             half += segment_half;
         }
@@ -600,6 +607,7 @@ fn integrate<S: PointSurface>(
             linear: false,
             end_tangents: None,
         },
+        Shape::new(level.curve, nodes),
     ))
 }
 
@@ -610,6 +618,7 @@ fn open_integral<S: PointSurface>(
     pairs: usize,
     table: &mut Vec<TimeKnot>,
     clock: &mut f64,
+    nodes: &mut Vec<Node>,
 ) -> Result<(f64, f64), SaddleError> {
     let intervals = 2 * pairs;
     let h = (right - left) / intervals as f64;
@@ -628,6 +637,7 @@ fn open_integral<S: PointSurface>(
         let rate = sample.speed / sample.sigma;
         action += weight * sample.sigma * sample.speed;
         half += weight * rate;
+        nodes.push(Node::interior(&sample, weight * h / 3.0));
         if i == 0 {
             rates[0] = rate;
         } else if i % 2 == 1 {
@@ -710,11 +720,12 @@ impl EndChord {
     }
 }
 
-/// `∫ σ ds` on an end chord, Simpson in `u`.
+/// `∫ σ ds` on an end chord, Simpson in `u`. The samples join `nodes`.
 fn end_action<S: PointSurface>(
     level: &Level<'_, S>,
     chord: EndChord,
     pairs: usize,
+    nodes: &mut Vec<Node>,
 ) -> Result<f64, SaddleError> {
     let intervals = 2 * pairs;
     let h = chord.u_max / intervals as f64;
@@ -729,6 +740,7 @@ fn end_action<S: PointSurface>(
         };
         let sample = level.sample(lambda)?;
         action += weight * sample.sigma * sample.speed * 2.0 * u;
+        nodes.push(Node::end(&sample, u, chord.from_start, weight * h / 3.0));
     }
     Ok(action * h / 3.0)
 }
@@ -1116,7 +1128,7 @@ mod tests {
         let images = array![[-1.], [0.], [1.]];
         let masses = Masses::coordinates(array![1.].view()).unwrap();
         let curve = Curve::new(images.view()).unwrap();
-        let (_, _, table) = quadrature(&InvertedOscillator, &masses, &curve, 0., 4).unwrap();
+        let (_, _, table, _) = quadrature(&InvertedOscillator, &masses, &curve, 0., 4).unwrap();
         for count in [17, 240] {
             let ring = replicas(images.view(), &table, count).unwrap();
             for j in 1..count {
@@ -1131,7 +1143,7 @@ mod tests {
         let images = array![[-1.], [0.], [1.]];
         let masses = Masses::coordinates(array![1.].view()).unwrap();
         let curve = Curve::new(images.view()).unwrap();
-        let (_, _, table) = quadrature(&InvertedOscillator, &masses, &curve, 0., 4).unwrap();
+        let (_, _, table, _) = quadrature(&InvertedOscillator, &masses, &curve, 0., 4).unwrap();
         for beads in [120, 480] {
             let ring = replicas(images.view(), &table, beads).unwrap();
             let dt = ring.period / beads as f64;
