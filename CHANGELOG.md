@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.9.0] - 2026-12-24
+## [0.9.0] - 2026-12-25
 
 This release starts a thermal search without a guess for the path, and places an image of a fixed-energy seed with about ten surface calls instead of about eighty. The new interface is Rust only. The C interface and the Python package keep theirs.
 
