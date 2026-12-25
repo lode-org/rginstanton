@@ -43,9 +43,10 @@ impl Node {
             -sample.slope
         };
         let rate = if u <= 0.0 && rise > 0.0 {
-            // The turning-point limit, also when the band ends a little above
-            // `E`. The rate falls to 0 there only within a layer that is much
-            // thinner than the first panel, and the orbit goes on to `V = E`.
+            // The turning-point limit, also when the band ends above `E`. The
+            // orbit goes on to `V = E`, and this rate stands for part of the
+            // piece that the band leaves out. A rate of 0 here would take the
+            // weight further from that of the orbit at every gap.
             2.0 * sample.speed / (2.0 * rise).sqrt()
         } else {
             // A node without a rate makes the sums non-finite, and `Shape::new`
