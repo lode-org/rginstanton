@@ -103,15 +103,9 @@ needs 143–385 calls (2.1×–6.8× fewer), and tight-noise GPRidge
 optimizer calls (23.7×–33.0× fewer) with zero fallback physical steps while
 matching the converged action to six significant figures.
 
-#+begin_export rst
-.. raw:: html
-
-   <figure class="rgi-figure">
-     <img src="_static/gpridge-active-lineb.svg" alt="Physical optimizer gradient call counts and speedup comparing FIRE2, default-noise GPRidge, and tight-noise GPRidge on a 3D coupled Eckart barrier." width="100%" />
-     <figcaption>Physical optimizer gradient calls (a) and call-reduction factor relative to FIRE2 (b) on the 3D coupled Eckart benchmark (<code>examples/gpridge_active_lineb.py</code>, 11 images, tolerance <code>1e-4</code>). Data: <code>docs/data/gpridge_active_benchmark.tsv</code>, drawn by <code>docs/data/make_gpridge_active_figures.py</code>.</figcaption>
-   </figure>
-
-#+end_export
+#+caption: Physical optimizer gradient calls (a) and call-reduction factor relative to FIRE2 (b) on the 3D coupled Eckart benchmark (~examples/gpridge_active_lineb.py~, 11 images, tolerance ~1e-4~). Data: ~docs/data/gpridge_active_benchmark.tsv~, drawn by ~docs/data/make_gpridge_active_figures.py~.
+#+attr_rst: :alt Physical optimizer gradient call counts and speedup comparing FIRE2, default-noise GPRidge, and tight-noise GPRidge on a 3D coupled Eckart barrier. :width 100%
+[[file:_static/gpridge-active-lineb.svg]]
 
 | =E / V^\ddagger= | FIRE2 calls | GPRidge ($\sigma^2=10^{-4}$) | GPRidge ($\sigma^2=10^{-10}$) | Tight speedup | Action $W$ |
 |------------------+-------------+------------------------------+-------------------------------+---------------+------------|
@@ -171,15 +165,9 @@ than raw support count:
   by up to 80% at deep tunneling and loses the unstable mode
   (=negative_modes = 0=) at $E = 0.15$.
 
-#+begin_export rst
-.. raw:: html
-
-   <figure class="rgi-figure">
-     <img src="_static/support-subset-hessians.svg" alt="Relative rate error versus support placement and curvature gradient cost across 5- to 11-support Hessian schedules on a coupled Eckart benchmark." width="100%" />
-     <figcaption>Relative rate error against full 11-image curvature on a 64-bead ring (a) and curvature gradient cost per Cartesian degree of freedom versus worst-case error (b) for the coupled Eckart bath benchmark (<code>examples/support_subset_hessians.py</code>). Data: <code>docs/data/support_subset_hessians.tsv</code>, drawn by <code>docs/data/make_gpridge_active_figures.py</code>.</figcaption>
-   </figure>
-
-#+end_export
+#+caption: Relative rate error against full 11-image curvature on a 64-bead ring (a) and curvature gradient cost per Cartesian degree of freedom versus worst-case error (b) for the coupled Eckart bath benchmark (~examples/support_subset_hessians.py~). Data: ~docs/data/support_subset_hessians.tsv~, drawn by ~docs/data/make_gpridge_active_figures.py~.
+#+attr_rst: :alt Relative rate error versus support placement and curvature gradient cost across 5- to 11-support Hessian schedules on a coupled Eckart benchmark. :width 100%
+[[file:_static/support-subset-hessians.svg]]
 
 ** Ward-completed support Hessians
 

@@ -23,3 +23,19 @@ Repository = "https://github.com/lode-org/rginstanton"
 [tool.scikit-build]
 wheel.packages = ["python/rginstanton"]
 sdist.include = ["Cargo.lock"]
+
+# The wheels are built from the source distribution, which carries the tests.
+[tool.cibuildwheel]
+build = "cp312-*"
+skip = "*-musllinux*"
+test-extras = ["config"]
+test-requires = ["pytest"]
+test-command = [
+    "python -m pytest -q {package}/tests/python {package}/tests/rgconf",
+    "python {package}/examples/eckart.py",
+]
+
+# The containers have no Rust.
+[tool.cibuildwheel.linux]
+before-all = "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal"
+environment = { PATH = "$HOME/.cargo/bin:$PATH" }

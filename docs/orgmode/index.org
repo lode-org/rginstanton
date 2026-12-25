@@ -1,23 +1,21 @@
 #+TITLE: rginstanton
-#+OPTIONS: toc:nil num:nil
+#+OPTIONS: toc:nil num:nil title:nil
 
-#+begin_export rst
-.. raw:: html
+* rginstanton
 
-   <div class="rgi-hero">
-     <img class="rgi-hero-logo rgi-hero-logo-light" src="_static/logo-light.svg" width="252" height="63" alt="rginstanton" />
-     <img class="rgi-hero-logo rgi-hero-logo-dark" src="_static/logo-dark.svg" width="252" height="63" alt="rginstanton" />
-     <p class="rgi-hero-tagline">Tunneling paths at a fixed energy or a fixed temperature, and quantum transition-state rates, from energies and gradients.</p>
-     <div class="rgi-hero-pills">
-       <span>LI-NEB</span>
-       <span>Ring polymers</span>
-       <span>Rust + C + Python</span>
-       <span>rgpot</span>
-       <span>eOn</span>
-     </div>
-   </div>
+#+attr_rst: :title Instanton paths and quantum transition-state rates
+#+begin_hero
+Tunneling paths at a fixed energy or a fixed temperature, and quantum transition-state rates, from energies and gradients.
 
-#+end_export
+- LI-NEB
+- Ring polymers
+- Rust + C + Python
+- rgpot
+- eOn
+- [[file:guide.org][Getting started]]
+- [[file:lineb.org][LI-NEB tutorial]]
+- [[file:theory.org][Theory and comparison]]
+#+end_hero
 
 rginstanton finds the path a system tunnels along at a chosen energy below a
 barrier, and turns that path into a quantum rate. You supply the potential
@@ -42,7 +40,7 @@ calculation, or read [[file:theory.org][Theory and comparison]] for what the
 path search finds and how it compares with ring-polymer instanton codes.
 [[file:thermal.org][Instantons at a fixed temperature]] covers the closed paths.
 
-* Why rginstanton
+** Why rginstanton
 
 The line-integral nudged elastic band of rginstanton solves the instanton
 problem at a fixed energy, where ring-polymer instanton codes such as i-PI and
@@ -103,7 +101,7 @@ reports the measurements.
 | Rate observation | [[file:reference.org][API reference]] |
 | Native potential | =rgpot= Cargo feature |
 
-* Install in an environment
+** Install in an environment
 
 The Python wheels on PyPI are built for CPython 3.12. With uv, create a
 3.12 environment and install the binary wheel only:
@@ -116,7 +114,7 @@ uv pip install --python .venv --only-binary=:all: rginstanton==0.9.0
 The [[file:guide.org][Getting started]] page covers the rg-forge packages,
 the C consumer and the =rgpot= feature.
 
-* Documentation map
+** Documentation map
 
 #+begin_export rst
 .. grid:: 1 2 2 2
@@ -194,11 +192,11 @@ the C consumer and the =rgpot= feature.
 
 #+end_export
 
-* Source and licence
+** Source and licence
 
 - Repository: https://github.com/lode-org/rginstanton
-- [[file:../../LICENSE][LICENSE]]
-- [[file:../../LICENSES/NOTICE.txt][LICENSES/NOTICE.txt]]
+- [[https://github.com/lode-org/rginstanton/blob/main/LICENSE][LICENSE]]
+- [[https://github.com/lode-org/rginstanton/blob/main/LICENSES/NOTICE.txt][LICENSES/NOTICE.txt]]
 - The fixed-energy algorithms come from the public rgsaddle 0.8.0 registry archive.
 
 #+begin_export rst

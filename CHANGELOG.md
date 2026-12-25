@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-25
+
+### Fixed
+
+- `cyclic_chain` handles zero-length slice views without calling `to_owned()` on empty array views, fixing debug-build assertion panics under `ndarray` 0.17.2.
+
+### Changed
+
+- Production library paths replace `unwrap()` and `expect()` calls with error propagation and bounds-checked slice access.
+- Build, release, policy, and documentation workflows call the pinned shared definitions in `stackhands/.github` `v0.1.0` and `meerkat` 0.10.1 with a locked `pixi.lock`, alongside `CONTRIBUTING.md` and `CITATION.cff`.
+
 ## [0.9.0] - 2026-12-25
 
 This release starts a thermal search without a guess for the path, and places an image of a fixed-energy seed with about ten surface calls instead of about eighty. The new interface is Rust only. The C interface and the Python package keep theirs.

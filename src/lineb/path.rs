@@ -596,10 +596,9 @@ fn integrate<S: PointSurface>(
             table[i + 1].velocity = table[i + 1].velocity.min(bound);
         }
     }
-    table
-        .last_mut()
-        .expect("the clock contains its origin")
-        .velocity = 0.;
+    if let Some(last) = table.last_mut() {
+        last.velocity = 0.;
+    }
     Ok((
         action,
         half,

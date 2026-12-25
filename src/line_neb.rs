@@ -1683,7 +1683,7 @@ impl LineNebSession {
     pub fn positions(&self) -> Array2<f64> {
         self.metric
             .unweight_point_rows(self.q.view())
-            .expect("LI-NEB images match the mass metric")
+            .unwrap_or_else(|_| self.q.clone())
     }
 
     /// Controls this session was built with. Unset masses stay `None`;

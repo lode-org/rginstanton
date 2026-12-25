@@ -57,11 +57,13 @@ pub(in crate::lineb) fn force_clock<S: PointSurface>(
     let mut arc = vec![0.];
     let mut lambda = vec![0.];
     let mut image_arc = vec![0.];
+    let mut last_lambda = 0.;
+    let mut last_arc = 0.;
     let panels = 8 * pairs;
     let metric = |x| l2(curve.tangent(x).view());
     for chord in curve.knots.windows(2) {
         for i in 1..=panels {
-            let a = *lambda.last().unwrap();
+            let a = last_lambda;
             let b = if i == panels {
                 chord[1]
             } else {
@@ -71,10 +73,12 @@ pub(in crate::lineb) fn force_clock<S: PointSurface>(
             if !ds.is_finite() || ds <= 0. {
                 return Err(SaddleError::Invalid("invalid spline arc length".into()));
             }
-            arc.push(arc.last().unwrap() + ds);
+            last_arc += ds;
+            last_lambda = b;
+            arc.push(last_arc);
             lambda.push(b);
         }
-        image_arc.push(*arc.last().unwrap());
+        image_arc.push(last_arc);
     }
     let inverse = Spline::new(&arc, &lambda);
     let samples: Vec<_> = curve

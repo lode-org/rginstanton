@@ -1,12 +1,14 @@
 name: Solver and bindings
+
 on:
   push:
     branches: [main, develop]
   pull_request:
   workflow_dispatch:
-  workflow_call:
+
 permissions:
   contents: read
+
 jobs:
   native:
     # A new push to a pull request stops the run of its older commit. Every other run has a
@@ -15,66 +17,19 @@ jobs:
       group: native-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
       cancel-in-progress: true
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - run: cargo test --locked --release --features capi,rgpot
       - run: cargo run --locked --release --example eckart
       - run: cargo doc --locked --no-deps --features capi,rgpot
       - run: cargo package --locked
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: rginstanton-crate
-          path: target/package/*.crate
-          if-no-files-found: error
-          overwrite: true
-  python:
-    strategy:
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: '3.12'
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-      - run: python -m pip install build pytest
-      - if: runner.os != 'Linux'
-        run: python -m build
-      - if: runner.os == 'Linux'
-        run: python -m build --sdist
-      - name: Build portable Linux wheel from the sdist
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          python -m pip install cibuildwheel==4.3.0
-          python -m cibuildwheel dist/*.tar.gz --output-dir dist
-        env:
-          CIBW_BUILD: cp312-manylinux_x86_64
-          CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
-          CIBW_BEFORE_ALL_LINUX: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal
-          CIBW_ENVIRONMENT_LINUX: 'PATH="/root/.cargo/bin:$PATH"'
-      - run: python -c "import glob,subprocess,sys;subprocess.check_call([sys.executable,'-m','pip','install',glob.glob('dist/*.whl')[0]+'[config]'])"
-      - name: Verify installed license notices
-        shell: python
-        run: |
-          from importlib.metadata import distribution
-          from pathlib import Path
 
-          expected = {Path("LICENSE"), *Path("LICENSES").glob("*.txt")}
-          dist = distribution("rginstanton")
-          names = dist.metadata.get_all("License-File", [])
-          assert {Path(name) for name in names} == expected, names
-          for source in expected:
-              suffix = ".dist-info/licenses/" + source.as_posix()
-              installed, = (item for item in dist.files if item.as_posix().endswith(suffix))
-              assert installed.locate().read_text(encoding="utf-8") == source.read_text(encoding="utf-8")
-      - run: python -m pytest -q tests/python tests/rgconf
-      - run: python examples/eckart.py
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: rginstanton-python312-${{ matrix.os }}
-          path: dist/*
-          if-no-files-found: error
-          overwrite: true
+  wheels:
+    uses: stackhands/.github/.github/workflows/wheels.yml@77b2459c70fae932514bb7d581046b78b79a94bc # main
+    with:
+      systems: linux-x86_64 macos-arm64 windows-x86_64
+      from-sdist: true
