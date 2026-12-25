@@ -14,10 +14,10 @@ permissions:
 jobs:
   tag:
     if: github.ref_type == 'tag'
-    uses: stackhands/.github/.github/workflows/release-tag.yml@d926215bb3f54cb2bbeff4be1f9719d326a2812d # main
+    uses: stackhands/.github/.github/workflows/release-tag.yml@77b2459c70fae932514bb7d581046b78b79a94bc # main
 
   wheels:
-    uses: stackhands/.github/.github/workflows/wheels.yml@d926215bb3f54cb2bbeff4be1f9719d326a2812d # main
+    uses: stackhands/.github/.github/workflows/wheels.yml@77b2459c70fae932514bb7d581046b78b79a94bc # main
     with:
       systems: linux-x86_64 macos-arm64 windows-x86_64
       from-sdist: true
@@ -40,7 +40,7 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           skip-existing: true
-      - uses: stackhands/.github/.github/actions/verify-pypi@d926215bb3f54cb2bbeff4be1f9719d326a2812d # main
+      - uses: stackhands/.github/.github/actions/verify-pypi@77b2459c70fae932514bb7d581046b78b79a94bc # main
 
   # The crate does not wait for the wheels, whose runners are sometimes missing. The token is
   # for a crate that crates.io does not know yet.
@@ -56,7 +56,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: stackhands/.github/.github/actions/publish-crates@d926215bb3f54cb2bbeff4be1f9719d326a2812d # main
+      - uses: stackhands/.github/.github/actions/publish-crates@77b2459c70fae932514bb7d581046b78b79a94bc # main
         with:
           crates: rginstanton
           token: ${{ secrets.CARGO_REGISTRY_TOKEN }}
@@ -71,6 +71,6 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: stackhands/.github/.github/actions/release@d926215bb3f54cb2bbeff4be1f9719d326a2812d # main
+      - uses: stackhands/.github/.github/actions/release@77b2459c70fae932514bb7d581046b78b79a94bc # main
         with:
           artifacts: 'dist-*'
