@@ -9,6 +9,11 @@ permissions:
   contents: read
 jobs:
   native:
+    # A new push to a pull request stops the run of its older commit. Every other run has a
+    # group of its own.
+    concurrency:
+      group: native-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
