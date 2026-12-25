@@ -13,7 +13,7 @@ shift 2
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -r "$work"' EXIT
-[ $# -gt 0 ] || set -- segments arcs determinants rates ring_rates bands paths gp
+[ $# -gt 0 ] || set -- segments arcs determinants rates ring_rates bands paths geodesics gp
 
 for name; do
     include="-I$source"
@@ -34,6 +34,8 @@ for name; do
     paths)
         units="AmplitudeContinuation FrequencyFittedKinetic GaussianSegments
                HarmonicReference PotentialPath TwistedConstraintNewton" ;;
+    geodesics)
+        units="ZeroEnergyGeodesic" ;;
     gp)
         units=
         for headers in "$source"/subprojects/*/include; do

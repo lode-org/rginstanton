@@ -33,6 +33,11 @@ use ndarray::{Array1, ArrayView1, ArrayView2};
 use crate::error::SaddleError;
 use crate::gaussian_segment::NormalModes;
 
+/// `ln(sech(x))` for `x >= 0`, also where `cosh(x)` overflows.
+pub(crate) fn log_sech(x: f64) -> f64 {
+    std::f64::consts::LN_2 - x - (-2.0 * x).exp().ln_1p()
+}
+
 /// One round-trip tail from a matching point.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HarmonicTail {
@@ -122,7 +127,7 @@ impl HarmonicTurningTail {
                 ));
             }
             let tangent = x.tanh();
-            let log_sech = log_two - x - (-2.0 * x).exp().ln_1p();
+            let log_sech = log_sech(x);
             momentum[i] = omega * tangent * modal[i];
             turn[i] = log_sech.exp() * modal[i];
             action += modal[i] * momentum[i];

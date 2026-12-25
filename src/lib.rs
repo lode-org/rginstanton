@@ -7,6 +7,7 @@
 //! - [`ring_search`] and [`arc_search`] find the closed path at a fixed
 //!   temperature, as a ring polymer or as an arc with a harmonic tail.
 //!   [`ring_rate`] and [`loop_rate`] give the rate through it.
+//!   [`geodesic`] builds a fixed-energy path that those searches can start from.
 //! - [`learned_path`] and [`optimize_learned_line_neb`] search on a model that
 //!   learns the surface on the way.
 //!
@@ -31,6 +32,7 @@ pub mod capi;
 pub mod cyclic_chain;
 pub mod force_gradient;
 pub mod gaussian_segment;
+pub mod geodesic;
 pub mod goswami;
 pub mod harmonic_reference;
 pub mod harmonic_tail;
