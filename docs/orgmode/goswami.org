@@ -22,6 +22,43 @@ dimensionless shape invariants =eta_shape= and =eta2_shape= to construct the
 uniform Kemble–Dunham transmission =P(E) = 1 / (1 + exp(sigma_eff(E)))= and
 regularized endpoint tails (~deep_tunnelling_endpoint_tail~).
 
+* The anharmonic weight next to the barrier top
+Without =I_3(E)=, the anharmonic weight is the ratio of
+
+\[ d_1 = 1 - \frac{W}{\Delta E\, \tau_{\mathrm{half}}}, \qquad \Delta E = V_\ddagger - E, \]
+
+to its value for an Eckart barrier. The weight is 0 on a parabola, 1 on an
+Eckart barrier and 3/4 at the top of a Gaussian one. Both numbers vanish at the
+top in proportion to the relative depth
+$\varepsilon = \Delta E / (V_\ddagger - V_R)$, and $d_1$ is the small difference
+of two nearly equal numbers.
+
+~LinebPath::goswami_factor~ takes that difference before it integrates. With the
+arc length =s= counted from the top, and $\sigma = \sqrt{2(V - E)}$ zero at both
+turning points, partial integration of =W= gives
+
+\[ \Delta E\, \tau_{\mathrm{half}} - W = \int \frac{(V_\ddagger - V) + \tfrac12\, s\, V'(s)}{\sigma}\,\mathrm{d}s . \]
+
+The numerator is zero at every point of a parabola, so the number of quadrature
+nodes hardly matters. The integral reads the energies and gradients that the
+action uses and costs no surface calls. What is left is the rounding of the
+potential. The weight is set to 0 once this rounding exceeds what the weight is
+made of:
+
+- with energies counted from the reactant, for $\varepsilon$ below about 3e-8;
+- with energies counted from the barrier top, for $\varepsilon$ below about 7e-12.
+
+The transmission of a barrier that is not a parabola jumps there. The energies
+no longer hold its shape, so more nodes do not help. Count the energies from the
+barrier top to come closer to it.
+
+~goswami_factor~ knows only =W= and =tau_half=. A relative error $\delta$ in one of
+them changes the weight by about $4\delta/\varepsilon$. The action and the half
+period of a ~LinebPath~ with the default 4 Simpson pairs per chord have
+$\delta$ near 2e-6, so call the method of the path. For exact inputs the weight
+holds down to $\varepsilon$ of about 7e-12, where it is set to 0. With =I_3(E)= the
+same limit applies.
+
 * Thermal flux integration and conformal/drift W_2^dyn(E)
 For thermal rates across crossover and deep-tunnelling temperatures,
 ~goswami_thermal_factor~ delegates the Boltzmann-weighted energy integral

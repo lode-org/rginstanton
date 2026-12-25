@@ -568,7 +568,26 @@ pub struct GoswamiFactor {
 }
 
 /// Compute the Goswami factor `G(E) = exp(ln G(E))` and verify `action_consistency`.
+///
+/// Without the moment `I_3`, the anharmonic weight is a ratio of two numbers
+/// that both vanish at the barrier top. With `ε` the depth below the top as a
+/// fraction of the barrier, a relative error `δ` in the action or the half
+/// period changes the weight by about `4 δ / ε`. The weight is 0 for `ε` below
+/// about 7e-12, where the rounding of exact inputs would reach 1e-3 of it.
+/// [`LinebPath::goswami_factor`] measures the weight without this loss.
 pub fn goswami_factor(input: &GoswamiInput) -> Result<GoswamiFactor, SaddleError> {
+    factor(input, None)
+}
+
+/// The departure of a barrier from a parabola, measured along its path.
+struct PathDefect {
+    /// `1 − W / (ΔE_‡ τ_half)`.
+    value: f64,
+    /// Its error from the rounding of the potential.
+    rounding: f64,
+}
+
+fn factor(input: &GoswamiInput, path: Option<PathDefect>) -> Result<GoswamiFactor, SaddleError> {
     if !(input.energy.is_finite()
         && input.barrier_energy.is_finite()
         && input.reactant_energy.is_finite()
@@ -649,11 +668,8 @@ pub fn goswami_factor(input: &GoswamiInput) -> Result<GoswamiFactor, SaddleError
     let b0 = 0.5 * s0_corr_over_hbar + alpha_e;
     let d1 = 1.0 - 2.0 * eta_shape;
     let zero_tol = f64::EPSILON.powf(0.75);
-    let zeta = if 1.0 + r > zero_tol {
-        (1.0 - r) / (1.0 + r)
-    } else {
-        1.0
-    };
+    // (1 − r)/(1 + r) without the cancellation of 1 − r at the top.
+    let zeta = delta_e_top / delta_v_barrier / ((1.0 + r) * (1.0 + r));
 
     let (eta2_shape, eckart_null_residual, anharmonic_weight) = if let Some(i3) = input.moment_i3 {
         if !(i3.is_finite() && i3 > 0.0 && one_way_action_corr > 0.0) {
@@ -688,8 +704,9 @@ pub fn goswami_factor(input: &GoswamiInput) -> Result<GoswamiFactor, SaddleError
             (Some(eta2), eckart_null, 0.0)
         }
     } else {
-        let w_1mom = if 1.0 - r > f64::EPSILON.sqrt() {
-            (d1 / zeta).clamp(0.0, 1.0)
+        let (defect, rounding) = path.map_or((d1, 0.0), |path| (path.value, path.rounding));
+        let w_1mom = if zeta > zero_tol.max(rounding) {
+            (defect / zeta).clamp(0.0, 1.0)
         } else {
             0.0
         };
@@ -920,6 +937,14 @@ impl<D> LinebPath<D> {
     /// `G(E) = exp(ln G(E))` directly from this path's measured spline
     /// abbreviated action `W(E)` and half-period `τ_half(E)` at zero extra
     /// surface evaluations.
+    ///
+    /// The anharmonic weight comes from one integral along the path that
+    /// vanishes on a parabola, so the errors of `W` and `τ_half` do not enter
+    /// it. What is left near the top is the rounding of the potential. The
+    /// weight is 0 once that rounding exceeds what the weight is made of. With
+    /// `ε` the depth below the top as a fraction of the barrier, this happens
+    /// for `ε` below about 3e-8 when energies are counted from the reactant,
+    /// and below about 7e-12 when they are counted from the barrier top.
     pub fn goswami_factor(
         &self,
         barrier_energy: f64,
@@ -933,13 +958,55 @@ impl<D> LinebPath<D> {
             self.half_period,
             self.hbar,
         );
-        goswami_factor(&input)
+        let delta_e_top = barrier_energy - self.energy;
+        let largest = self.energy.abs().max(barrier_energy.abs());
+        let defect = self.shape.map(|shape| PathDefect {
+            value: shape.defect(delta_e_top),
+            rounding: f64::EPSILON * largest / delta_e_top,
+        });
+        factor(&input, defect)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_weight_without_i3_keeps_its_limit_at_the_barrier_top() {
+        type Barrier = (fn(f64) -> f64, f64);
+        let barriers: [Barrier; 3] = [
+            (|s| -s.tanh().powi(2), 1.0),
+            (|s| -s * s, 0.0),
+            (|s| (-s * s).exp_m1(), 0.75),
+        ];
+        for depth in [1e-6_f64, 1e-8, 1e-10] {
+            let turns = [
+                depth.sqrt().atanh(),
+                depth.sqrt(),
+                (-(-depth).ln_1p()).sqrt(),
+            ];
+            for ((v, limit), turn) in barriers.into_iter().zip(turns) {
+                let quad = desingularized_turning_quadrature(-turn, turn, -depth, 64, v).unwrap();
+                let input = GoswamiInput::new(
+                    -depth,
+                    0.0,
+                    -1.0,
+                    quad.one_way_action,
+                    quad.half_period,
+                    1.0,
+                );
+                let weight = goswami_factor(&input).unwrap().anharmonic_weight;
+                // The weight multiplies the rounding of the action and the
+                // half period, a few dozen ulps here, by 4 / depth.
+                let allowed = depth + 128.0 * f64::EPSILON / depth;
+                assert!(
+                    (weight - limit).abs() <= allowed,
+                    "depth {depth:e}: {weight}, limit {limit}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn goswami_factor_recovers_exact_eckart_and_parabolic_limits() {

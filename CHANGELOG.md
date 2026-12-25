@@ -24,6 +24,8 @@ This release starts a thermal search without a guess for the path, and places an
 
 - `goswami_factor` keeps the anharmonic shift for every energy above the reactant energy. It returned a shift of 0 when `alpha_e` was below about 1.8e-12, where the exact shift of a barrier `cos^2 s` at an energy of 1e-14 is about 48. The transmission there was too large by that exponent.
 - `goswami_factor` keeps the digits of the shift on a very thin barrier, with an action far below `hbar`. The error was about 0.02 at an action of 4e-8 `hbar`.
+- `LinebPath::goswami_factor` finds the anharmonic weight next to the barrier top. It took the weight from the difference of the action and the half period, whose quadrature errors exceed that difference at a relative depth below about 1e-5. On a parabola, where the shift is 0, it gave -0.40 at a depth of 1e-5 and -0.57 at 1e-6. Below 3e-8 it gave 0 for every barrier, where the shift of an Eckart barrier is -0.57. The weight now comes from one integral that vanishes on a parabola, over the same surface calls. It is 0 only where the rounding of the energies hides the shape of the barrier. The manual page [Goswami factor](https://rginstanton.rgoswami.me/goswami.html) gives these depths.
+- `goswami_factor` without the moment `I_3` keeps the anharmonic weight down to a relative depth of 7e-12 below the barrier top, where it dropped it at 3e-8.
 
 ## [0.8.0] - 2026-12-24
 
