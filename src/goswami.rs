@@ -110,7 +110,7 @@ fn legendre_p_and_deriv(n: usize, x: f64) -> (f64, f64) {
 }
 
 #[cfg(feature = "gjp-native")]
-fn gauss_legendre_nodes_weights(n: usize) -> Result<(Vec<f64>, Vec<f64>), SaddleError> {
+pub(crate) fn gauss_legendre_nodes_weights(n: usize) -> Result<(Vec<f64>, Vec<f64>), SaddleError> {
     let (nodes, weights) =
         gauss_jacobi_quad::gauss_jacobi(n, 0.0, 0.0, gauss_jacobi_quad::Method::Auto).map_err(
             |err| SaddleError::Solver(format!("gauss-jacobi-quad Gauss-Legendre failed: {err}")),
@@ -125,7 +125,7 @@ fn gauss_legendre_nodes_weights(n: usize) -> Result<(Vec<f64>, Vec<f64>), Saddle
 }
 
 #[cfg(not(feature = "gjp-native"))]
-fn gauss_legendre_nodes_weights(n: usize) -> Result<(Vec<f64>, Vec<f64>), SaddleError> {
+pub(crate) fn gauss_legendre_nodes_weights(n: usize) -> Result<(Vec<f64>, Vec<f64>), SaddleError> {
     let mut nodes = vec![0.0_f64; n];
     let mut weights = vec![0.0_f64; n];
     let m = n.div_ceil(2);

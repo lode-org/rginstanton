@@ -30,6 +30,12 @@ next to them repeat each calculation in Rust and compare every number.
 | Eigen | 3.4.1 |
 | Compiler | g++ 15.2.0, `-std=c++20 -O2`, x86-64 |
 
+`baths.txt` was made later, from GPRidge commit `aee1b62cbd9a00378138b9f7459b0524cdfdc3b4`,
+with g++ 13.3.0 and Eigen 3.4.0
+(`EIGEN_WORLD_VERSION` 3, `EIGEN_MAJOR_VERSION` 4, `EIGEN_MINOR_VERSION` 0),
+still at `-std=c++20 -O2`. Its three rows below are the release run
+`cargo +1.89.0 test --locked --offline --release --features capi,rgpot --test reference -- --nocapture`.
+
 To make them again, or to add a program:
 
 ```sh
@@ -154,3 +160,6 @@ is, they differ by 0.10 at both (`change_by_length` in `ring_rates.txt`).
 | zero-energy geodesic search | 28 | 5.9e-16 |
 | thermal period and seed | 45 | 1.7e-13 |
 | geodesic proposal trust | 23 | 3.5e-16 |
+| `HarmonicBathResponse` | 24 | 1.7e-16 |
+| `RingBathKernel` | 201 | 1.7e-16 |
+| `GaussianInfluenceFunctional` | 15 | 5.4e-15 |
