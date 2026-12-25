@@ -1,0 +1,76 @@
+#+TITLE: A geodesic start
+#+OPTIONS: toc:nil num:nil ^:{}
+
+A search at fixed temperature needs a first closed path. =thermal_instanton_start= builds one from a minimum, an index-one saddle and a period =hbar / (k_B T)=. The nodes are the stored half of a reflected ring, which is what =optimize_ring= takes when the reflection fixes the phase.
+
+The construction stays in the chart of the searches: the minimum at the origin, energies above its bottom. A fixed-energy path is lowered from the saddle to a sphere about the minimum. On that sphere the softest quadratic energy is one hundredth of the barrier, and the sphere is kept at most halfway to the saddle. The path is then shortened as a geodesic of the Jacobi metric at zero energy, =ds sqrt(2 V)= @@rst::cite:`anikinLowerPartSpectrum2016`@@. A harmonic dwell is joined to that arc so the round trip equals the period, and the nodes are read off at the times a reflected ring already uses, =step * (j + 1/2)= from the outer turning point.
+
+Schwetlick and Zimmer shorten paths in the same metric in the classically allowed region @@rst::cite:`schwetlickLongTimeClassical2009`@@. Here the path lies in the forbidden region, and each step is a block Newton correction. The images are kept at equal chord lengths by a tangential Newton step, where the string method interpolates onto equal arc length @@rst::cite:`eSimplifiedImprovedString2007`@@.
+
+The period must be longer than =2 pi / omega=, which belongs to the crossover temperature =hbar omega / (2 pi k_B)= of the unstable frequency =omega= at the saddle @@rst::cite:`affleckQuantumstatisticalMetastability1981`@@. The branch of low energy that the harmonic dwell describes has no period close to that limit, and the start refuses it. A cosine of small amplitude about the saddle starts a search there.
+
+* One cubic well
+
+The doctest of =thermal_instanton_start= runs this example. =V(q) = q^2 (1 - q) / 2= has its minimum at the origin and its saddle at =2/3=. The period is five times the crossover period =2 pi=.
+
+#+begin_src rust
+use ndarray::{array, Array1, Array2, ArrayView1, ArrayView2};
+use rginstanton::{
+    thermal_instanton_start, PathSurface, PointSurface, SaddleError, StationaryPoint,
+    ThermalStartOptions,
+};
+
+struct Cubic;
+
+impl PointSurface for Cubic {
+    fn eval(&self, q: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let x = q[0];
+        Ok((0.5 * x * x * (1.0 - x), array![x * (1.0 - 1.5 * x)]))
+    }
+}
+
+impl PathSurface for Cubic {
+    fn search_hessians(&self, q: ArrayView2<f64>) -> Result<Vec<Array2<f64>>, SaddleError> {
+        Ok(q.column(0).iter().map(|x| array![[1.0 - 3.0 * x]]).collect())
+    }
+}
+
+let minimum = StationaryPoint {
+    position: array![0.0],
+    energy: 0.0,
+    hessian: array![[1.0]],
+};
+let saddle = StationaryPoint {
+    position: array![2.0 / 3.0],
+    energy: 2.0 / 27.0,
+    hessian: array![[-1.0]],
+};
+let period = 10.0 * std::f64::consts::PI;
+let start = thermal_instanton_start(
+    &minimum,
+    &saddle,
+    period,
+    1.0,
+    &Cubic,
+    &ThermalStartOptions::default(),
+)?;
+assert!(start.nodes[0][0] > 0.5);
+assert!(start.nodes.last().unwrap()[0] < 0.2);
+#+end_src
+
+The first stored node is the outer turning point and the last is near the well.
+
+* What the start costs
+
+=tests/geodesic_start.rs= counts the calls. Its surfaces are the cubic well above, and the same well with the term =2 (y - b x^2)^2=, whose valley follows a parabola. The periods are twice and five times that of the crossover. A ring of 32 stored nodes is searched to a force below =1e-8=, from this start and from the Gaussian pulse of =examples/metastable_decay.rs= on the floor of the valley. A call gives an energy and its gradient. The Hessians are counted apart.
+
+| Surface | Period | Calls of the start | Hessians of the start | Calls of the search | Hessians of the search | Steps | Calls from the pulse | Hessians from the pulse | Steps from the pulse |
+|---------+--------+--------------------+-----------------------+---------------------+------------------------+-------+----------------------+-------------------------+----------------------|
+| cubic | 2 | 251 | 34 | 128 | 96 | 3 | 192 | 160 | 5 |
+| cubic | 5 | 251 | 34 | 128 | 96 | 3 | 224 | 192 | 6 |
+| =b= = 0.5 | 2 | 271 | 51 | 128 | 96 | 3 | 160 | 128 | 4 |
+| =b= = 0.5 | 5 | 271 | 51 | 128 | 96 | 3 | 160 | 128 | 4 |
+| =b= = 1 | 2 | 307 | 51 | 128 | 96 | 3 | 224 | 192 | 6 |
+| =b= = 1 | 5 | 307 | 51 | 128 | 96 | 3 | 224 | 192 | 6 |
+
+Both searches end at the same action, to =1e-12=. The geodesic start saves the search one to three steps, and each step takes a Hessian at every node. It costs 250 to 310 calls of its own, most of them for the two branches of the fixed-energy path, and two or three Hessians for each of its 17 images. Where a pulse of the right height and width is known, as on these wells, that pulse is the cheaper start. The geodesic start needs the two stationary points and the period only. It is made for a path that no such formula describes, and for a surface whose calls are cheap, such as a learned one.

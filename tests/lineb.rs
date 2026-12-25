@@ -295,6 +295,63 @@ fn straight_path<S: PointSurface>(surface: &S, end: f64, energy: f64) -> rginsta
     .unwrap()
 }
 
+/// A barrier of height 1 on a line, with `top` added to its energies.
+struct Barrier {
+    value: fn(f64) -> (f64, f64),
+    top: f64,
+}
+
+impl PointSurface for Barrier {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let (value, slope) = (self.value)(x[0]);
+        Ok((self.top + value, ndarray::array![slope]))
+    }
+}
+
+/// The anharmonic weight of an Eckart barrier is 1 and that of a parabola 0.
+/// A Gaussian barrier has 3/4 at its top.
+#[test]
+fn the_goswami_weight_of_a_path_keeps_its_limit_at_the_barrier_top() {
+    let eckart = |x: f64| {
+        let t = x.tanh();
+        (-t * t, -2.0 * t * (1.0 - t * t))
+    };
+    let parabola = |x: f64| (-x * x, -2.0 * x);
+    let gaussian = |x: f64| ((-x * x).exp_m1(), -2.0 * x * (-x * x).exp());
+    let weight = |value: fn(f64) -> (f64, f64), end: f64, top: f64, depth: f64| {
+        straight_path(&Barrier { value, top }, end, top - depth)
+            .goswami_factor(top, top - 1.0)
+            .unwrap()
+            .anharmonic_weight
+    };
+    let gaussian_turn = |depth: f64| (-(-depth).ln_1p()).sqrt();
+    for depth in [1e-4_f64, 1e-6, 1e-8, 1e-10] {
+        let end = depth.sqrt();
+        for (found, limit) in [
+            (weight(eckart, end.atanh(), 0.0, depth), 1.0),
+            (weight(parabola, end, 0.0, depth), 0.0),
+            (weight(gaussian, gaussian_turn(depth), 0.0, depth), 0.75),
+        ] {
+            assert!(
+                (found - limit).abs() < 1e-4,
+                "depth {depth:e}: {found}, limit {limit}"
+            );
+        }
+    }
+    // A band can end a little above its energy. A parabola has no weight then
+    // either, and the weight of the others moves with the gap, not in a step.
+    let (depth, high) = (1e-5, 1e-5 * (1.0 - 1e-6));
+    let found = weight(gaussian, gaussian_turn(high), 0.0, depth);
+    assert!((found - 0.75).abs() < 1e-4, "{found}");
+    let found = weight(parabola, (0.99 * depth).sqrt(), 0.0, depth);
+    assert!(found < 1e-6, "{found}");
+    // Counted from the reactant, the energies round at 1e-16. That leaves the
+    // weight at a depth of 1e-6 and exceeds what it is made of at 1e-9.
+    let resolved = weight(gaussian, gaussian_turn(1e-6), 1.0, 1e-6);
+    assert!((resolved - 0.75).abs() < 0.01, "{resolved}");
+    assert_eq!(weight(gaussian, gaussian_turn(1e-9), 1.0, 1e-9), 0.0);
+}
+
 /// Both end knots sit exactly on the turning points `x = ±1` of the
 /// parabola at `E = 1/2`. The half period of the inverted harmonic well
 /// is `π` at every energy.

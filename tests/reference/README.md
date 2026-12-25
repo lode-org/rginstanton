@@ -37,6 +37,8 @@ sh tests/reference/generate.sh PATH_TO_GPRIDGE PATH_TO_EIGEN_INCLUDE [NAME...]
 cargo test --release --test reference -- --nocapture
 ```
 
+`geodesics` was compiled with g++ 13.3.0 and Eigen 3.4.0, `-std=c++20 -O2`.
+
 The second command prints the agreement of each unit. `gp` includes headers of
 the whole library, so it needs the complete source tree with its subprojects:
 
@@ -66,6 +68,14 @@ and is stopped at 6e-7; the loop found here with a process is compared with
 that search and with the loop of the exact model. From one start GPRidge gives
 up at a force of 0.04 (`fixed.2.refused` in `arcs.txt`), and this crate finds
 the loop.
+
+The residuals that the geodesic search drives to zero are compared by their
+plain difference, because both are rounding error. The recorded thermal period
+comes from a bisection that stops at a residual of 2e-13 of the period, and
+this crate takes the root by Brent's method. The energy at the end of a
+harmonic tail falls exponentially with its duration, so its two values are
+compared within twice that residual. The durations, times and actions are in
+the table.
 
 `MolecularBlockRate` and this crate hold the phase of a ring on a plane;
 `MolecularRingRate` leaves out the eigenvector next to it, and the test
@@ -137,3 +147,10 @@ is, they differ by 0.10 at both (`change_by_length` in `ring_rates.txt`).
 | `scaledBesselI0`, `softModePartition` | 25 | 1.7e-15 |
 | `shiftedLogDetPlus` | 2 | 5.5e-13 |
 | `stochasticLogDet`, against `rgmin::slq` | 2 | 1.8e-15 |
+| geodesic regrid | 16 | 4.0e-17 |
+| geodesic mesh retraction | 73 | 7.1e-16 |
+| sphere energy projection | 9 | 9.5e-17 |
+| zero-energy geodesic residual and step | 144 | 8.3e-16 |
+| zero-energy geodesic search | 28 | 5.9e-16 |
+| thermal period and seed | 45 | 1.7e-13 |
+| geodesic proposal trust | 23 | 3.5e-16 |

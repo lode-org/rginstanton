@@ -384,6 +384,9 @@ pub struct LinebPath<D = f64> {
     pub(crate) weighted: Array2<f64>,
     /// `(λ, t)` imaginary time along the spline, for the replicas.
     pub(crate) time_table: path::TimeTable,
+    /// The barrier against a parabola, for the Goswami factor. `None` when
+    /// the samples show no top.
+    pub(crate) shape: Option<path::Shape>,
     pub(crate) masses: Masses,
     #[cfg(test)]
     pub(crate) quadrature_pairs: usize,
@@ -1047,17 +1050,19 @@ impl LinebSession {
         };
         let curve = path::Curve::with_end_tangents(weighted.view(), end_tangents.as_ref())?;
         let pairs = self.config.quadrature_pairs;
-        let (action, half_period, time_table, turning) = if self.config.interpolated_force_clock {
-            let action = path::action_only(&measured, &self.masses, &curve, self.energy, pairs)?;
-            let (half, table, turning) =
-                path::force_clock(&dynamics, &self.masses, &curve, self.energy, pairs)?;
-            (action, half, table, Some(turning))
-        } else {
-            let (action, half, mut table) =
-                path::quadrature(&measured, &self.masses, &curve, self.energy, pairs)?;
-            table.linear = self.config.linear_replica_clock;
-            (action, half, table, None)
-        };
+        let (action, half_period, time_table, turning, shape) =
+            if self.config.interpolated_force_clock {
+                let (action, shape) =
+                    path::action_only(&measured, &self.masses, &curve, self.energy, pairs)?;
+                let (half, table, turning) =
+                    path::force_clock(&dynamics, &self.masses, &curve, self.energy, pairs)?;
+                (action, half, table, Some(turning), shape)
+            } else {
+                let (action, half, mut table, shape) =
+                    path::quadrature(&measured, &self.masses, &curve, self.energy, pairs)?;
+                table.linear = self.config.linear_replica_clock;
+                (action, half, table, None, shape)
+            };
         let mut time_table = time_table;
         time_table.end_tangents = end_tangents;
         let (half_period_dynamics, temperature_dynamics) =
@@ -1082,6 +1087,7 @@ impl LinebSession {
             },
             weighted,
             time_table,
+            shape,
             masses: self.masses.clone(),
             #[cfg(test)]
             quadrature_pairs: self.config.quadrature_pairs,
