@@ -3,6 +3,7 @@ name: docs
 on:
   push:
   pull_request:
+    types: [opened, synchronize, reopened, closed]
   schedule:
     - cron: "17 5 * * 1"
   workflow_dispatch:
@@ -10,10 +11,17 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels its older run, and so does closing or
+# merging it: that run starts no job. Every other run has a group of its own.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   # GitHub Pages and Cloudflare Pages get the site of one build. The environment
   # github-pages holds the two secrets of Cloudflare.
   docs:
+    if: github.event.action != 'closed'
     permissions:
       contents: read
       pages: write

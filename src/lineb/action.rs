@@ -33,6 +33,7 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
 use super::align::{self, Placement};
 use super::mass::Masses;
+use crate::checked;
 use crate::error::SaddleError;
 use crate::minmode::PointSurface;
 use crate::projection::{ProjectionKind, force_perp};
@@ -94,7 +95,7 @@ pub(crate) fn assemble<S: PointSurface>(
                 .row_mut(i)
                 .assign(&masses.to_cartesian(weighted.row(i))?);
         }
-        surface.eval_batch(cartesian.view())
+        checked::eval_batch(surface, cartesian.view())
     })
 }
 
@@ -219,10 +220,13 @@ fn assemble_with(
         g.scaled_add(0.5 * both * slope[j], &force.row(j));
         g.scaled_add(-0.5 * (sigma[j] + sigma[j - 1]), &unit[j - 1]);
         g.scaled_add(0.5 * (sigma[j] + sigma[j + 1]), &unit[j]);
+        // The tangent has no length, but `compute_tangent` takes a chord below
+        // a fixed length for a pair of coinciding images.
+        let longest = dist[j - 1].max(dist[j]);
         let mut tangent = compute_tangent(
             TangentKind::Improved,
-            step[j].view(),
-            step[j - 1].view(),
+            (&step[j] / longest).view(),
+            (&step[j - 1] / longest).view(),
             energies[j],
             energies[j - 1],
             energies[j + 1],

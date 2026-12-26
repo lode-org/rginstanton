@@ -34,7 +34,7 @@ potential in those units.
 | =LinebSession::propose_gpridge= | Run multi-pass =TheochemUI/gpridge= active learning over an exact-bit observation archive with physical verification. |
 | =LinebSession::propose_gpridge_with_prior= | Same active-learning loop with an optional =QuadraticPrior= so the GP models only the anharmonic residual. |
 | =TwoStateQuadraticPrior= | Coupled two-state quadratic diabatic prior (=V_1=, =V_2=, coupling =delta=) with cancellation-free lower adiabatic energy and gradient (=adiabatic_lower=). |
-| =desingularized_turning_quadrature_with_rule= | Evaluate turning-point Abel–WKB moments with an explicit =TurningQuadratureRule= (=TrigonometricMidpoint=, =GaussLegendre=, or =GaussJacobi=; optional =gjp-native= feature). |
+| =desingularized_turning_quadrature_with_rule= | Evaluate turning-point Abel–WKB moments with an explicit =TurningQuadratureRule= (=TrigonometricMidpoint=, =GaussLegendre=, or =GaussJacobi=). |
 | =hqtst_rate_from_support_hessians= | Compute the harmonic rate from precomputed Cartesian Hessians supplied on a chosen subset of band images. |
 | =hqtst_rate_ward_interpolated_hessian_supports= | Build support-subset Hessians via molecular Ward rigid-column completion and interpolate them onto the rate ring. |
 | =ward_rigid_frame= | Build the orthonormal mass-weighted rigid/internal basis =(U, Q)= and exact off-stationary Ward columns =C = W U = B Z Σ⁻¹=. |
@@ -67,6 +67,7 @@ These entry points are Rust only. [[file:thermal.org][Instantons at a fixed temp
 | =optimize_arc= | Move an arc to rest, at fixed times or with a free duration. |
 | =optimize_learned_ring=, =optimize_learned_arc= | Look for the whole path on a model, then measure it. |
 | =MetastableWell::ring_rate= | Compute the rate through a stationary ring. |
+| =MetastableWell::require_orbit=, =require_orbit= | Refuse a path that is no orbit of the surface because its links are too long. |
 | =MetastableWell::ring_response= | Differentiate that rate in the surface, to correct it or to tell its error. |
 | =RingFluctuations::new= | Hold the fluctuations about a stationary ring: its move under other forces, its width and its unstable direction. |
 | =MetastableWell::log_transition_state_rate= | Compute the harmonic transition-state rate with quantum vibrations, without tunnelling. |
@@ -80,6 +81,23 @@ These entry points are Rust only. [[file:thermal.org][Instantons at a fixed temp
 =PointSurface=. =LearnedSurface= is a model that learns values.
 =ModelledSurface= pairs a model with the surface, and =WeightedSurface= shows
 a Cartesian surface in mass-weighted coordinates.
+
+* A harmonic bath
+
+These entry points are Rust only. [[file:bath.org][A ring coupled to a harmonic bath]] explains them.
+
+| Rust entry point | Purpose |
+|------------------+---------|
+| =MemoryFriction= | Name the friction of the bath: ohmic, or Drude with a cutoff. |
+| =crossover_temperature= | Find the temperature below which a particle tunnels through the barrier top. |
+| =log_escape_rate=, =wolynes_factor= | Compute the rate over a parabolic barrier above that temperature, or its quantum factor alone. |
+| =log_escape_rate_with_kernel= | Compute the same rate for a kernel of your own. |
+| =harmonic_well_ratio= | Compare the partition function of a damped well with that of a free one. |
+| =discretize_drude=, =oscillator_kernel= | Replace a Drude bath by oscillators, and take their kernel. |
+| =matsubara_shifts=, =bound_kernel= | Bound the kernel of a bath at the frequencies of a ring, from products with its stiffness. |
+| =log_rate_sensitivity= | Bound the change of the logarithm of a ring rate inside those bounds. |
+| =RingSample::require_orbit= | Refuse a ring that is no orbit of the surface with its bath. |
+| =influence= | Take a Gaussian bath out of a quadratic action. |
 
 * Rates and their diagnostics
 

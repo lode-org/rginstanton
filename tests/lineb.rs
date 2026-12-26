@@ -243,12 +243,11 @@ fn constant_hessian_log_dets_agree() {
     let oracle = hqtst_rate_interpolated_hessian(&Parabola, &path, beads).unwrap();
     assert_eq!(direct.modes, beads - 1);
     assert_eq!(oracle.modes, direct.modes);
-    // The oracle differences the gradient with step √ε · max|q| and the
-    // replica products with ε^{1/3} times the path length. The absolute
-    // noise of one Hessian entry is ε · |∇V| / step, at most √ε here,
-    // where |∇V| is the coordinate and the curvature is 1. Each kept
-    // mode can move the log-determinant by that much. The bound is
-    // absolute.
+    // Both routes difference the gradient with ε^{1/3} times the path
+    // length as the step. The absolute noise of one Hessian entry is
+    // ε · |∇V| / step, at most √ε here, where |∇V| is the coordinate and
+    // the curvature is 1. Each kept mode can move the log-determinant by
+    // that much. The bound is absolute.
     let entry_noise = f64::EPSILON.sqrt();
     let roundoff = entry_noise * direct.modes as f64;
     let blocks = vec![Array2::from_elem((1, 1), -curvature); path.cartesian.nrows()];
@@ -841,10 +840,9 @@ impl PointSurface for BentAsymmetricTransfer {
     }
 }
 
-/// Default molecular alignment (`adjacent_alignment = false`) must converge
-/// cleanly on nonlinear asymmetric molecules without stalling on rigid torques.
+/// Both molecular alignments must converge cleanly on nonlinear asymmetric molecules without stalling on rigid torques.
 #[test]
-fn default_molecular_alignment_converges_on_nonlinear_asymmetric_molecule() {
+fn both_molecular_alignments_converge_on_nonlinear_asymmetric_molecule() {
     let e_level = 0.4_f64;
     let s_turn = (1.0 / e_level).sqrt().acosh();
     let n_img = 9;
@@ -1317,6 +1315,139 @@ fn multipass_gpridge_oie_active_learning_and_curvature_work_against_libgpridge()
     assert!(trace_vars.iter().all(|&v| v.is_finite() && v >= 0.0));
 }
 
+/// An Eckart barrier across two harmonic modes, for lengths, masses and
+/// energies in units of its own.
+#[cfg(feature = "lineb-interpolated-hessian")]
+struct Channel;
+
+#[cfg(feature = "lineb-interpolated-hessian")]
+impl PointSurface for Channel {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let s = 1.0 / x[0].cosh();
+        let gradient = vec![-2.0 * s * s * x[0].tanh(), 2.0 * x[1], 4.0 * x[2]];
+        Ok((s * s + x[1] * x[1] + 2.0 * x[2] * x[2], gradient.into()))
+    }
+}
+
+/// A unit of time enters through the mass and `hbar` alone. The rate per that
+/// unit changes by it, and nothing else does.
+#[cfg(feature = "lineb-interpolated-hessian")]
+#[test]
+fn rates_do_not_depend_on_the_unit_of_time() {
+    let turn = 2.0_f64.acosh();
+    let rates = |unit: f64| {
+        let masses = Masses::coordinates(Array1::from_elem(3, unit * unit).view()).unwrap();
+        let mut seed = Array2::zeros((9, 3));
+        for i in 0..9 {
+            seed[(i, 0)] = turn * (i as f64 / 8.0 - 0.5);
+        }
+        let config = LinebConfig::new(1e-7, 1e-7)
+            .with_spring(0.1 / unit)
+            .with_endpoint_scale(0.2 / unit)
+            .with_time_step(0.1 * unit.sqrt())
+            .with_max_move(0.2 * unit)
+            .with_hbar(unit);
+        let mut session = LinebSession::from_seed(&Channel, config, masses, seed, 0.25).unwrap();
+        let report = session.run(&Channel, 5000).unwrap();
+        assert_eq!(report.status, LinebStatus::Converged);
+        let path = session.path(&Channel).unwrap();
+        [
+            hqtst_rate(&Channel, &path, 32).unwrap(),
+            hqtst_rate_interpolated_hessian(&Channel, &path, 32).unwrap(),
+        ]
+        .map(|rate| (rate.log_rate_over_reactant + unit.ln(), rate.negative_modes))
+    };
+    let expected = rates(1.0);
+    for unit in [1e-15, 1e-7, 1e7] {
+        for (rate, expected) in rates(unit).into_iter().zip(expected) {
+            assert_eq!(rate.1, 1, "unit {unit}");
+            let error = (rate.0 - expected.0).abs();
+            assert!(error < 1e-6, "unit {unit}: {} {}", rate.0, expected.0);
+        }
+    }
+}
+
+/// A difference of gradients over a step that the coordinates cannot resolve
+/// is zero, or noise.
+#[cfg(feature = "lineb-interpolated-hessian")]
+#[test]
+fn a_hessian_step_lost_in_rounding_is_an_error() {
+    use rginstanton::{
+        WardStencil, cartesian_image_hessian, hqtst_rate_interpolated_hessian_supports,
+        hqtst_rate_interpolated_hessian_with_step, hqtst_rate_ward_interpolated_hessian_supports,
+        ward_cartesian_hessian_with_symmetry,
+    };
+
+    /// An Eckart barrier across two harmonic modes, 4 from the origin.
+    struct Away;
+    impl PointSurface for Away {
+        fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+            let s = 1.0 / (x[0] - 4.0).cosh();
+            let gradient = vec![-2.0 * s * s * (x[0] - 4.0).tanh(), 2.0 * x[1], 4.0 * x[2]];
+            Ok((s * s + x[1] * x[1] + 2.0 * x[2] * x[2], gradient.into()))
+        }
+    }
+
+    let turn = 2.0_f64.acosh();
+    let masses = Masses::coordinates(Array1::from_elem(3, 1.0).view()).unwrap();
+    let mut seed = Array2::zeros((9, 3));
+    for i in 0..9 {
+        seed[(i, 0)] = 4.0 + turn * (i as f64 / 8.0 - 0.5);
+    }
+    let config = LinebConfig::new(1e-7, 1e-7);
+    let mut session = LinebSession::from_seed(&Away, config, masses.clone(), seed, 0.25).unwrap();
+    session.run(&Away, 5000).unwrap();
+    let path = session.path(&Away).unwrap();
+
+    let image = path.cartesian.row(0);
+    let all: Vec<_> = (0..9).collect();
+    let rates = |step| {
+        [
+            hqtst_rate_interpolated_hessian_with_step(&Away, &path, 32, step),
+            hqtst_rate_interpolated_hessian_supports(&Away, &path, 32, &all, Some(step), false)
+                .map(|(rate, _)| rate),
+            hqtst_rate_ward_interpolated_hessian_supports(
+                &Away,
+                &path,
+                32,
+                &all,
+                None,
+                Some(step),
+                WardStencil::Central,
+                false,
+            )
+            .map(|(rate, _)| rate),
+        ]
+    };
+    let expected = rates(1e-4)[0].as_ref().unwrap().log_rate_over_reactant;
+    for rate in rates(6e-11) {
+        assert!((rate.unwrap().log_rate_over_reactant - expected).abs() < 1e-3);
+    }
+    for step in [1e-11, 1e-15, 1e-17, 1e-300] {
+        let ward = ward_cartesian_hessian_with_symmetry(
+            &Away,
+            &masses,
+            image,
+            None,
+            step,
+            WardStencil::FivePointD5,
+            false,
+        );
+        let errors = rates(step)
+            .into_iter()
+            .map(|rate| rate.unwrap_err())
+            .chain([cartesian_image_hessian(&Away, image, step).unwrap_err()])
+            .chain([ward.unwrap_err()]);
+        for error in errors {
+            let text = error.to_string();
+            assert!(
+                text.contains(&format!("the step {step:e} of a Hessian")),
+                "{text}"
+            );
+        }
+    }
+}
+
 /// Two atoms at a distance of 2 whose bond stretches by `s`, the coordinate of
 /// a barrier. `field` holds the first atom at the origin of a fixed surface.
 struct Stretch {
@@ -1373,7 +1504,7 @@ impl PointSurface for Stretch {
 fn a_molecule_on_a_fixed_surface_is_refused() {
     let config = || LinebConfig::new(1e-2, 1e-2).with_endpoint_convergence(true);
     let free = Masses::molecule(&[4.0, 1.0]).unwrap();
-    for masses in [free.clone(), free.with_adjacent_alignment(true)] {
+    for masses in [free.clone(), free.with_adjacent_alignment(false)] {
         let session =
             |masses: Masses| LinebSession::new(config(), masses, Stretch::seed(), 0.25).unwrap();
         for field in [0.1, 1.0] {

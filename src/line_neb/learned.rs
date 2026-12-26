@@ -10,6 +10,7 @@ use super::{
     EndpointBelowEnergy, InteriorRestoration, LineNebConfig, LineNebEvaluation, LineNebRule,
     LineNebSession, LineNebStatus, MeasuredBand, require_positive, segments, space_evenly, uneven,
 };
+use crate::checked;
 use crate::learned_surface::{
     LearnedSurface, MODEL_TOLERANCE, PointRows, SurfaceVariance, same_point,
 };
@@ -369,7 +370,7 @@ impl<S: BandSurface> BandSurface for Recorder<'_, S> {
         energies: &mut Array1<f64>,
         gradients: &mut Array2<f64>,
     ) -> Result<(), SaddleError> {
-        self.surface.eval(positions, energies, gradients)?;
+        checked::eval_band(self.surface, positions, energies, gradients)?;
         let mut record = self.record();
         record.calls += 1;
         record.push(&MeasuredBand {
@@ -670,16 +671,11 @@ where
     }
 
     fn distances(&self, points: ArrayView2<'_, f64>) -> Result<Array1<f64>, SaddleError> {
-        let distances = self.model.distances(points)?.ok_or_else(|| {
+        let distances = checked::distances(self.model, points)?.ok_or_else(|| {
             SaddleError::Invalid(
                 "the model of an LI-NEB band has no lengths to measure `max_distance` in".into(),
             )
         })?;
-        if distances.len() != points.nrows() {
-            return Err(SaddleError::Shape(
-                "a model must give one distance per LI-NEB image".into(),
-            ));
-        }
         if distances.iter().any(|d| d.is_nan()) {
             return Err(SaddleError::NonFinite("LI-NEB model distances"));
         }
@@ -889,7 +885,7 @@ where
             return Ok(Vec::new());
         }
         let points = band.positions.select(Axis(0), guessed);
-        let Some(variance) = self.model.variances(points.view())? else {
+        let Some(variance) = checked::variances(self.model, points.view())? else {
             return Err(SaddleError::Invalid(
                 "the model of an LI-NEB band must know its variances to choose an image".into(),
             ));
@@ -898,11 +894,6 @@ where
             energies,
             gradients,
         } = variance;
-        if energies.len() != guessed.len() || gradients.raw_dim() != points.raw_dim() {
-            return Err(SaddleError::Shape(
-                "a model must give one variance per LI-NEB image and coordinate".into(),
-            ));
-        }
         if energies.iter().chain(&gradients).any(|v| !v.is_finite()) {
             return Err(SaddleError::NonFinite("LI-NEB model variances"));
         }

@@ -2,19 +2,22 @@
 //!
 //! The path is built in the chart the searches use: the minimum at the origin,
 //! energies above its bottom. A fixed-energy path is lowered from the saddle
-//! to a harmonic entrance, shortened as a zero-energy geodesic, and sampled at
-//! the times a reflected ring assigns to its stored nodes. The outer turning
-//! point is the first node, as in the ring examples. The geodesic itself stays
+//! to a harmonic entrance and shortened as a zero-energy geodesic. A motion of
+//! the requested period along it is timed on the surface, and the ring takes
+//! its positions at the times of its stored nodes. The outer turning point is
+//! next to the first node, as in the ring examples. The geodesic itself stays
 //! in the shifted chart, where the entrance sphere is centred on the minimum.
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
+use super::clock::Clock;
 use super::numeric::{dot, norm};
 use super::optimize::{ZeroEnergyOptions, ZeroEnergyState, optimize_zero_energy_geodesic};
 use super::period::ThermalJacobiPeriod;
 use super::regrid_geodesic_path;
-use super::seed::ThermalGeodesicSeed;
+use super::relax::relax_geodesic;
 use super::trust::GeodesicProposal;
+use crate::checked;
 use crate::error::SaddleError;
 use crate::gaussian_segment::{NormalModes, from_modes, require_symmetric};
 use crate::learned_surface::PointRows;
@@ -37,9 +40,14 @@ use crate::{PointSurface, exact_eigh};
 pub struct ThermalStartOptions {
     /// Images of the fixed-energy path before it is cut to the entrance.
     pub mep_images: usize,
-    /// Images of the zero-energy geodesic, including both ends.
+    /// Images of the zero-energy geodesic, including both ends. The start
+    /// doubles the links where the path turns by more than half a radian
+    /// between two of them, or where they are too long to time a motion on.
     pub spatial_images: usize,
-    /// Stored nodes of the reflected ring. The full ring has twice as many links.
+    /// Stored nodes of the reflected ring. The full ring has twice as many
+    /// links. Zero, the default, takes 32, and more below a fifth of the
+    /// crossover temperature, so that a link never lasts longer than 0.49 in
+    /// units of the inverse unstable frequency.
     pub ring_nodes: usize,
     /// Quadratic entrance energy, as a fraction of the barrier. Ignored when
     /// [`Self::radius`] is set.
@@ -60,7 +68,7 @@ impl Default for ThermalStartOptions {
         Self {
             mep_images: 9,
             spatial_images: 17,
-            ring_nodes: 32,
+            ring_nodes: 0,
             harmonic_fraction: 0.01,
             radius: None,
             proposal_radius: None,
@@ -83,7 +91,7 @@ with_setters!(ThermalStartOptions {
 
 impl ThermalStartOptions {
     fn require(&self) -> Result<(), SaddleError> {
-        if self.mep_images < 3 || self.spatial_images < 3 || self.ring_nodes < 2 {
+        if self.mep_images < 3 || self.spatial_images < 3 || self.ring_nodes == 1 {
             return Err(SaddleError::Invalid(
                 "A thermal start needs a path of three images and a ring of two nodes".into(),
             ));
@@ -121,7 +129,8 @@ pub struct ThermalInstantonStart {
     pub closure: RingClosure,
     /// Distance from the minimum to the harmonic entrance.
     pub radius: f64,
-    /// Period match in the chart with the minimum at the origin.
+    /// The motion of this period along the geodesic, in the chart with the
+    /// minimum at the origin.
     pub matching: ThermalJacobiPeriod,
     /// Zero-energy path in that same chart.
     pub geodesic: ZeroEnergyState,
@@ -131,15 +140,23 @@ pub struct ThermalInstantonStart {
 ///
 /// `period` is `hbar / (k_B T)`. The temperature must lie below the crossover,
 /// so the period is longer than the `2 pi / |omega|` of the unstable mode.
-/// `surface` is read in the coordinates of the two stationary points. The returned nodes are placed at the times a
-/// reflected ring uses, `step * (j + 1/2)` measured from the outer turning
-/// point, with `step = period / (2 * nodes)`.
+/// `surface` is read in the coordinates of the two stationary points. The
+/// returned nodes are placed at the times a reflected ring uses,
+/// `step * (j + 1/2)` measured from the outer turning point, with
+/// `step = period / (2 * nodes)`.
+///
+/// The time comes from the energies of the surface along the geodesic, read
+/// between its nodes until it settles to `1e-5` of the period. Both turning
+/// points lie on the recorded energy. In more than one coordinate the geodesic
+/// of zero energy stands for the orbit, and the recorded energy is that of the
+/// true orbit of a period up to a few thousandths away.
 ///
 /// # Errors
 ///
-/// A temperature at or above the crossover, a cut this branch cannot stretch
-/// to the period, coinciding stationary points, and a geodesic that does not
-/// converge are errors. The surface's own errors are returned unchanged.
+/// A temperature at or above the crossover, a period too short for a motion
+/// that comes close to the minimum, coinciding stationary points, and a
+/// geodesic that is not found or cannot be timed are errors. The surface's own
+/// errors are returned unchanged.
 ///
 /// # Examples
 ///
@@ -198,10 +215,33 @@ pub fn thermal_instanton_start<S: PathSurface + ?Sized>(
 ) -> Result<ThermalInstantonStart, SaddleError> {
     options.require()?;
     let chart = Chart::prepare(minimum, saddle, period, reduced_planck, options)?;
-    let seeded = chart.fixed_energy_path(surface, options)?;
-    let geodesic = chart.shorten(&seeded, surface, options)?;
-    chart.sample(geodesic, options)
+    let mut geodesic = chart.geodesic(surface, options)?;
+    for _ in 0..REFINEMENTS {
+        if sharpest_turn(&geodesic.path) <= SHARPEST_TURN {
+            match chart.sample(&geodesic, surface, options) {
+                Err(SaddleError::Solver(_)) => {}
+                done => return done,
+            }
+        }
+        geodesic = chart.refined(&geodesic, surface, options)?;
+    }
+    chart.sample(&geodesic, surface, options)
 }
+
+/// Doublings of the nodes of a geodesic whose links are too long to time a
+/// motion on.
+const REFINEMENTS: usize = 3;
+/// Largest angle between two links, in radians. The error of the period goes
+/// with its square, and is a few thousandths here.
+const SHARPEST_TURN: f64 = 0.5;
+/// The step past the saddle in search of the other side, and the furthest
+/// point looked at, in distances of the saddle from the minimum.
+const LINE_STEP: f64 = 0.25;
+const LINE_STEPS: usize = 12;
+/// Stored nodes of a ring by default: the fewest, and those for each multiple
+/// of the crossover period.
+const FEWEST_NODES: usize = 32;
+const NODES_PER_RATIO: f64 = 6.4;
 
 struct Chart {
     origin: Array1<f64>,
@@ -214,6 +254,7 @@ struct Chart {
     floor: f64,
     radius: f64,
     period: f64,
+    crossover: f64,
     reduced_planck: f64,
 }
 
@@ -296,8 +337,131 @@ impl Chart {
             floor: minimum.energy,
             radius,
             period,
+            crossover,
             reduced_planck,
         })
+    }
+
+    fn shifted<'a, S: ?Sized>(&self, surface: &'a S) -> Shifted<'a, S> {
+        Shifted {
+            surface,
+            origin: self.origin.clone(),
+            floor: self.floor,
+        }
+    }
+
+    fn default_nodes(&self) -> usize {
+        let nodes = (NODES_PER_RATIO * self.period / self.crossover).ceil();
+        FEWEST_NODES.max(nodes as usize)
+    }
+
+    /// Rounding error of an energy above the minimum.
+    fn rounding(&self) -> f64 {
+        64.0 * f64::EPSILON * self.floor.abs().max(self.saddle_energy.abs())
+    }
+
+    /// The geodesic from the fixed-energy path through the saddle. Where that
+    /// path or the Newton search from it fails, straight lines through the
+    /// saddle and the fixed-energy path are relaxed to one.
+    fn geodesic<S: PathSurface + ?Sized>(
+        &self,
+        surface: &S,
+        options: &ThermalStartOptions,
+    ) -> Result<ZeroEnergyState, SaddleError> {
+        let seed = self.fixed_energy_path(surface, options);
+        let first = match seed
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|path| self.shorten(path, surface, options))
+        {
+            Err(error @ (SaddleError::Invalid(_) | SaddleError::Solver(_)))
+                if options.proposal_radius.is_none() =>
+            {
+                error
+            }
+            done => return done,
+        };
+        let along = &self.saddle - &self.origin;
+        let mode = if dot(self.mode.view(), along.view()) < 0.0 {
+            -&self.mode
+        } else {
+            self.mode.clone()
+        };
+        let lines = [&along, &mode].map(|direction| self.line(direction, surface, options));
+        for path in lines.into_iter().chain([seed]) {
+            match path.and_then(|path| self.relaxed(path, surface, options)) {
+                Err(SaddleError::Invalid(_) | SaddleError::Solver(_)) => {}
+                done => return done,
+            }
+        }
+        Err(first)
+    }
+
+    fn relaxed<S: PathSurface + ?Sized>(
+        &self,
+        path: Vec<Array1<f64>>,
+        surface: &S,
+        options: &ThermalStartOptions,
+    ) -> Result<ZeroEnergyState, SaddleError> {
+        let shifted = self.shifted(surface);
+        let path = relax_geodesic(
+            self.root.view(),
+            self.radius,
+            path,
+            &shifted,
+            &options.geodesic,
+        )?;
+        self.shorten(&path, surface, options)
+    }
+
+    /// The same geodesic with twice as many links.
+    fn refined<S: PathSurface + ?Sized>(
+        &self,
+        geodesic: &ZeroEnergyState,
+        surface: &S,
+        options: &ThermalStartOptions,
+    ) -> Result<ZeroEnergyState, SaddleError> {
+        let coarse = &options.geodesic.mesh_weights;
+        let mut options = options.clone();
+        options.geodesic.mesh_weights = coarse.iter().flat_map(|&weight| [weight; 2]).collect();
+        let weights = vec![1.0; 2 * (geodesic.path.len() - 1)];
+        let path = regrid_geodesic_path(&geodesic.path, &weights)?;
+        match self.shorten(&path, surface, &options) {
+            Err(SaddleError::Invalid(_) | SaddleError::Solver(_))
+                if options.proposal_radius.is_none() =>
+            {
+                self.relaxed(path, surface, &options)
+            }
+            done => done,
+        }
+    }
+
+    /// A path straight from the entrance to the saddle and on along
+    /// `direction`, down to the energy of the entrance.
+    fn line<S: PointSurface + ?Sized>(
+        &self,
+        direction: &Array1<f64>,
+        surface: &S,
+        options: &ThermalStartOptions,
+    ) -> Result<Vec<Array1<f64>>, SaddleError> {
+        let shifted = self.shifted(surface);
+        let saddle = &self.saddle - &self.origin;
+        let separation = norm(saddle.view());
+        let step = direction * (LINE_STEP * separation / norm(direction.view()));
+        let level = self.target_energy - self.floor;
+        let mut path = vec![&saddle * (self.radius / separation), saddle.clone()];
+        for j in 1..=LINE_STEPS {
+            let point = &saddle + &(&step * j as f64);
+            let (energy, _) = shifted.eval(point.view())?;
+            path.push(point);
+            if energy <= level {
+                let weights = vec![1.0; options.spatial_images - 1];
+                return regrid_geodesic_path(&path, &weights);
+            }
+        }
+        Err(SaddleError::Invalid(
+            "No line through the saddle comes down on the other side".into(),
+        ))
     }
 
     fn fixed_energy_path<S: PointSurface + ?Sized>(
@@ -336,11 +500,7 @@ impl Chart {
         surface: &S,
         options: &ThermalStartOptions,
     ) -> Result<ZeroEnergyState, SaddleError> {
-        let shifted = Shifted {
-            surface,
-            origin: self.origin.clone(),
-            floor: self.floor,
-        };
+        let shifted = self.shifted(surface);
         let state = if let Some(limit) = options.proposal_radius {
             let bounded = GeodesicProposal::restrict(shifted, path.to_vec(), limit)?;
             native_geodesic(&self.root, self.radius, path, &bounded, &options.geodesic)?
@@ -354,26 +514,32 @@ impl Chart {
         }
     }
 
-    fn sample(
+    fn sample<S: PathSurface + ?Sized>(
         &self,
-        geodesic: ZeroEnergyState,
+        geodesic: &ZeroEnergyState,
+        surface: &S,
         options: &ThermalStartOptions,
     ) -> Result<ThermalInstantonStart, SaddleError> {
-        let seed = ThermalGeodesicSeed::new(
+        let shifted = self.shifted(surface);
+        let clock = Clock::new(
+            &shifted,
             self.well.view(),
             &geodesic.path,
             &geodesic.native,
             self.period,
-            self.reduced_planck,
+            self.rounding(),
         )?;
-        let count = options.ring_nodes;
+        let count = match options.ring_nodes {
+            0 => self.default_nodes(),
+            nodes => nodes,
+        };
         let step = self.period / (2.0 * count as f64);
         let mut nodes = Vec::with_capacity(count);
         for j in 0..count {
             let from_turning = step * (j as f64 + 0.5);
-            nodes.push(&seed.at(0.5 * self.period - from_turning)? + &self.origin);
+            nodes.push(&clock.at(from_turning)? + &self.origin);
         }
-        let matching = seed.matching().clone();
+        let matching = clock.record(&shifted, &geodesic.path, &geodesic.native, self.rounding())?;
         Ok(ThermalInstantonStart {
             nodes,
             period: self.period,
@@ -381,9 +547,19 @@ impl Chart {
             closure: RingClosure::Reflected,
             radius: self.radius,
             matching,
-            geodesic,
+            geodesic: geodesic.clone(),
         })
     }
+}
+
+fn sharpest_turn(path: &[Array1<f64>]) -> f64 {
+    path.windows(3)
+        .map(|nodes| {
+            let (left, right) = (&nodes[1] - &nodes[0], &nodes[2] - &nodes[1]);
+            let cosine = dot(left.view(), right.view()) / (norm(left.view()) * norm(right.view()));
+            cosine.clamp(-1.0, 1.0).acos()
+        })
+        .fold(0.0, f64::max)
 }
 
 fn unstable_mode(hessian: ArrayView2<'_, f64>) -> Result<(Array1<f64>, f64), SaddleError> {
@@ -502,7 +678,7 @@ struct Shifted<'a, S: ?Sized> {
 impl<S: PointSurface + ?Sized> PointSurface for Shifted<'_, S> {
     fn eval(&self, point: ArrayView1<'_, f64>) -> Result<(f64, Array1<f64>), SaddleError> {
         let shifted = &point.to_owned() + &self.origin;
-        let (energy, gradient) = self.surface.eval(shifted.view())?;
+        let (energy, gradient) = checked::eval(self.surface, shifted.view())?;
         Ok((energy - self.floor, gradient))
     }
 
@@ -514,9 +690,7 @@ impl<S: PointSurface + ?Sized> PointSurface for Shifted<'_, S> {
         for mut row in shifted.rows_mut() {
             row += &self.origin;
         }
-        Ok(self
-            .surface
-            .eval_batch(shifted.view())?
+        Ok(checked::eval_batch(self.surface, shifted.view())?
             .into_iter()
             .map(|(energy, gradient)| (energy - self.floor, gradient))
             .collect())
@@ -532,7 +706,7 @@ impl<S: PathSurface + ?Sized> PathSurface for Shifted<'_, S> {
         for mut row in shifted.rows_mut() {
             row += &self.origin;
         }
-        self.surface.search_hessians(shifted.view())
+        checked::search_hessians(self.surface, shifted.view())
     }
 }
 

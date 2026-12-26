@@ -32,6 +32,7 @@ use shape::Node;
 pub(crate) use shape::Shape;
 
 use super::mass::Masses;
+use crate::checked;
 use crate::error::SaddleError;
 use crate::minmode::PointSurface;
 use crate::spline::Spline;
@@ -168,7 +169,7 @@ fn sample<S: PointSurface>(
         ));
     }
     let x = masses.to_cartesian(q.view())?;
-    let (potential, gradient) = surface.eval(x.view())?;
+    let (potential, gradient) = checked::eval(surface, x.view())?;
     if !potential.is_finite() || gradient.iter().any(|component| !component.is_finite()) {
         return Err(SaddleError::NonFinite("path sample"));
     }
@@ -412,7 +413,7 @@ fn eval_endpoint<S: PointSurface>(
     weighted: ArrayView1<f64>,
 ) -> Result<(f64, Array1<f64>), SaddleError> {
     let x = masses.to_cartesian(weighted)?;
-    let (potential, gradient) = surface.eval(x.view())?;
+    let (potential, gradient) = checked::eval(surface, x.view())?;
     if !potential.is_finite() || gradient.iter().any(|component| !component.is_finite()) {
         return Err(SaddleError::NonFinite("turning endpoint"));
     }
@@ -501,12 +502,7 @@ impl<'a, S: PointSurface> Measured<'a, S> {
             for (mut row, point) in rows.rows_mut().into_iter().zip(&points) {
                 row.assign(point);
             }
-            let observations = surface.eval_batch(rows.view())?;
-            if observations.len() != points.len() {
-                return Err(SaddleError::Shape(
-                    "the surface must return one observation per quadrature geometry".into(),
-                ));
-            }
+            let observations = checked::eval_batch(surface, rows.view())?;
             for (point, observation) in points.iter().zip(observations) {
                 known.insert(geometry_key(point.view()), observation);
             }
@@ -519,7 +515,7 @@ impl<S: PointSurface> PointSurface for Measured<'_, S> {
     fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
         match self.known.get(&geometry_key(x)) {
             Some(observation) => Ok(observation.clone()),
-            None => self.surface.eval(x),
+            None => checked::eval(self.surface, x),
         }
     }
 
@@ -536,7 +532,7 @@ impl<S: PointSurface> PointSurface for Measured<'_, S> {
         x: ArrayView1<f64>,
         v: ArrayView1<f64>,
     ) -> Result<Option<Array1<f64>>, SaddleError> {
-        self.surface.hessian_vector(x, v)
+        checked::hessian_vector(self.surface, x, v)
     }
 }
 
@@ -988,7 +984,7 @@ fn acceleration<S: PointSurface>(
     let curvature = curve.curvature(lambda);
     let q = curve.at(lambda);
     let x = masses.to_cartesian(q.view())?;
-    let (_, gradient) = surface.eval(x.view())?;
+    let (_, gradient) = checked::eval(surface, x.view())?;
     if gradient.iter().any(|component| !component.is_finite()) {
         return Err(SaddleError::NonFinite("path acceleration"));
     }

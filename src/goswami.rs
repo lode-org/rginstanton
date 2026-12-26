@@ -67,132 +67,24 @@ pub enum TurningQuadratureRule {
     #[default]
     TrigonometricMidpoint,
     /// Desingularized Gauss–Legendre rule (`α = β = 0`) on `ϑ ∈ [0, π]`.
-    /// Uses `gauss_jacobi_quad::gauss_jacobi` (`libgjp_cinterp`) under
-    /// `--features gjp-native` and Newton-refined pure-Rust Gauss–Legendre
-    /// nodes and weights otherwise.
+    /// The nodes and weights come from `gauss_jacobi_quad::rules` in every build.
     GaussLegendre,
     /// Gauss–Jacobi rule with `α = β = −½` on `u ∈ (-1, 1)`, matching the
     /// `(1 − u²)^{-1/2}` turning-point singularity analytically.
-    /// Uses `gauss_jacobi_quad::gauss_jacobi` under `--features gjp-native`
-    /// and exact closed-form Chebyshev–Jacobi nodes and weights otherwise.
+    /// The nodes and weights come from `gauss_jacobi_quad::rules` in every build.
     GaussJacobi,
 }
 
-#[cfg(not(feature = "gjp-native"))]
-fn legendre_p_and_deriv(n: usize, x: f64) -> (f64, f64) {
-    if n == 0 {
-        return (1.0, 0.0);
-    }
-    if n == 1 {
-        return (x, 1.0);
-    }
-    let mut p_prev = 1.0_f64;
-    let mut p_curr = x;
-    for k in 2..=n {
-        let kf = k as f64;
-        let p_next = ((2.0 * kf - 1.0) * x * p_curr - (kf - 1.0) * p_prev) / kf;
-        p_prev = p_curr;
-        p_curr = p_next;
-    }
-    let nf = n as f64;
-    let one_m_x2 = (1.0 - x) * (1.0 + x);
-    let deriv = if one_m_x2.abs() < 1e-14 {
-        let sign = if x < 0.0 && n.is_multiple_of(2) {
-            -1.0
-        } else {
-            1.0
-        };
-        0.5 * nf * (nf + 1.0) * sign
-    } else {
-        nf * (p_prev - x * p_curr) / one_m_x2
-    };
-    (p_curr, deriv)
+pub(crate) fn gauss_legendre_nodes_weights(n: usize) -> Result<(Vec<f64>, Vec<f64>), SaddleError> {
+    let rule = gauss_jacobi_quad::rules::gauss_legendre(n)
+        .map_err(|err| SaddleError::Solver(format!("Gauss-Legendre rule failed: {err}")))?;
+    Ok((rule.nodes, rule.weights))
 }
 
-#[cfg(feature = "gjp-native")]
-fn gauss_legendre_nodes_weights(n: usize) -> Result<(Vec<f64>, Vec<f64>), SaddleError> {
-    let (nodes, weights) =
-        gauss_jacobi_quad::gauss_jacobi(n, 0.0, 0.0, gauss_jacobi_quad::Method::Auto).map_err(
-            |err| SaddleError::Solver(format!("gauss-jacobi-quad Gauss-Legendre failed: {err}")),
-        )?;
-    let w_sum = exact_sum_f64(&weights);
-    if !w_sum.is_finite() || (w_sum - 2.0).abs() > 1e-12 {
-        return Err(SaddleError::Solver(format!(
-            "Gauss-Legendre weight sum mismatch: got {w_sum:.16e}, expected 2.0"
-        )));
-    }
-    Ok((nodes, weights))
-}
-
-#[cfg(not(feature = "gjp-native"))]
-fn gauss_legendre_nodes_weights(n: usize) -> Result<(Vec<f64>, Vec<f64>), SaddleError> {
-    let mut nodes = vec![0.0_f64; n];
-    let mut weights = vec![0.0_f64; n];
-    let m = n.div_ceil(2);
-    let nf = n as f64;
-    for i in 0..m {
-        let theta = std::f64::consts::PI * (i as f64 + 0.75) / (nf + 0.5);
-        let sin_t = theta.sin();
-        let mut x = -(1.0
-            - (nf - 1.0) / (8.0 * nf * nf * nf)
-            - (39.0 - 28.0 / (sin_t * sin_t)) / (384.0 * nf.powi(4)))
-            * theta.cos();
-        if i == m - 1 && n % 2 == 1 {
-            x = 0.0;
-        }
-        for _ in 0..16 {
-            let (p, dp) = legendre_p_and_deriv(n, x);
-            let dx = p / dp;
-            x -= dx;
-            if dx.abs() <= 4.0 * f64::EPSILON * (1.0 + x.abs()) {
-                break;
-            }
-        }
-        let (_, dp) = legendre_p_and_deriv(n, x);
-        let w = 2.0 / ((1.0 - x) * (1.0 + x) * dp * dp);
-        nodes[i] = x;
-        weights[i] = w;
-        nodes[n - 1 - i] = -x;
-        weights[n - 1 - i] = w;
-    }
-    if n % 2 == 1 {
-        nodes[m - 1] = 0.0;
-    }
-    let w_sum = exact_sum_f64(&weights);
-    if !w_sum.is_finite() || (w_sum - 2.0).abs() > 1e-12 {
-        return Err(SaddleError::Solver(format!(
-            "Gauss-Legendre weight sum mismatch: got {w_sum:.16e}, expected 2.0"
-        )));
-    }
-    Ok((nodes, weights))
-}
-
-#[cfg(feature = "gjp-native")]
 fn gauss_jacobi_chebyshev_nodes_weights(n: usize) -> Result<(Vec<f64>, Vec<f64>), SaddleError> {
-    let (nodes, weights) =
-        gauss_jacobi_quad::gauss_jacobi(n, -0.5, -0.5, gauss_jacobi_quad::Method::Auto).map_err(
-            |err| SaddleError::Solver(format!("gauss-jacobi-quad Gauss-Jacobi failed: {err}")),
-        )?;
-    let w_sum = exact_sum_f64(&weights);
-    if !w_sum.is_finite() || (w_sum - std::f64::consts::PI).abs() > 1e-12 {
-        return Err(SaddleError::Solver(format!(
-            "Gauss-Jacobi weight sum mismatch: got {w_sum:.16e}, expected pi"
-        )));
-    }
-    Ok((nodes, weights))
-}
-
-#[cfg(not(feature = "gjp-native"))]
-fn gauss_jacobi_chebyshev_nodes_weights(n: usize) -> Result<(Vec<f64>, Vec<f64>), SaddleError> {
-    let dtheta = std::f64::consts::PI / n as f64;
-    let mut nodes = Vec::with_capacity(n);
-    let mut weights = Vec::with_capacity(n);
-    for j in 0..n {
-        let theta = (j as f64 + 0.5) * dtheta;
-        nodes.push(-theta.cos());
-        weights.push(dtheta);
-    }
-    Ok((nodes, weights))
+    let rule = gauss_jacobi_quad::rules::gauss_jacobi(n, -0.5, -0.5)
+        .map_err(|err| SaddleError::Solver(format!("Gauss-Jacobi rule failed: {err}")))?;
+    Ok((rule.nodes, rule.weights))
 }
 
 /// Evaluate `W(E)`, `τ_half(E)`, `I_3(E)`, and `I_5(E)` across a turning bracket `[s_left, s_right]`

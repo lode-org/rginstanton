@@ -11,6 +11,7 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use rgmin::{RigidMode, RigidRequest, RigidWorkspace};
 
 use super::mass::Masses;
+use crate::checked;
 use crate::error::SaddleError;
 use crate::kabsch::kabsch_rotation;
 use crate::mass_metric::MassMetric;
@@ -26,9 +27,9 @@ pub(crate) struct Placement {
 }
 
 /// Remove the rigid motion between images. Rows hold `3 * atoms`
-/// mass-weighted coordinates. Every image is fitted to image 0, or with
-/// `adjacent` to its aligned predecessor, so every chord has its minimum
-/// mass-weighted length.
+/// mass-weighted coordinates. With `adjacent` every image is fitted to its
+/// aligned predecessor, so every chord has its minimum mass-weighted length.
+/// Without it every image is fitted to image 0.
 pub(crate) fn align_images(
     images: ArrayView2<f64>,
     metric: &MassMetric,
@@ -119,6 +120,22 @@ pub(crate) fn restore_force(
     Ok(())
 }
 
+/// A Hessian in the stored orientation of an image, with its rows and columns
+/// turned onto the reference orientation.
+#[cfg(feature = "capi")]
+pub(crate) fn rotate_hessian(hessian: &Array2<f64>, placement: &Placement) -> Array2<f64> {
+    let rotation = &placement.rotation;
+    let turn = |rows: &Array2<f64>| {
+        Array2::from_shape_fn(rows.dim(), |(i, j)| {
+            (0..3)
+                .map(|k| rotation[i % 3][k] * rows[(i - i % 3 + k, j)])
+                .sum::<f64>()
+        })
+    };
+    let half = turn(hessian);
+    turn(&half.reversed_axes()).reversed_axes()
+}
+
 /// Change of the energy of a moved copy, relative to the height of the barrier
 /// above the tunneling energy, from which a surface is fixed in space.
 const FREE_ENERGY_CHANGE: f64 = 0.02;
@@ -172,8 +189,8 @@ pub(crate) fn refuse_fixed_surface<S: PointSurface>(
             }
         }
     }
-    let moved = surface.eval_batch(copies.view())?;
-    if moved.len() != 2 || moved.iter().any(|(v, _)| !v.is_finite()) {
+    let moved = checked::eval_batch(surface, copies.view())?;
+    if moved.iter().any(|(v, _)| !v.is_finite()) {
         return Err(SaddleError::NonFinite("moved copy of a molecule"));
     }
     let change = moved

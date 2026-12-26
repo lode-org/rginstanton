@@ -8,6 +8,7 @@
 use ndarray::{Array1, Array2, ArrayView2, s};
 
 use crate::PointSurface;
+use crate::checked;
 use crate::error::SaddleError;
 use crate::gaussian_segment::{exceeds, frobenius, symmetric_part};
 use crate::harmonic_reference::PotentialEvaluation;
@@ -337,18 +338,7 @@ pub(crate) fn evaluate_points<S: PointSurface + ?Sized>(
     surface: &S,
     points: &[Array1<f64>],
 ) -> Result<Vec<PotentialEvaluation>, SaddleError> {
-    let values = surface.eval_batch(stacked(points).view())?;
-    if values.len() != points.len()
-        || values
-            .iter()
-            .zip(points)
-            .any(|((_, gradient), point)| gradient.len() != point.len())
-    {
-        return Err(SaddleError::Shape(format!(
-            "the surface does not return one gradient for each of {} points",
-            points.len()
-        )));
-    }
+    let values = checked::eval_batch(surface, stacked(points).view())?;
     if values
         .iter()
         .any(|(energy, gradient)| !energy.is_finite() || gradient.iter().any(|v| !v.is_finite()))
@@ -359,6 +349,34 @@ pub(crate) fn evaluate_points<S: PointSurface + ?Sized>(
         .into_iter()
         .map(|(energy, gradient)| PotentialEvaluation { energy, gradient })
         .collect())
+}
+
+/// Refuses a step that is too short for a central difference of a gradient
+/// between points with these coordinates.
+///
+/// Rounding moves a displaced point by `ε |q|`, which is an error of `ε |q| / h`
+/// in a first difference and of `ε |q|^2 / h^2` in a second one, relative to a
+/// curvature that changes over the length `|q|`. The shortest steps allowed,
+/// `1e-11 |q|` and `1e-6 |q|` for the largest coordinate `|q|`, keep the
+/// errors near 2e-5 and 2e-4.
+pub(crate) fn check_difference<'a>(
+    coordinates: impl IntoIterator<Item = &'a f64>,
+    step: f64,
+    order: u32,
+) -> Result<(), SaddleError> {
+    if !(step > 0.0 && step.is_finite()) {
+        return Err(SaddleError::Invalid(format!(
+            "the step {step:e} of a Hessian difference must be positive and finite"
+        )));
+    }
+    let largest = coordinates.into_iter().fold(0.0_f64, |a, q| a.max(q.abs()));
+    let shortest = largest * if order == 1 { 1e-11 } else { 1e-6 };
+    if step < shortest {
+        return Err(SaddleError::Invalid(format!(
+            "the step {step:e} of a Hessian difference is lost in rounding: coordinates up to {largest:.3e} need at least {shortest:.1e}"
+        )));
+    }
+    Ok(())
 }
 
 /// `H(q_j) v_j` of the surface itself at every point: its own products when
@@ -375,7 +393,7 @@ pub(crate) fn hessian_products<S: PointSurface + ?Sized>(
     let own = points
         .iter()
         .zip(directions)
-        .map(|(q, v)| surface.hessian_vector(q.view(), v.view()))
+        .map(|(q, v)| checked::hessian_vector(surface, q.view(), v.view()))
         .collect::<Result<Option<Vec<_>>, _>>()?;
     let products = match own {
         Some(products) => products,
@@ -384,6 +402,7 @@ pub(crate) fn hessian_products<S: PointSurface + ?Sized>(
             if longest == 0.0 {
                 return Ok(directions.to_vec());
             }
+            check_difference(points.iter().flatten(), step, 1)?;
             let scale = step / longest;
             let probes: Vec<_> = points
                 .iter()
@@ -400,15 +419,6 @@ pub(crate) fn hessian_products<S: PointSurface + ?Sized>(
                 .collect()
         }
     };
-    if products
-        .iter()
-        .zip(directions)
-        .any(|(product, v)| product.len() != v.len())
-    {
-        return Err(SaddleError::Shape(
-            "a Hessian-vector product has another dimension than its vector".into(),
-        ));
-    }
     if products.iter().flatten().any(|v| !v.is_finite()) {
         return Err(SaddleError::NonFinite("Hessian-vector products of a path"));
     }
@@ -420,14 +430,7 @@ pub(crate) fn hessians_at<S: PathSurface + ?Sized>(
     surface: &S,
     points: &[Array1<f64>],
 ) -> Result<Vec<Array2<f64>>, SaddleError> {
-    let hessians = surface.search_hessians(stacked(points).view())?;
-    if hessians.len() != points.len() {
-        return Err(SaddleError::Shape(format!(
-            "{} search Hessians for {} points",
-            hessians.len(),
-            points.len()
-        )));
-    }
+    let hessians = checked::search_hessians(surface, stacked(points).view())?;
     hessians
         .iter()
         .map(|hessian| symmetric_part(hessian.view(), "search Hessian"))

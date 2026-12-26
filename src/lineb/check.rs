@@ -25,6 +25,7 @@ use super::action::l2;
 use super::mass::Masses;
 use super::optimize::{LinebConfig, LinebPath};
 use super::path::{Curve, Level};
+use crate::checked;
 use crate::error::SaddleError;
 use crate::minmode::PointSurface;
 use crate::{
@@ -85,7 +86,7 @@ fn probe<S: PointSurface>(
         ));
     }
     let cartesian = masses.to_cartesian(point.view())?;
-    let (potential, gradient) = surface.eval(cartesian.view())?;
+    let (potential, gradient) = checked::eval(surface, cartesian.view())?;
     let force = masses.weighted_force(gradient.view())?;
     let gap = potential - energy;
     Ok(Sample {

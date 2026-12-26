@@ -323,6 +323,16 @@ int main(void) {
     else if (result.log_rate_over_reactant != plain_result.log_rate_over_reactant)
       return fail("observed interpolated rate differs", RGINSTANTON_SOLVER);
   }
+  const double lost_step = 1e-16;
+  int64_t lost_rows = 0;
+  const rginstanton_status_t lost = rginstanton_lineb_solve_counted_rate(
+      &cfg, N_IMAGES, N_ATOMS, pos, masses, 0, 0.25, 200, beads,
+      surface, &lost_rows, out_pos, &result, &kappa,
+      RGINSTANTON_LINEB_LINEAR_SEED | RGINSTANTON_LINEB_INTERPOLATED_HESSIAN,
+      &orbit_counts, &negative_modes, &modes, NULL, NULL, &lost_step, &details);
+  if (lost != RGINSTANTON_INVALID_PARAMETER || !strstr(rginstanton_last_error(), "1e-16") ||
+      isfinite(result.log_rate_over_reactant))
+    return fail("Hessian step lost in rounding", lost);
   kappa = NAN;
   if (rginstanton_lineb_solve_with_kappa(&cfg, N_IMAGES, N_ATOMS, pos, masses, 0, 0.25,
                                       200, 0, surface, NULL, out_pos, &result, &kappa)

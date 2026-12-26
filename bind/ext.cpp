@@ -199,7 +199,7 @@ LinebResultPy lineb_solve_python(nb::callable fn, Matrix positions, Vector atom_
                                  double opt_tol, double perp_tol, bool molecular, std::int64_t max_steps,
                                  std::int64_t beads, double spring, double endpoint_scale, double time_step,
                                  double max_move, double turning_width, double hbar, double boltzmann,
-                                 std::int64_t quadrature_pairs, std::optional<double> endpoint_kappa, bool linear_seed, bool endpoint_convergence, bool projected_verlet, bool return_orbit, bool interpolated_force_clock, bool interpolated_hessian, std::optional<double> image_hessian_step, bool batch_surface, bool adjacent_alignment,
+                                 std::int64_t quadrature_pairs, std::optional<double> endpoint_kappa, bool linear_seed, bool endpoint_convergence, bool projected_verlet, bool return_orbit, bool interpolated_force_clock, bool interpolated_hessian, std::optional<double> image_hessian_step, bool batch_surface, std::optional<bool> adjacent_alignment,
                                  std::optional<std::string> resolved_fields_json, const std::vector<int32_t> &atomic_numbers,
                                  const std::vector<int32_t> &frozen_atomic_numbers, const std::vector<double> &frozen_positions,
                                  std::optional<std::string> method, std::int64_t lbfgs_memory,
@@ -217,7 +217,7 @@ LinebResultPy lineb_solve_python(nb::callable fn, Matrix positions, Vector atom_
     if (atomic_numbers.size() != static_cast<std::size_t>(n_atoms) || frozen_positions.size() != 3*frozen_atomic_numbers.size())
       throw nb::value_error("GPRidge needs one species per mobile atom and three coordinates per fixed atom");
   }
-  if (adjacent_alignment && !molecular) {
+  if (adjacent_alignment.value_or(false) && !molecular) {
     throw nb::value_error("adjacent_alignment requires molecular=True");
   }
   if (molecular && n_atoms < 2) {
@@ -299,7 +299,7 @@ LinebResultPy lineb_solve_python(nb::callable fn, Matrix positions, Vector atom_
                              (interpolated_hessian ? RGINSTANTON_LINEB_INTERPOLATED_HESSIAN : 0u) |
                              (batch_surface ? RGINSTANTON_LINEB_BATCH_SURFACE : 0u);
     auto arguments = std::make_tuple(&cfg, n_images, n_atoms, seed.data(), masses.data(),
-                                  molecular ? (adjacent_alignment ? RGINSTANTON_LINEB_MASSES_MOLECULE_ADJACENT : RGINSTANTON_LINEB_MASSES_MOLECULE) : RGINSTANTON_LINEB_MASSES_COORDINATES, energy, max_steps, beads, python_surface,
+                                  molecular ? (adjacent_alignment.value_or(true) ? RGINSTANTON_LINEB_MASSES_MOLECULE_ADJACENT : RGINSTANTON_LINEB_MASSES_MOLECULE) : RGINSTANTON_LINEB_MASSES_COORDINATES, energy, max_steps, beads, python_surface,
                                   &state, optimized.data(), &result, endpoint_kappa ? &*endpoint_kappa : nullptr, options, &counts, &negative_modes, &modes, out.orbit ? &descriptor : nullptr, &out.turning, image_hessian_step ? &*image_hessian_step : nullptr, &out.rate_diagnostics, &optimizer);
 #ifdef RGINSTANTON_WITH_GPRIDGE
     if (resolved_fields_json) {
@@ -362,7 +362,7 @@ LinebResultPy lineb_rate_from_hessians_python(
     nb::callable fn, Matrix positions, Vector atom_masses, double energy, std::int64_t beads,
     Tensor3 hessians, std::optional<std::vector<std::int64_t>> support_indices,
     bool molecular, double hbar, double boltzmann, std::int64_t quadrature_pairs,
-    bool interpolated_force_clock, bool batch_surface, bool adjacent_alignment) {
+    bool interpolated_force_clock, bool batch_surface, std::optional<bool> adjacent_alignment) {
   const std::int64_t n_images = static_cast<std::int64_t>(positions.shape(0));
   const std::int64_t n_atoms = static_cast<std::int64_t>(atom_masses.shape(0));
   const std::size_t dof = static_cast<std::size_t>(3 * n_atoms);
@@ -372,7 +372,7 @@ LinebResultPy lineb_rate_from_hessians_python(
   if (positions.shape(1) != dof) {
     throw nb::value_error("positions must be shaped (n_images, 3 * n_atoms)");
   }
-  if (adjacent_alignment && !molecular) {
+  if (adjacent_alignment.value_or(false) && !molecular) {
     throw nb::value_error("adjacent_alignment requires molecular=True");
   }
   const std::int64_t n_supports = static_cast<std::int64_t>(hessians.shape(0));
@@ -417,7 +417,7 @@ LinebResultPy lineb_rate_from_hessians_python(
         (interpolated_force_clock ? RGINSTANTON_LINEB_INTERPOLATED_FORCE_CLOCK : 0u) |
         (batch_surface ? RGINSTANTON_LINEB_BATCH_SURFACE : 0u);
     const int32_t mass_mode =
-        molecular ? (adjacent_alignment ? RGINSTANTON_LINEB_MASSES_MOLECULE_ADJACENT
+        molecular ? (adjacent_alignment.value_or(true) ? RGINSTANTON_LINEB_MASSES_MOLECULE_ADJACENT
                                         : RGINSTANTON_LINEB_MASSES_MOLECULE)
                   : RGINSTANTON_LINEB_MASSES_COORDINATES;
     status = rginstanton_lineb_rate_from_hessians(
@@ -558,7 +558,7 @@ NB_MODULE(_core, m) {
       nb::arg("linear_seed") = false, nb::arg("endpoint_convergence") = false,
       nb::arg("projected_verlet") = false, nb::arg("return_orbit") = false, nb::arg("interpolated_force_clock") = false,
       nb::arg("interpolated_hessian") = false, nb::arg("image_hessian_step") = nb::none(),
-      nb::arg("batch_surface") = false, nb::arg("adjacent_alignment") = false,
+      nb::arg("batch_surface") = false, nb::arg("adjacent_alignment") = nb::none(),
       nb::arg("resolved_fields_json") = nb::none(), nb::arg("atomic_numbers") = std::vector<int32_t>{},
       nb::arg("frozen_atomic_numbers") = std::vector<int32_t>{}, nb::arg("frozen_positions") = std::vector<double>{},
       nb::arg("method") = nb::none(), nb::arg("lbfgs_memory") = static_cast<std::int64_t>(10),
@@ -571,13 +571,15 @@ NB_MODULE(_core, m) {
           "energy: float, opt_tol: float, perp_tol: float, molecular: bool = False, max_steps: int = 1000, "
           "beads: int = 0, spring: float = 0.1, endpoint_scale: float = 0.2, time_step: float = 0.1, "
           "max_move: float = 0.2, turning_width: float = 0.001, hbar: float = 1.0, boltzmann: float = 1.0, "
-          "quadrature_pairs: int = 4, endpoint_kappa: float | None = None, linear_seed: bool = False, endpoint_convergence: bool = False, projected_verlet: bool = False, return_orbit: bool = False, interpolated_force_clock: bool = False, interpolated_hessian: bool = False, image_hessian_step: float | None = None, batch_surface: bool = False, adjacent_alignment: bool = False, resolved_fields_json: str | None = None, atomic_numbers: collections.abc.Sequence[int] = (), frozen_atomic_numbers: collections.abc.Sequence[int] = (), frozen_positions: collections.abc.Sequence[float] = (), method: str | None = None, lbfgs_memory: int = 10, lbfgs_h0: float | None = None, fire_variant: str = 'rgmin', quickmin_adapt: bool | None = None) -> LinebResult"),
+          "quadrature_pairs: int = 4, endpoint_kappa: float | None = None, linear_seed: bool = False, endpoint_convergence: bool = False, projected_verlet: bool = False, return_orbit: bool = False, interpolated_force_clock: bool = False, interpolated_hessian: bool = False, image_hessian_step: float | None = None, batch_surface: bool = False, adjacent_alignment: bool | None = None, resolved_fields_json: str | None = None, atomic_numbers: collections.abc.Sequence[int] = (), frozen_atomic_numbers: collections.abc.Sequence[int] = (), frozen_positions: collections.abc.Sequence[float] = (), method: str | None = None, lbfgs_memory: int = 10, lbfgs_h0: float | None = None, fire_variant: str = 'rgmin', quickmin_adapt: bool | None = None) -> LinebResult"),
       "Fixed-energy LI-NEB path and optional harmonic rate. positions is (n_images, 3N). "
       "atom_masses is one positive mass per atom; molecular=False expands them to coordinates, "
-      "molecular=True aligns the free molecule. Set adjacent_alignment=True for adjacent-image fits. The default callback receives one image. "
+      "molecular=True aligns each image of the free molecule to the one before it. adjacent_alignment=False aligns every image to the first one, which makes the action too large when the molecule turns far along the band. The default callback receives one image. "
       "With batch_surface=True, surface(x) receives (rows, 3N) and returns (rows,) energies "
       "and (rows, 3N) gradients in input order. Call counts count geometries. "
-      "beads=0 skips the rate and leaves log_rate_over_reactant as NaN. A calculator exception "
+      "beads=0 skips the rate and leaves log_rate_over_reactant as NaN. "
+      "image_hessian_step=None takes the cube root of machine epsilon times the Cartesian length of the path. "
+      "A step below 1e-11 times the largest Cartesian coordinate raises RuntimeError. A calculator exception "
       "propagates. An unconverged search raises with the C status.");
 
   m.def(
@@ -587,7 +589,8 @@ NB_MODULE(_core, m) {
       nb::arg("molecular") = false, nb::arg("hbar") = 1.0, nb::arg("boltzmann") = 1.0,
       nb::arg("quadrature_pairs") = static_cast<std::int64_t>(4),
       nb::arg("interpolated_force_clock") = false, nb::arg("batch_surface") = false,
-      nb::arg("adjacent_alignment") = false,
+      nb::arg("adjacent_alignment") = nb::none(),
       "Evaluate the harmonic quantum TST rate on a converged path using externally supplied "
-      "Cartesian Hessians at support_indices (containing 0 and n_images - 1).");
+      "Cartesian Hessians at support_indices (containing 0 and n_images - 1). Each Hessian has "
+      "the axes of its row in positions.");
 }

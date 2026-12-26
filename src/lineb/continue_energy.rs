@@ -11,6 +11,7 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use super::action::l2;
 use super::mass::Masses;
 use super::optimize::{LinebConfig, LinebPath, LinebSession, LinebStatus};
+use crate::checked;
 use crate::error::SaddleError;
 use crate::minmode::PointSurface;
 
@@ -242,11 +243,11 @@ pub(super) fn clip_seed<S: PointSurface>(
     linear_seed: bool,
 ) -> Result<Option<Array2<f64>>, SaddleError> {
     let last = seed.nrows() - 1;
-    let left = surface.eval(seed.row(0))?.0;
+    let left = checked::eval(surface, seed.row(0))?.0;
     if !left.is_finite() {
         return Err(SaddleError::NonFinite("reactant seed energy"));
     }
-    let right = surface.eval(seed.row(last))?.0;
+    let right = checked::eval(surface, seed.row(last))?.0;
     if !right.is_finite() {
         return Err(SaddleError::NonFinite("product seed energy"));
     }
@@ -296,7 +297,7 @@ fn image_energies<S: PointSurface>(
 ) -> Result<Vec<f64>, SaddleError> {
     let mut energies = Vec::with_capacity(images.nrows());
     for row in images.rows() {
-        let (energy, gradient) = surface.eval(row)?;
+        let (energy, gradient) = checked::eval(surface, row)?;
         if !energy.is_finite() || gradient.iter().any(|component| !component.is_finite()) {
             return Err(SaddleError::NonFinite("MEP image"));
         }
@@ -437,7 +438,7 @@ fn onto_segment<S: PointSurface>(
                 return Ok(above);
             }
             let x = masses.to_cartesian(mid.view())?;
-            let (em, _) = surface.eval(x.view())?;
+            let (em, _) = checked::eval(surface, x.view())?;
             if !em.is_finite() {
                 return Err(SaddleError::NonFinite("equipotential bisection"));
             }
@@ -533,7 +534,7 @@ fn walk_to_energy<S: PointSurface>(
     let mut step = spacing;
     loop {
         let x = masses.to_cartesian(point.view())?;
-        let (_, gradient) = surface.eval(x.view())?;
+        let (_, gradient) = checked::eval(surface, x.view())?;
         let force = masses.weighted_force(gradient.view())?;
         let norm = l2(force.view());
         if norm <= 0.0 || norm.is_nan() {
@@ -578,7 +579,7 @@ fn potential<S: PointSurface>(
     weighted: ArrayView1<f64>,
 ) -> Result<f64, SaddleError> {
     let x = masses.to_cartesian(weighted)?;
-    let (energy, gradient) = surface.eval(x.view())?;
+    let (energy, gradient) = checked::eval(surface, x.view())?;
     if !energy.is_finite() || gradient.iter().any(|component| !component.is_finite()) {
         return Err(SaddleError::NonFinite("continuation image"));
     }

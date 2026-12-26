@@ -112,6 +112,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
+use crate::checked;
 use crate::error::SaddleError;
 use crate::minmode::PointSurface;
 
@@ -125,12 +126,12 @@ pub(crate) struct Counted<'a, S> {
 impl<S: PointSurface> PointSurface for Counted<'_, S> {
     fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
         self.calls.fetch_add(1, Ordering::Relaxed);
-        self.surface.eval(x)
+        checked::eval(self.surface, x)
     }
 
     fn eval_batch(&self, points: ArrayView2<f64>) -> Result<Vec<(f64, Array1<f64>)>, SaddleError> {
         self.calls.fetch_add(points.nrows(), Ordering::Relaxed);
-        self.surface.eval_batch(points)
+        checked::eval_batch(self.surface, points)
     }
 
     fn hessian_vector(
@@ -138,7 +139,7 @@ impl<S: PointSurface> PointSurface for Counted<'_, S> {
         x: ArrayView1<f64>,
         v: ArrayView1<f64>,
     ) -> Result<Option<Array1<f64>>, SaddleError> {
-        let product = self.surface.hessian_vector(x, v)?;
+        let product = checked::hessian_vector(self.surface, x, v)?;
         if product.is_some() {
             self.calls.fetch_add(1, Ordering::Relaxed);
         }
@@ -146,6 +147,6 @@ impl<S: PointSurface> PointSurface for Counted<'_, S> {
     }
 
     fn excluded_modes(&self, x: ArrayView1<f64>) -> Result<Array2<f64>, SaddleError> {
-        self.surface.excluded_modes(x)
+        checked::excluded_modes(self.surface, x)
     }
 }

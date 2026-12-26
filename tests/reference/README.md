@@ -37,7 +37,9 @@ sh tests/reference/generate.sh PATH_TO_GPRIDGE PATH_TO_EIGEN_INCLUDE [NAME...]
 cargo test --release --test reference -- --nocapture
 ```
 
-`geodesics` was compiled with g++ 13.3.0 and Eigen 3.4.0, `-std=c++20 -O2`.
+`geodesics` and `baths` were compiled with g++ 13.3.0 and Eigen 3.4.0,
+`-std=c++20 -O2`. `baths` uses GPRidge commit
+`aee1b62cbd9a00378138b9f7459b0524cdfdc3b4`.
 
 The second command prints the agreement of each unit. `gp` includes headers of
 the whole library, so it needs the complete source tree with its subprojects:
@@ -154,3 +156,6 @@ is, they differ by 0.10 at both (`change_by_length` in `ring_rates.txt`).
 | zero-energy geodesic search | 28 | 5.9e-16 |
 | thermal period and seed | 45 | 1.7e-13 |
 | geodesic proposal trust | 23 | 3.5e-16 |
+| `HarmonicBathResponse` | 24 | 1.7e-16 |
+| `RingBathKernel` | 201 | 3.1e-16 |
+| `GaussianInfluenceFunctional` | 15 | 1.3e-15 |

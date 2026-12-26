@@ -47,6 +47,7 @@ use super::optimize::LinebPath;
 use super::path;
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
 use super::path::Curve;
+use crate::checked;
 #[cfg(all(
     any(test, feature = "lineb-interpolated-hessian"),
     not(feature = "faer")
@@ -55,6 +56,7 @@ use crate::eigensolve::exact_eigh;
 use crate::error::SaddleError;
 use crate::linalg::numerical_hvp;
 use crate::minmode::PointSurface;
+use crate::path_search::check_difference;
 use crate::rigid_motion::RigidMotion;
 use crate::sparse_hessian::lanczos_spectrum;
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
@@ -204,11 +206,6 @@ fn hqtst_rate_observed<S: PointSurface>(
     for bead in 0..distinct {
         let cartesian = path.masses.to_cartesian(replicas.weighted.row(bead))?;
         let (energy, gradient) = counted.eval(cartesian.view())?;
-        if gradient.len() != dof {
-            return Err(SaddleError::Shape(
-                "replica gradient dimensions differ".into(),
-            ));
-        }
         if !energy.is_finite() || gradient.iter().any(|component| !component.is_finite()) {
             return Err(SaddleError::NonFinite("ring-polymer replica"));
         }
@@ -224,7 +221,7 @@ fn hqtst_rate_observed<S: PointSurface>(
         )?);
     }
     let gauges = gauge_modes(&replicas.weighted, &path.masses)?;
-    let spectrum = deflated_log_abs_det(beads * dof, &gauges, |vector| {
+    let spectrum = deflated_log_abs_det(beads * dof, &gauges, kappa, |vector| {
         let mut out = Array1::zeros(vector.len());
         for bead in 0..beads {
             let previous = if bead == 0 { beads - 1 } else { bead - 1 };
@@ -263,7 +260,7 @@ pub fn hqtst_rate_interpolated_hessian<S: PointSurface>(
     path: &LinebPath<impl Sized>,
     beads: usize,
 ) -> Result<HqtstRate, SaddleError> {
-    let step = coordinate_scale(path.weighted.iter().copied())?;
+    let step = difference_step(path)?;
     hqtst_rate_interpolated_hessian_with_step(surface, path, beads, step)
 }
 
@@ -293,7 +290,7 @@ pub fn hqtst_rate_interpolated_hessian_observed<S: PointSurface>(
 ) -> Result<(HqtstRate, Option<LinebRateOrbit>), SaddleError> {
     let step = match step {
         Some(step) => step,
-        None => coordinate_scale(path.weighted.iter().copied())?,
+        None => difference_step(path)?,
     };
     if !step.is_finite() || step <= 0.0 {
         return Err(SaddleError::Invalid(
@@ -336,6 +333,7 @@ pub fn hqtst_rate_from_image_hessians<S: PointSurface>(
 /// Interpolate independently measured Cartesian energy Hessians evaluated at a
 /// strictly increasing subset `support_indices` of the ordered LI-NEB images
 /// (containing both endpoints `0` and `n_images - 1`) onto all ring beads.
+/// Each block has the axes of its row in `path.cartesian`.
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
 pub fn hqtst_rate_from_support_hessians<S: PointSurface>(
     surface: &S,
@@ -382,7 +380,7 @@ pub fn hqtst_rate_interpolated_hessian_supports<S: PointSurface>(
     validate_support_indices(support_indices, path.weighted.nrows())?;
     let step = match step {
         Some(step) => step,
-        None => coordinate_scale(path.weighted.iter().copied())?,
+        None => difference_step(path)?,
     };
     if !step.is_finite() || step <= 0.0 {
         return Err(SaddleError::Invalid(
@@ -438,7 +436,7 @@ pub fn hqtst_rate_ward_interpolated_hessian_supports<S: PointSurface>(
     validate_support_indices(support_indices, path.weighted.nrows())?;
     let step = match step {
         Some(step) => step,
-        None => coordinate_scale(path.weighted.iter().copied())?,
+        None => difference_step(path)?,
     };
     if !step.is_finite() || step <= 0.0 {
         return Err(SaddleError::Invalid(
@@ -467,19 +465,13 @@ pub fn hqtst_rate_ward_interpolated_hessian_supports<S: PointSurface>(
     }
 
     let use_ward_molecule = path.masses.atoms.is_some() && dof >= 6;
-    let fetched_grads: Option<Vec<Array1<f64>>> = if use_ward_molecule
-        && support_gradients.is_none()
-    {
-        let samples = counted.eval_batch(support_coords.view())?;
-        if samples.len() != support_indices.len() || samples.iter().any(|(_, g)| g.len() != dof) {
-            return Err(SaddleError::Shape(
-                "support gradient batch dimensions differ from geometries".into(),
-            ));
-        }
-        Some(samples.into_iter().map(|(_, g)| g).collect())
-    } else {
-        None
-    };
+    let fetched_grads: Option<Vec<Array1<f64>>> =
+        if use_ward_molecule && support_gradients.is_none() {
+            let samples = counted.eval_batch(support_coords.view())?;
+            Some(samples.into_iter().map(|(_, g)| g).collect())
+        } else {
+            None
+        };
 
     let mut hessians = Vec::with_capacity(support_indices.len());
     for slot in 0..support_indices.len() {
@@ -535,7 +527,10 @@ pub fn hqtst_rate_ward_interpolated_hessian_supports<S: PointSurface>(
 }
 
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
-fn validate_support_indices(support_indices: &[usize], n_images: usize) -> Result<(), SaddleError> {
+pub(crate) fn validate_support_indices(
+    support_indices: &[usize],
+    n_images: usize,
+) -> Result<(), SaddleError> {
     if support_indices.len() < 2
         || support_indices[0] != 0
         || support_indices
@@ -606,20 +601,10 @@ fn interpolated_rate_on_supports<S: PointSurface>(
     for (mut point, row) in coordinates.outer_iter_mut().zip(replicas.weighted.rows()) {
         point.assign(&path.masses.to_cartesian(row)?);
     }
-    let observations = surface.eval_batch(coordinates.view())?;
-    if observations.len() != beads {
-        return Err(SaddleError::Shape(
-            "ring surface returned a different number of replicas".into(),
-        ));
-    }
+    let observations = checked::eval_batch(surface, coordinates.view())?;
     let mut energies = Vec::with_capacity(beads);
     let mut gradients = return_orbit.then(|| Array2::zeros(coordinates.dim()));
     for (i, (energy, gradient)) in observations.into_iter().enumerate() {
-        if gradient.len() != coordinates.ncols() {
-            return Err(SaddleError::Shape(
-                "ring surface gradient length differs from the geometry".into(),
-            ));
-        }
         if !energy.is_finite() || gradient.iter().any(|component| !component.is_finite()) {
             return Err(SaddleError::NonFinite("ring-polymer replica"));
         }
@@ -778,15 +763,13 @@ fn weighted_block<S: PointSurface>(
     for column in 0..dof {
         let mut direction = Array1::zeros(dof);
         direction[column] = masses.inv_sqrt_at(column);
-        let product = match surface.hessian_vector(cartesian, direction.view())? {
+        let product = match checked::hessian_vector(surface, cartesian, direction.view())? {
             Some(product) => product,
-            None => numerical_hvp(surface, cartesian, gradient, direction.view(), step, true)?,
+            None => {
+                check_difference(cartesian.iter(), step, 1)?;
+                numerical_hvp(surface, cartesian, gradient, direction.view(), step, true)?
+            }
         };
-        if product.len() != dof {
-            return Err(SaddleError::Shape(
-                "a Hessian-vector product must match the coordinate length".into(),
-            ));
-        }
         if product.iter().any(|component| !component.is_finite()) {
             return Err(SaddleError::NonFinite("Hessian-vector product"));
         }
@@ -819,22 +802,6 @@ fn difference_step(path: &LinebPath<impl Sized>) -> Result<f64, SaddleError> {
         ));
     }
     Ok(length * f64::EPSILON.cbrt())
-}
-
-/// `√ε` times the largest absolute coordinate, the finite-difference
-/// Hessian step of the oracle.
-#[cfg(any(test, feature = "lineb-interpolated-hessian"))]
-fn coordinate_scale(values: impl IntoIterator<Item = f64>) -> Result<f64, SaddleError> {
-    let mut scale = 0.0_f64;
-    for value in values {
-        scale = scale.max(value.abs());
-    }
-    if scale <= 0.0 || scale.is_nan() {
-        return Err(SaddleError::Invalid(
-            "the tunneling coordinates are all zero, so a Hessian difference has no length".into(),
-        ));
-    }
-    Ok(scale * f64::EPSILON.sqrt())
 }
 
 fn gauge_modes(beads: &Array2<f64>, masses: &Masses) -> Result<Vec<Array1<f64>>, SaddleError> {
@@ -933,10 +900,12 @@ fn summarize_spectrum<'a>(
 ///
 /// The spectrum is that of `Π A Π + G Gᵀ`, `Π = I − G Gᵀ`: the operator
 /// on the complement, plus a unit eigenvalue on each gauge mode, which
-/// adds nothing to the sum.
+/// adds nothing to the sum. `A` is measured in units of `scale`, so that this
+/// one is neither lost next to its eigenvalues nor hides them.
 fn deflated_log_abs_det(
     length: usize,
     gauges: &[Array1<f64>],
+    scale: f64,
     apply: impl Fn(ArrayView1<f64>) -> Array1<f64>,
 ) -> Result<FluctuationSpectrum, SaddleError> {
     if gauges.len() >= length {
@@ -948,7 +917,7 @@ fn deflated_log_abs_det(
         |vector: ArrayView1<f64>| {
             let mut kept = vector.to_owned();
             project(&mut kept, gauges);
-            let mut out = apply(kept.view());
+            let mut out = apply(kept.view()) / scale;
             project(&mut out, gauges);
             for gauge in gauges {
                 out.scaled_add(gauge.dot(&vector), gauge);
@@ -957,7 +926,9 @@ fn deflated_log_abs_det(
         },
         length,
     )?;
-    summarize_spectrum(values.iter())
+    let mut spectrum = summarize_spectrum(values.iter())?;
+    spectrum.log_abs_det += (length - gauges.len()) as f64 * scale.ln();
+    Ok(spectrum)
 }
 
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
@@ -986,23 +957,17 @@ pub fn cartesian_image_hessian<S: PointSurface>(
     cartesian: ArrayView1<f64>,
     step: f64,
 ) -> Result<Array2<f64>, SaddleError> {
-    if !step.is_finite() || step <= 0.0 || cartesian.is_empty() {
-        return Err(SaddleError::Invalid(
-            "a nonempty image and positive finite displacement are required".into(),
-        ));
+    if cartesian.is_empty() {
+        return Err(SaddleError::Invalid("a nonempty image is required".into()));
     }
+    check_difference(cartesian.iter(), step, 1)?;
     let dof = cartesian.len();
     let mut displacements = Array2::from_shape_fn((2 * dof, dof), |(_, j)| cartesian[j]);
     for column in 0..dof {
         displacements[(2 * column, column)] += step;
         displacements[(2 * column + 1, column)] -= step;
     }
-    let samples = surface.eval_batch(displacements.view())?;
-    if samples.len() != 2 * dof || samples.iter().any(|(_, g)| g.len() != dof) {
-        return Err(SaddleError::Shape(
-            "image Hessian gradient batch dimensions differ from the displacements".into(),
-        ));
-    }
+    let samples = checked::eval_batch(surface, displacements.view())?;
     let mut hessian = Array2::zeros((dof, dof));
     for (column, pair) in samples.as_chunks::<2>().0.iter().enumerate() {
         for row in 0..dof {
@@ -1093,10 +1058,16 @@ fn ring_spectrum(
     kappa: f64,
     gauges: Vec<Array1<f64>>,
 ) -> Result<FluctuationSpectrum, SaddleError> {
-    if let Some(spectrum) = bordered_ring(blocks, kappa, &gauges)? {
-        return Ok(spectrum);
-    }
-    projected_log_abs_det(dense_ring(blocks, kappa), gauges)
+    // In units of the spring, the unit vectors of the gauges and the blocks
+    // have the same size for every unit of time.
+    let kept = blocks.len() * blocks[0].nrows() - gauges.len();
+    let blocks: Vec<_> = blocks.iter().map(|block| block / kappa).collect();
+    let mut spectrum = match bordered_ring(&blocks, 1.0, &gauges)? {
+        Some(spectrum) => spectrum,
+        None => projected_log_abs_det(dense_ring(&blocks, 1.0), gauges)?,
+    };
+    spectrum.log_abs_det += kept as f64 * kappa.ln();
+    Ok(spectrum)
 }
 
 /// For orthonormal gauge columns G, the bordered Hessian [A G; Gᵀ 0]
@@ -1355,7 +1326,7 @@ mod tests {
         let mut constant = Array1::zeros(beads * dof);
         constant.fill(1.0);
         constant /= l2(constant.view());
-        let log_det = deflated_log_abs_det(beads, &[constant], apply)
+        let log_det = deflated_log_abs_det(beads, &[constant], kappa, apply)
             .unwrap()
             .log_abs_det;
         let expected = (beads - 1) as f64 * kappa.ln() + 2.0 * (beads as f64).ln();
@@ -1376,7 +1347,9 @@ mod tests {
         let apply = |vector: ArrayView1<f64>| {
             Array1::from_iter((0..n).map(|index| (index + 1) as f64 * vector[index]))
         };
-        let log_det = deflated_log_abs_det(n, &[], apply).unwrap().log_abs_det;
+        let log_det = deflated_log_abs_det(n, &[], 1.0, apply)
+            .unwrap()
+            .log_abs_det;
         let expected: f64 = (1..=n).map(|k| (k as f64).ln()).sum();
         // Relative to the expected log-determinant.
         let scale = expected.abs();

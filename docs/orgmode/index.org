@@ -39,6 +39,7 @@ example, follow the [[file:lineb.org][LI-NEB tutorial]] for a full
 calculation, or read [[file:theory.org][Theory and comparison]] for what the
 path search finds and how it compares with ring-polymer instanton codes.
 [[file:thermal.org][Instantons at a fixed temperature]] covers the closed paths.
+[[file:bath.org][A ring coupled to a harmonic bath]] takes a harmonic bath out of the rate.
 
 ** Why rginstanton
 
@@ -97,6 +98,7 @@ reports the measurements.
 | MEP seed and host-stepped band | [[file:line-neb.org][Host-stepped LI-NEB]] |
 | Path and rate at a fixed temperature | [[file:thermal.org][Instantons at a fixed temperature]] |
 | A first path for that search | [[file:geodesic.org][A geodesic start]] |
+| A particle or a ring in a harmonic bath | [[file:bath.org][A ring coupled to a harmonic bath]] |
 | Thermal flux & Goswami factor | [[file:goswami.org][Goswami thermal factor]] |
 | Rate observation | [[file:reference.org][API reference]] |
 | Native potential | =rgpot= Cargo feature |
@@ -147,6 +149,13 @@ the C consumer and the =rgpot= feature.
       :link-alt: Instantons at a fixed temperature
 
       Find the closed path at a chosen temperature as a ring polymer or an arc, and its rate, with fewer evaluations on a model.
+
+   .. grid-item-card:: A ring coupled to a harmonic bath
+      :link: bath
+      :link-type: doc
+      :link-alt: A ring coupled to a harmonic bath
+
+      Take a harmonic bath out of the rate, exactly or between two bounds, and compute the escape rate of a damped particle.
 
    .. grid-item-card:: GPRidge active learning
       :link: gpridge-active
@@ -210,6 +219,7 @@ the C consumer and the =rgpot= feature.
    Host-stepped LI-NEB <line-neb>
    Instantons at a fixed temperature <thermal>
    A geodesic start <geodesic>
+   A ring coupled to a harmonic bath <bath>
    GPRidge active learning <gpridge-active>
    Goswami thermal factor <goswami>
 

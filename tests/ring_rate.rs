@@ -2,11 +2,12 @@
 
 use std::f64::consts::PI;
 
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array, s};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, array, s};
 use rginstanton::{
-    MassMetric, MetastableWell, PathSurface, PointSurface, PotentialEvaluation,
-    ReferenceDiscretization, RigidMotion, RingAction, RingClosure, RingRate, RingState,
-    SaddleError, StationaryPoint, WeightedSurface,
+    ArcQuadrature, ArcSearchOptions, ArcTailAction, MassMetric, MetastableWell, PathConstraints,
+    PathSurface, PointSurface, PotentialEvaluation, ReferenceDiscretization, RigidMotion,
+    RingAction, RingClosure, RingRate, RingState, SaddleError, StationaryPoint, WeightedSurface,
+    optimize_arc, reflect_outgoing,
 };
 
 #[path = "common/molecule.rs"]
@@ -95,7 +96,115 @@ fn half_a_ring_and_the_whole_one_have_one_rate() {
         let [half, whole] = [false, true].map(|whole| cubic_ring(200, kind, whole));
         assert!((half.log_rate - whole.log_rate).abs() < 1e-12);
         assert!((half.phase_speed / whole.phase_speed - 1.0).abs() < 1e-13);
+        assert!((half.energy_spread / whole.energy_spread - 1.0).abs() < 1e-9);
     }
+}
+
+/// `(q^2 - 1)^2 / 4 - (q^3 / 3 - q + 2 / 3) / 20` with the well at
+/// `x = 1 - q = 0` and a deeper one near `x = 2`.
+struct Tilted;
+
+impl PointSurface for Tilted {
+    fn eval(&self, x: ArrayView1<'_, f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let q = 1.0 - x[0];
+        let a = q * q - 1.0;
+        let energy = 0.25 * a * a - 0.05 * (q * q * q / 3.0 - q + 2.0 / 3.0);
+        Ok((energy, array![-(q - 0.05) * a]))
+    }
+}
+
+impl PathSurface for Tilted {
+    fn search_hessians(&self, x: ArrayView2<'_, f64>) -> Result<Vec<Array2<f64>>, SaddleError> {
+        let curvature = |q: f64| array![[3.0 * q * q - 1.0 - 0.1 * q]];
+        Ok(x.iter().map(|x| curvature(1.0 - x)).collect())
+    }
+}
+
+/// 2 pi over the frequency at the barrier top, `1 - 0.05^2`, over 0.05.
+fn cold() -> f64 {
+    2.0 * PI / (1.0 - 0.05_f64.powi(2)).sqrt() / 0.05
+}
+
+fn pulse(t: f64, [height, width]: [f64; 2]) -> Array1<f64> {
+    array![height * (-0.5 * (t / width).powi(2)).exp()]
+}
+
+/// The stationary ring next to a pulse, its action and what its rate is.
+fn tilted_ring(nodes: usize, shape: [f64; 2]) -> (f64, Result<RingRate, SaddleError>) {
+    let kind = ReferenceDiscretization::default();
+    let closure = RingClosure::Reflected;
+    let ring = RingAction::new(array![[0.0]].view(), kind, cold(), nodes, closure).unwrap();
+    let start: Vec<_> = times(&ring).iter().map(|t| pulse(*t, shape)).collect();
+    let state = relaxed(&ring, &start, None, &Tilted);
+    let well = stationary(array![0.0], &Tilted);
+    let well = MetastableWell::new(well, RigidMotion::Held, HBAR).unwrap();
+    let bent = hessians(&state.path, &Tilted);
+    let rate = well.ring_rate(&ring, &state.path, &state.native, &bent);
+    let check = well.require_orbit(&ring, &state.path, &state.native);
+    assert_eq!(
+        check.ok(),
+        rate.as_ref().ok().map(|rate| rate.energy_spread)
+    );
+    (state.evaluation.action, rate)
+}
+
+/// At 0.05 of the crossover temperature a link of 64 lasts as long as the way
+/// through the barrier. The action of the orbit is 1.584 and its rate
+/// `exp(-26.897)`, from the elliptic integrals of the well.
+#[test]
+fn a_ring_that_its_mesh_holds_has_no_rate() {
+    let starts = [
+        ([1.8, 4.0], 1.238),
+        ([0.7, 2.0], 1.381),
+        ([1.6, 3.0], 1.492),
+    ];
+    for (shape, expected) in starts {
+        let (action, rate) = tilted_ring(32, shape);
+        assert!((action - expected).abs() < 1e-3, "{action}");
+        let error = rate.unwrap_err().to_string();
+        assert!(error.contains("use more links"), "{error}");
+    }
+    let found = [128, 256].map(|nodes| tilted_ring(nodes, [0.7, 1.2]).1.unwrap());
+    let errors = found.each_ref().map(|rate| rate.log_rate + 26.897_11);
+    assert!(
+        (errors[0] - 0.0418).abs() < 1e-3 && errors[1].abs() < 0.01,
+        "{errors:?}"
+    );
+    let spreads = found.each_ref().map(|rate| rate.energy_spread);
+    assert!(spreads[1] < 0.02 && (spreads[0] / spreads[1] - 4.0).abs() < 0.3);
+}
+
+/// The same for an arc of 17 nodes, whose links last 1.5.
+#[test]
+fn an_arc_that_its_mesh_holds_has_no_rate() {
+    let rate = |nodes: usize, shape| {
+        let links = nodes - 1;
+        let time = |j: usize| 24.0 * (j as f64 / links as f64 - 0.5);
+        let shares = vec![1.0 / links as f64; links];
+        let well = stationary(array![0.0], &Tilted).hessian;
+        let action = ArcTailAction::new(well.view(), cold(), HBAR, shares).unwrap();
+        let mut start: Vec<_> = (0..nodes).map(|j| pulse(time(j), shape)).collect();
+        reflect_outgoing(&mut start).unwrap();
+        let velocity = action
+            .nodal_velocity(ArcQuadrature::Positive, &start, 24.0)
+            .unwrap();
+        let normal = (&velocity / velocity.dot(&velocity).sqrt()).insert_axis(Axis(1));
+        let phase = PathConstraints::new(normal, array![0.0]).unwrap();
+        let options = ArcSearchOptions::fixed_duration()
+            .with_quadrature(ArcQuadrature::Positive)
+            .with_force_tolerance(1e-10);
+        let found = optimize_arc(&action, &start, 24.0, &phase, &Tilted, &options, |_| ()).unwrap();
+        assert!(found.converged(), "{:?}", found.status);
+        let state = found.state;
+        state.rate(&action, &hessians(&state.path, &Tilted), None, None)
+    };
+    for shape in [[1.6, 3.0], [1.8, 4.0]] {
+        let error = rate(17, shape).unwrap_err().to_string();
+        assert!(error.contains("use more links"), "{error}");
+    }
+    let found = rate(129, [0.7, 1.2]).unwrap();
+    assert!((found.log_rate + 26.897_11).abs() < 0.01);
+    assert!(found.energy_spread < 0.01);
 }
 
 /// Length of the bond of [`Diatomic`] in the well.
@@ -347,7 +456,10 @@ fn unusable_rates_are_refused() {
         twist: array![[1.0]],
         offset: array![0.0],
     };
-    assert!(try_rate(&ring(closure, PERIOD), &path).is_err());
+    let image = ring(closure, PERIOD);
+    assert!(try_rate(&image, &path).is_err());
+    assert!(well.require_orbit(&image, &path, &[]).is_err());
+    assert!(well.require_orbit(&half, &path, &[]).is_err());
     assert!(
         well.ring_rate(&half, &path, &[], &hessians(&path, &Cubic))
             .is_err()

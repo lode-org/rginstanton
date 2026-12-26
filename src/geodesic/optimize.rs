@@ -18,6 +18,7 @@ use super::evaluate::{
 use super::mesh::{geodesic_mesh_constraints, retract_geodesic_mesh};
 use super::numeric::{dot, mv, norm, outer, projector, stable_norm};
 use super::sphere::project_sphere_energy;
+use crate::checked;
 use crate::error::SaddleError;
 use crate::harmonic_reference::PotentialEvaluation;
 use crate::path_search::{PathSurface, evaluate_points};
@@ -667,15 +668,9 @@ fn newton_direction<S: PathSurface + ?Sized>(
     options: &ZeroEnergyOptions,
     counts: &mut Counts,
 ) -> Result<Vec<Array1<f64>>, SaddleError> {
-    let hessians = surface.search_hessians(crate::path_search::stacked(&state.path).view())?;
+    let hessians =
+        checked::search_hessians(surface, crate::path_search::stacked(&state.path).view())?;
     counts.hessians += state.path.len();
-    if hessians.len() != state.path.len() {
-        return Err(SaddleError::Shape(format!(
-            "{} search Hessians for {} geodesic nodes",
-            hessians.len(),
-            state.path.len()
-        )));
-    }
     let mut quadratic = evaluate_zero_energy_geodesic(
         well,
         radius,

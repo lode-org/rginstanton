@@ -12,7 +12,7 @@ pub struct Masses {
     /// `Some(atoms)` turns on quaternion alignment. The three coordinates
     /// of an atom share one atomic mass.
     pub(crate) atoms: Option<usize>,
-    /// Fit each image to its aligned neighbour instead of the first image.
+    /// Fit each image to its aligned predecessor instead of the first image.
     pub(crate) adjacent: bool,
 }
 
@@ -39,9 +39,9 @@ impl Masses {
     }
 
     /// One positive finite mass per atom, expanded to three coordinates,
-    /// with quaternion alignment. The surface must be that of a free molecule:
-    /// one that is fixed in space is an error when the session first evaluates
-    /// it, and needs [`Self::coordinates`].
+    /// with quaternion alignment of each image to its predecessor. The surface
+    /// must be that of a free molecule: one that is fixed in space is an error
+    /// when the session first evaluates it, and needs [`Self::coordinates`].
     pub fn molecule(atom_mass: &[f64]) -> Result<Self, SaddleError> {
         if atom_mass.len() < 2 {
             return Err(SaddleError::Invalid(
@@ -61,19 +61,21 @@ impl Masses {
         Ok(Self {
             metric: MassMetric::atoms(Array1::from(atom_mass.to_vec()).view(), cartesian_len)?,
             atoms: Some(atom_mass.len()),
-            adjacent: false,
+            adjacent: true,
         })
     }
 
     /// Choose the reference of the quaternion alignment for a molecule.
     ///
-    /// By default every image is fitted to the first image. With
-    /// `adjacent` each image is fitted to its aligned neighbour, so every
-    /// chord has its minimum mass-weighted length. Ásgeirsson, Arnaldsson
+    /// By default each image is fitted to its aligned predecessor, so every
+    /// chord has its minimum mass-weighted length and the band converges to
+    /// the path of least action without rotation. Ásgeirsson, Arnaldsson
     /// and Jónsson, J. Chem. Phys. 148, 102334 (2018) minimize the
-    /// deviation of adjacent images in this way. The two choices agree
-    /// for short paths and differ once the band turns far from its first
-    /// image. The setting has no effect without atomic masses.
+    /// deviation of adjacent images in this way. With `false` every image
+    /// is fitted to the first image. Neighbours then keep a rotation between
+    /// them, and the action stays too large for any number of images once
+    /// the molecule turns far from its first image. The setting has no
+    /// effect without atomic masses.
     pub fn with_adjacent_alignment(mut self, adjacent: bool) -> Self {
         self.adjacent = adjacent;
         self

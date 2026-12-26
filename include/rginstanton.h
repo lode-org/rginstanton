@@ -122,11 +122,13 @@ rginstanton_status_t rginstanton_lineb_config_default(double opt_tol, double per
  * quantum TST rate. Positions are contiguous image, atom,
  * xyz (n_images * n_atoms * 3). atom_masses holds n_atoms positive
  * masses: molecular 0 expands each mass to the three Cartesian
- * coordinates without rigid alignment; molecular 1 aligns every image
- * of the molecule to the first by a quaternion fit; molecular 2 aligns
- * each image to its neighbour. With 1 and 2 a surface whose energy changes
- * when the whole molecule moves or turns is RGINSTANTON_INVALID_PARAMETER;
- * use 0 there. beads 0 returns the path only and writes NaN into
+ * coordinates without rigid alignment; molecular 2 aligns each image of
+ * the molecule to the one before it by a quaternion fit, the default of
+ * the Rust and Python interfaces; molecular 1 aligns every image to the
+ * first, which makes the action too large when the molecule turns far
+ * along the band. With 1 and 2 a surface whose energy changes when the
+ * whole molecule moves or turns is RGINSTANTON_INVALID_PARAMETER; use 0
+ * there. beads 0 returns the path only and writes NaN into
  * log_rate_over_reactant; beads must be 0 or at least 2. An unconverged
  * path returns RGINSTANTON_STALLED after writing the last images into
  * optimized_positions. Reuses the host surface callback through
@@ -157,7 +159,8 @@ rginstanton_status_t rginstanton_lineb_solve_with_kappa(const rginstanton_lineb_
 #define RGINSTANTON_LINEB_LINEAR_SEED (1u << 0)
 #define RGINSTANTON_LINEB_ENDPOINT_CONVERGENCE (1u << 1)
 #define RGINSTANTON_LINEB_PROJECTED_VERLET (1u << 2)
-/* Values of the molecular argument of the LI-NEB entry points. */
+/* Values of the molecular argument of the LI-NEB entry points. Take
+ * RGINSTANTON_LINEB_MASSES_MOLECULE_ADJACENT for a free molecule. */
 #define RGINSTANTON_LINEB_MASSES_COORDINATES 0
 #define RGINSTANTON_LINEB_MASSES_MOLECULE 1
 #define RGINSTANTON_LINEB_MASSES_MOLECULE_ADJACENT 2
@@ -288,8 +291,10 @@ typedef struct {
 } rginstanton_lineb_rate_diagnostics_t;
 
 /** Counted solve with selectable image-Hessian interpolation. A null step
- * uses the native displacement. Optional diagnostic and orbit output buffers
- * add no energy or gradient requests. */
+ * uses the cube root of machine epsilon times the Cartesian length of the
+ * path. A step below 1e-11 times the largest Cartesian coordinate of an image
+ * returns RGINSTANTON_INVALID_PARAMETER. Optional diagnostic and orbit output
+ * buffers add no energy or gradient requests. */
 rginstanton_status_t rginstanton_lineb_solve_counted_rate(const rginstanton_lineb_config_t *cfg,
                                        int64_t n_images, int64_t n_atoms,
                                        const double *positions,
@@ -401,7 +406,9 @@ rginstanton_status_t rginstanton_lineb_solve_configured_optimizer(const rginstan
 /** Evaluate the harmonic quantum TST rate on an already-converged path using
  * externally supplied Cartesian Hessians at a strictly increasing subset of
  * image indices `support_indices` (containing 0 and n_images - 1). `hessians`
- * holds `n_supports * dof * dof` row-major doubles (`dof = 3 * n_atoms`). */
+ * holds `n_supports * dof * dof` row-major doubles (`dof = 3 * n_atoms`). Each
+ * Hessian has the axes of its image in `positions`. The images of a molecule
+ * need not be aligned with each other. */
 rginstanton_status_t rginstanton_lineb_rate_from_hessians(const rginstanton_lineb_config_t *cfg,
                                        int64_t n_images, int64_t n_atoms,
                                        const double *positions,

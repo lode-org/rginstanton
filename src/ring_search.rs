@@ -796,6 +796,13 @@ mod tests {
                 &tight().with_refine_above(0.0),
             ));
         }
+        let plain = Valley {
+            products: false,
+            ..Valley::new(cubic)
+        };
+        let lost = tight().with_refine_above(0.0).with_hessian_step(1e-17);
+        let error = optimize_ring(&action, &start, None, &plain, &lost, |_| ()).unwrap_err();
+        assert!(error.to_string().contains("the step 1e-17"), "{error}");
     }
 
     /// Hold the mean of the ring away from that of the bounce.

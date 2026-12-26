@@ -84,6 +84,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 
 use crate::PointSurface;
+use crate::checked;
 use crate::error::SaddleError;
 use crate::learned_surface::{LearnedSurface, same_point};
 use crate::path_search::{PathSurface, stacked};
@@ -336,17 +337,8 @@ where
         let batch = if new.is_empty() {
             Vec::new()
         } else {
-            self.surface
-                .eval_batch(points.select(Axis(0), &new).view())?
+            checked::eval_batch(self.surface, points.select(Axis(0), &new).view())?
         };
-        if batch.len() != new.len() || batch.iter().any(|(_, g)| g.len() != points.ncols()) {
-            return Err(SaddleError::Shape(format!(
-                "a surface returns {} values for {} points of {} coordinates",
-                batch.len(),
-                new.len(),
-                points.ncols()
-            )));
-        }
         let mut memory = self.memory();
         memory.evaluations += new.len();
         memory.batches += usize::from(!new.is_empty());
@@ -369,11 +361,11 @@ where
         x: ArrayView1<f64>,
         v: ArrayView1<f64>,
     ) -> Result<Option<Array1<f64>>, SaddleError> {
-        self.surface.hessian_vector(x, v)
+        checked::hessian_vector(self.surface, x, v)
     }
 
     fn excluded_modes(&self, x: ArrayView1<f64>) -> Result<Array2<f64>, SaddleError> {
-        self.surface.excluded_modes(x)
+        checked::excluded_modes(self.surface, x)
     }
 }
 
@@ -387,7 +379,7 @@ where
         points: ArrayView2<'_, f64>,
     ) -> Result<Vec<Array2<f64>>, SaddleError> {
         self.teach(points)?;
-        self.model.search_hessians(points)
+        checked::search_hessians(self.model, points)
     }
 }
 

@@ -52,6 +52,7 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use rgmin::root::{RootError, brent};
 use rgmin::{Control, Method, Oracle, Solver};
 
+use crate::checked;
 use crate::mass_metric::{MassMetric, MetricCovector, MetricPoint, MetricTangent};
 use crate::reparam::{Reparametrization, reparametrize};
 use crate::{BandSurface, SaddleError};
@@ -428,15 +429,17 @@ impl MeasuredBand {
     ///
     /// # Errors
     ///
-    /// The errors of [`BandSurface::eval`], and [`SaddleError::NonFinite`]
-    /// when it returns a value that is not finite.
+    /// The errors of [`BandSurface::eval`], [`SaddleError::Shape`] when it
+    /// leaves another number of energies or gradients than there are images, or
+    /// gradients of another length, and [`SaddleError::NonFinite`] when it
+    /// returns a value that is not finite.
     pub fn measure(
         surface: &impl BandSurface,
         positions: Array2<f64>,
     ) -> Result<Self, SaddleError> {
         let mut energies = Array1::zeros(positions.nrows());
         let mut gradients = Array2::zeros(positions.raw_dim());
-        surface.eval(positions.view(), &mut energies, &mut gradients)?;
+        checked::eval_band(surface, positions.view(), &mut energies, &mut gradients)?;
         if !energies.iter().all(|v| v.is_finite()) {
             return Err(SaddleError::NonFinite("LI-NEB surface energies"));
         }
@@ -1225,7 +1228,7 @@ fn one_surface(
     let positions = position.insert_axis(ndarray::Axis(0));
     let mut energies = Array1::zeros(1);
     let mut gradients = Array2::zeros((1, position.len()));
-    surface.eval(positions, &mut energies, &mut gradients)?;
+    checked::eval_band(surface, positions, &mut energies, &mut gradients)?;
     if !energies[0].is_finite() || !gradients.iter().all(|value| value.is_finite()) {
         return Err(SaddleError::NonFinite("MEP seed surface"));
     }
@@ -1358,7 +1361,7 @@ const CROSSING_LIMIT: usize = 100;
 /// above the target. The descent then goes on along the force at a point before
 /// the rise, so no step runs out of the valley. The crossing is the root
 /// [`brent`] finds to rounding error, and the last point whose energy is not below
-/// the target is returned.
+/// the target is returned. A start below the target is an error.
 fn energy_slice(
     surface: &impl BandSurface,
     q: ArrayView1<'_, f64>,
@@ -1374,6 +1377,11 @@ fn energy_slice(
     let shortest = opening_step(spacing)?;
     let mut start = q.to_owned();
     let (mut energy, mut force) = at(start.view())?;
+    if energy < target {
+        return Err(SaddleError::Invalid(
+            "MEP energy slice starts below its target energy".into(),
+        ));
+    }
     while energy > target {
         let slope = force.dot(&force).sqrt();
         if slope <= 0.0 || slope.is_nan() {
@@ -2148,6 +2156,25 @@ mod energy_slice_tests {
             .unwrap();
             assert_eq!(end, array![-level / slope]);
             assert_eq!(budget, 0);
+        }
+    }
+
+    #[test]
+    fn a_start_on_the_level_stays_and_one_below_it_is_refused() {
+        let slice = |level| {
+            energy_slice(
+                &Slope(1.0),
+                array![0.5].view(),
+                &MassMetric::unit(1).unwrap(),
+                level,
+                1.0,
+                &mut 1,
+            )
+        };
+        assert_eq!(slice(-0.5).unwrap(), array![0.5]);
+        for level in [-0.5 + f64::EPSILON, 1.0] {
+            let refused = slice(level).unwrap_err();
+            assert!(refused.to_string().contains("starts below"), "{refused}");
         }
     }
 }
