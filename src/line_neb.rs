@@ -54,6 +54,7 @@ use rgmin::{Control, Method, Oracle, Solver};
 
 use crate::checked;
 use crate::mass_metric::{MassMetric, MetricCovector, MetricPoint, MetricTangent};
+use crate::orbit_check::refuse_wrong_band_forces;
 use crate::reparam::{Reparametrization, reparametrize};
 use crate::{BandSurface, SaddleError};
 
@@ -1211,7 +1212,7 @@ fn space_evenly(q: &mut Array2<f64>) -> Result<bool, SaddleError> {
     for pass in 0..PASSES {
         let before = q.clone();
         reparametrize(q, None, None, Reparametrization::Linear);
-        let resolution = 64.0 * f64::EPSILON * largest(&before).max(1.0);
+        let resolution = 64.0 * f64::EPSILON * largest(&before);
         if largest(&(&*q - &before)) <= resolution {
             return Ok(pass > 0);
         }
@@ -1728,7 +1729,9 @@ impl LineNebSession {
     /// [`Self::endpoint_violation`] returns the same record, and the
     /// session iteration does not advance. A retry starts at the stored band
     /// with the quick-min velocity reset. [`SaddleError::Invalid`] too when
-    /// an interior image leaves the barrier and stays outside. Also
+    /// an interior image leaves the barrier and stays outside, and when the
+    /// band meets the force tolerance but its forces do not match its
+    /// energies, for example because their units differ. Also
     /// [`SaddleError::Shape`], [`SaddleError::NonFinite`],
     /// [`SaddleError::Solver`], and the errors of [`BandSurface::eval`].
     pub fn step<S: BandSurface>(&mut self, surface: &S) -> Result<LineNebReport, SaddleError> {
@@ -1849,6 +1852,9 @@ impl LineNebSession {
                 converged = active.accepts(&placed.evaluation);
             }
         }
+        if converged {
+            refuse_wrong_band_forces(&placed.band)?;
+        }
         if placed.moved {
             self.solver.forget();
         }
@@ -1909,6 +1915,24 @@ mod endpoint_violation_tests {
         }
         let refused = SaddleError::Invalid("LI-NEB endpoint 0 lies below the fixed energy".into());
         assert!(LineNebEndpointViolation::from_error(&refused).is_none());
+    }
+}
+
+#[cfg(test)]
+mod string_tests {
+    use super::space_evenly;
+    use ndarray::array;
+
+    #[test]
+    fn the_spacing_does_not_depend_on_the_unit_of_length() {
+        let band = array![[0.0, 0.0], [0.7, 0.4], [1.0, 1.3], [2.0, 1.5], [3.0, 1.0]];
+        let mut spaced = band.clone();
+        assert!(space_evenly(&mut spaced).unwrap());
+        for unit in [2.0_f64.powi(-80), 2.0_f64.powi(80)] {
+            let mut scaled = &band * unit;
+            assert!(space_evenly(&mut scaled).unwrap(), "{unit:e}");
+            assert_eq!(scaled, &spaced * unit, "{unit:e}");
+        }
     }
 }
 

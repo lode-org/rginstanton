@@ -235,6 +235,32 @@ impl PathSurface for Saddle {
     }
 }
 
+/// The saddle with its forces in another unit than its energies.
+pub struct OtherUnit<'a> {
+    pub saddle: &'a Saddle,
+    pub factor: f64,
+}
+
+impl PointSurface for OtherUnit<'_> {
+    fn eval(&self, x: ArrayView1<'_, f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let (energy, gradient) = PointSurface::eval(self.saddle, x)?;
+        Ok((energy, self.factor * gradient))
+    }
+}
+
+impl BandSurface for OtherUnit<'_> {
+    fn eval(
+        &self,
+        positions: ArrayView2<'_, f64>,
+        energies: &mut Array1<f64>,
+        gradients: &mut Array2<f64>,
+    ) -> Result<(), SaddleError> {
+        BandSurface::eval(self.saddle, positions, energies, gradients)?;
+        *gradients *= self.factor;
+        Ok(())
+    }
+}
+
 pub fn config(saddle: &Saddle) -> LineNebConfig {
     LineNebConfig::default()
         .with_masses(saddle.masses.clone())

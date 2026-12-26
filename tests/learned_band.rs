@@ -16,7 +16,7 @@ mod gaussian_process;
 #[path = "common/saddle.rs"]
 mod saddle;
 use gaussian_process::GaussianProcess;
-use saddle::{Saddle, config, converged_band, run};
+use saddle::{OtherUnit, Saddle, config, converged_band, run};
 
 const IMAGES: usize = 10;
 
@@ -78,6 +78,35 @@ impl LearnedSurface for Stubborn {
             energies: Array1::zeros(points.nrows()),
             gradients: Array2::zeros(points.raw_dim()),
         }))
+    }
+}
+
+/// A model that knows its surface from the start.
+impl LearnedSurface for OtherUnit<'_> {
+    fn learn(
+        &self,
+        _: ArrayView2<'_, f64>,
+        _: &[(f64, Array1<f64>)],
+        _: ArrayView2<'_, f64>,
+    ) -> Result<(), SaddleError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn forces_in_another_unit_than_the_energies_end_the_search() {
+    let saddle = &Saddle::new(0.3);
+    let config = config(saddle).with_force_tol(1e-5);
+    let search = |factor: f64| {
+        let surface = OtherUnit { saddle, factor };
+        let start = MeasuredBand::measure(&surface, saddle.seed(IMAGES)).unwrap();
+        let options = LearnedBandOptions::default();
+        optimize_learned_line_neb(&config, start, &surface, &surface, &options, |_| ())
+    };
+    assert!(search(1.0).unwrap().converged());
+    for factor in [0.53, 1.89] {
+        let refused = search(factor).unwrap_err().to_string();
+        assert!(refused.contains("do not match the energies"), "{refused}");
     }
 }
 
