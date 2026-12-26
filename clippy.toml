@@ -1,5 +1,37 @@
-# A cancelled task leaves the connection of these two calls inside a transaction.
+# Elementary functions of the run time come from rgsafemath, whose results have
+# the same bits on every CPU. Those of the platform depend on its mathematics
+# library and on fused multiply-add. A step of the CI denies these methods in
+# the library. The tests may call them as a reference. The exact sums that add
+# big integers on the heap are one as well.
 disallowed-methods = [
+    { path = "f64::exp", reason = "use rgsafemath_core::exp_certified" },
+    { path = "f64::exp_m1", reason = "use rgsafemath_core::expm1_certified" },
+    { path = "f64::exp2", reason = "its bits depend on the platform" },
+    { path = "f64::ln", reason = "use rgsafemath_core::ln_certified" },
+    { path = "f64::ln_1p", reason = "use rgsafemath_core::ln1p_certified" },
+    { path = "f64::log", reason = "divide two calls of rgsafemath_core::ln_certified" },
+    { path = "f64::log2", reason = "its bits depend on the platform" },
+    { path = "f64::log10", reason = "its bits depend on the platform" },
+    { path = "f64::sin", reason = "use rgsafemath_core::sin_certified, or sinpi_certified for a multiple of pi" },
+    { path = "f64::cos", reason = "use rgsafemath_core::cos_certified, or cospi_certified for a multiple of pi" },
+    { path = "f64::sin_cos", reason = "use rgsafemath_core::sincos_certified, or sincospi_certified for a multiple of pi" },
+    { path = "f64::tan", reason = "use rgsafemath_core::tan_certified" },
+    { path = "f64::asin", reason = "use rgsafemath_core::asin_certified" },
+    { path = "f64::acos", reason = "use rgsafemath_core::acos_certified" },
+    { path = "f64::atan", reason = "use rgsafemath_core::atan_certified" },
+    { path = "f64::atan2", reason = "use rgsafemath_core::atan2_certified" },
+    { path = "f64::sinh", reason = "use rgsafemath_core::sinh_certified, or sinhcosh_certified for both" },
+    { path = "f64::cosh", reason = "use rgsafemath_core::cosh_certified, or sinhcosh_certified for both" },
+    { path = "f64::tanh", reason = "use rgsafemath_core::tanh_certified" },
+    { path = "f64::asinh", reason = "use rgsafemath_core::asinh_certified" },
+    { path = "f64::acosh", reason = "use rgsafemath_core::acosh_certified" },
+    { path = "f64::atanh", reason = "use rgsafemath_core::atanh_certified" },
+    { path = "f64::powf", reason = "use rgsafemath_core::pow_certified" },
+    { path = "f64::hypot", reason = "use rgsafemath_core::hypot_certified, or blue_norm2 for more than two components" },
+    { path = "f64::cbrt", reason = "use rgsafemath_core::cbrt_certified" },
+    { path = "rgsafemath_core::exact_sum_f64", reason = "use rgsafemath_core::repro_sum, which has the same bits and no heap" },
+    { path = "rgsafemath_core::exact_dot_f64", reason = "use rgsafemath_core::repro_dot, which has the same bits and no heap" },
+    # A cancelled task leaves the connection of these two calls inside a transaction.
     { path = "sqlx::Pool::begin_with", reason = "Not cancel-safe across await points; wrap connection transaction setup safely." },
     { path = "sqlx::Connection::begin_with", reason = "Not cancel-safe across await points; wrap connection transaction setup safely." },
 ]

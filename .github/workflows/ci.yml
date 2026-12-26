@@ -26,6 +26,12 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: clippy
+      # clippy.toml names the elementary functions of the platform. The tests
+      # may call them, so this step leaves the tests out.
+      - name: Elementary functions of the run time come from rgsafemath
+        run: cargo clippy --locked --release --lib --features capi,rgpot -- -D clippy::disallowed_methods
       - run: cargo test --locked --release --features capi,rgpot
       - run: cargo run --locked --release --example eckart
       - run: cargo doc --locked --no-deps --features capi,rgpot
