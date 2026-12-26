@@ -107,6 +107,11 @@ fn forces_in_another_unit_than_the_energies_end_the_search() {
     for factor in [0.53, 1.89] {
         let refused = search(factor).unwrap_err().to_string();
         assert!(refused.contains("do not match the energies"), "{refused}");
+        assert!(
+            refused
+                .contains("one to three images in the upper half of its barrier needs more images"),
+            "{refused}"
+        );
     }
 }
 

@@ -237,11 +237,23 @@ fn a_band_whose_forces_are_in_another_unit_does_not_converge() {
             refused.to_string().contains("do not match the energies"),
             "{factor}: {refused}"
         );
+        assert!(
+            refused
+                .to_string()
+                .contains("one to three images in the upper half of its barrier needs more images"),
+            "{factor}: {refused}"
+        );
         let band = converged_band(&config, saddle.seed(18), &saddle);
         let band = MeasuredBand::measure(&surface, band.positions).unwrap();
         let refused = config.orbit(&band, 16, 1.0, 1e-6).unwrap_err();
         assert!(
             refused.to_string().contains("do not match the energies"),
+            "{factor}: {refused}"
+        );
+        assert!(
+            refused
+                .to_string()
+                .contains("one to three images in the upper half of its barrier needs more images"),
             "{factor}: {refused}"
         );
     }

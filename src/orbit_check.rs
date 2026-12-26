@@ -140,7 +140,10 @@ pub(crate) fn refuse_wrong_band_forces(band: &MeasuredBand) -> Result<(), Saddle
     let images: Vec<_> = band.positions.rows().into_iter().collect();
     let gradients: Vec<_> = band.gradients.rows().into_iter().collect();
     match wrong_force_scale(&images, &band.energies.to_vec(), &gradients) {
-        Some(scale) => Err(SaddleError::Invalid(mismatch(scale, "the band"))),
+        Some(scale) => Err(SaddleError::Invalid(format!(
+            "{}. A band with only one to three images in the upper half of its barrier needs more images",
+            mismatch(scale, "the band")
+        ))),
         None => Ok(()),
     }
 }
@@ -275,7 +278,14 @@ mod tests {
         assert!(refuse_wrong_band_forces(&band(8, 1.0)).is_ok());
         for factor in [0.5, 2.0] {
             let refused = refuse_wrong_band_forces(&band(8, factor)).unwrap_err();
-            assert!(refused.to_string().contains("along the band"), "{refused}");
+            let message = refused.to_string();
+            assert!(message.contains("along the band"), "{message}");
+            assert!(
+                message.contains(
+                    "one to three images in the upper half of its barrier needs more images"
+                ),
+                "{message}"
+            );
             assert!(refuse_wrong_band_forces(&band(7, factor)).is_ok());
         }
     }
