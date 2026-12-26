@@ -171,10 +171,31 @@ fn crossover(saddle: &StationaryPoint) -> f64 {
     2.0 * std::f64::consts::PI / (-values[0]).sqrt()
 }
 
+/// Calls and Hessians of the start, then calls, Hessians and steps of the
+/// search from it and from the pulse.
+const TABLE: [[usize; 8]; 6] = [
+    [273, 34, 96, 64, 2, 192, 160, 5],
+    [273, 34, 128, 96, 3, 224, 192, 6],
+    [295, 51, 96, 64, 2, 160, 128, 4],
+    [292, 51, 128, 96, 3, 160, 128, 4],
+    [330, 51, 96, 64, 2, 224, 192, 6],
+    [327, 51, 128, 96, 3, 224, 192, 6],
+];
+
+/// A crossing of the fixed-energy path is a root to the last digit, and the
+/// rounding of another processor changes how many calls it takes. The counts
+/// here differ by less than this.
+const ROUNDING: usize = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+    1
+} else {
+    30
+};
+
 /// Both searches end on one orbit, and the one from the geodesic start takes
 /// fewer steps. The rows are the table of `docs/orgmode/geodesic.org`.
 #[test]
 fn a_geodesic_start_reaches_the_orbit_of_a_pulse_in_fewer_steps() {
+    let mut table = TABLE.iter();
     for well in &WELLS {
         let (minimum, saddle) = well.ends();
         let surface = Counted {
@@ -215,8 +236,19 @@ fn a_geodesic_start_reaches_the_orbit_of_a_pulse_in_fewer_steps() {
             let gap = found.state.evaluation.action - usual.state.evaluation.action;
             assert!(gap.abs() <= 1e-12, "actions differ by {gap:e}");
             assert!(found.state.counts.steps < usual.state.counts.steps);
-            // A slice of the fixed-energy path takes about ten calls.
-            assert!(built.0 <= 400, "{} calls for a start", built.0);
+            let row = [
+                built.0,
+                built.1,
+                from_start.0,
+                from_start.1,
+                found.state.counts.steps,
+                from_pulse.0,
+                from_pulse.1,
+                usual.state.counts.steps,
+            ];
+            let expected = table.next().unwrap();
+            assert!(row[0].abs_diff(expected[0]) < ROUNDING, "{row:?}");
+            assert_eq!(row[1..], expected[1..]);
         }
     }
 }

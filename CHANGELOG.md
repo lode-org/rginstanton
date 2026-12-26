@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `ThermalJacobiPeriod::inner_turning_point`, where the motion turns beside the minimum.
+
+### Changed
+
+- `thermal_instanton_start` takes more nodes at a low temperature by default: 32 down to a fifth of the crossover temperature, and 6.4 times the ratio of the two temperatures below it. A `ThermalStartOptions::ring_nodes` of 0, the new default, stands for this number.
+- `thermal_instanton_start` takes about 20 more calls of the surface on the wells of its guide, for the energies between the images.
+
+### Fixed
+
+- `thermal_instanton_start` records the period of the orbit at the energy it records. It joined a harmonic dwell to straight links between the images, and wrote the requested period on an orbit of another one: 31.4 for 49.5 on the double well `(x^2 - 1)^2 / 4` at a fifth of the crossover temperature, and 1 % off on a cubic well. The time now comes from the energies of the surface along the path, both turning points lie on the recorded energy, and the nodes are the places of that motion. Wells of one coordinate agree with the elliptic integrals to 3e-6 of the period.
+- `thermal_instanton_start` finds a start in valleys between a light and a heavy mass, where the search for the geodesic stopped. A straight valley turned by 30 degrees between the masses 1 and 1836 is one of them.
+- `fixed_energy_mep_seed` refuses a branch that begins below its next energy level. It took the point as the image of that level.
+
 ## [0.9.1] - 2026-12-25
 
 ### Fixed
