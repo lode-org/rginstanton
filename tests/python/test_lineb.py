@@ -412,6 +412,19 @@ def test_rgmin_method_validation_errors():
         lineb_solve(eckart, positions, np.ones(1), energy, tol, tol, method="fire2", lbfgs_h0=0.2)
 
 
+@pytest.mark.parametrize("beads", [65537, 2**40, 2**62])
+def test_too_many_beads_are_an_error(beads: int) -> None:
+    positions, energy, tol = eckart_seed()
+    masses = np.array([1.0])
+    for orbit in (False, True):
+        with pytest.raises(ValueError, match="beads must be at most 65536"):
+            lineb_solve(eckart, positions, masses, energy, tol, tol, beads=beads, return_orbit=orbit)
+    with pytest.raises(ValueError, match="beads must be at most 65536"):
+        lineb_rate_from_hessians(eckart, positions, masses, energy, beads, np.zeros((len(positions), 3, 3)))
+    with pytest.raises(RuntimeError, match="from 1 to 4096 Simpson pairs"):
+        lineb_solve(eckart, positions, masses, energy, tol, tol, quadrature_pairs=beads)
+
+
 def test_lineb_rate_from_hessians_matches_full_interpolated_rate():
     positions, energy, tol = eckart_seed()
     masses = np.array([1.0], dtype=np.float64)

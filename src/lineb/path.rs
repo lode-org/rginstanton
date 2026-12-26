@@ -1020,11 +1020,7 @@ pub(crate) fn replicas(
     clock: &TimeTable,
     beads: usize,
 ) -> Result<Replicas, SaddleError> {
-    if beads < 2 {
-        return Err(SaddleError::Invalid(
-            "a ring polymer needs at least two replicas".into(),
-        ));
-    }
+    super::rate::check_beads(beads)?;
     let curve = Curve::with_end_tangents(weighted, clock.end_tangents.as_ref())?;
     let table = &clock.knots;
     let half = table.last().map_or(0.0, |knot| knot.time);

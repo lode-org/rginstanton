@@ -94,8 +94,11 @@ pub use continue_energy::{
 pub use mass::Masses;
 pub use optimize::{
     LinebCalls, LinebConfig, LinebPath, LinebReport, LinebSession, LinebStatus, LinebTurning,
+    MAX_QUADRATURE_PAIRS,
 };
-pub use rate::{HqtstRate, LinebRateOrbit, hqtst_rate, hqtst_rate_with_orbit};
+#[cfg(feature = "capi")]
+pub(crate) use rate::check_beads;
+pub use rate::{HqtstRate, LinebRateOrbit, MAX_BEADS, hqtst_rate, hqtst_rate_with_orbit};
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
 pub use rate::{
     cartesian_image_hessian, hqtst_rate_from_image_hessians, hqtst_rate_from_support_hessians,

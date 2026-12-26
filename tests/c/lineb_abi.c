@@ -395,6 +395,29 @@ int main(void) {
       return fail("aligned molecule on a fixed surface", aligned);
   }
 
+  const int64_t large[] = {RGINSTANTON_LINEB_MAX_BEADS + 1, (int64_t)1 << 40, INT64_MAX};
+  const int64_t ends[2] = {0, N_IMAGES - 1};
+  double blocks[2 * DOF * DOF] = {0};
+  for (int i = 0; i < 3; ++i) {
+    rginstanton_status_t s = rginstanton_lineb_solve(
+        &cfg, N_IMAGES, N_ATOMS, pos, masses, 0, 0.25, 200, large[i], surface, NULL, out_pos, &result);
+    if (s != RGINSTANTON_INVALID_PARAMETER || !strstr(rginstanton_last_error(), "65536 beads"))
+      return fail("too many beads", s);
+    s = rginstanton_lineb_rate_from_hessians(&cfg, N_IMAGES, N_ATOMS, pos, masses, 0, 0.25, large[i], 2,
+                                             ends, blocks, surface, NULL, 0, &result, NULL, NULL);
+    if (s != RGINSTANTON_INVALID_PARAMETER || !strstr(rginstanton_last_error(), "65536 beads"))
+      return fail("too many beads for Hessians", s);
+    s = rginstanton_lineb_rate_from_hessians(&cfg, N_IMAGES, N_ATOMS, pos, masses, 0, 0.25, 8, large[i],
+                                             ends, blocks, surface, NULL, 0, &result, NULL, NULL);
+    if (s != RGINSTANTON_INVALID_PARAMETER) return fail("too many support indices", s);
+    rginstanton_lineb_config_t fine = cfg;
+    fine.quadrature_pairs = large[i];
+    s = rginstanton_lineb_solve(
+        &fine, N_IMAGES, N_ATOMS, pos, masses, 0, 0.25, 200, 0, surface, NULL, out_pos, &result);
+    if (s != RGINSTANTON_INVALID_PARAMETER || !strstr(rginstanton_last_error(), "4096 Simpson pairs"))
+      return fail("too many quadrature pairs", s);
+  }
+
   printf("RGINSTANTON_LINEB_ABI_OK action=%.6g iter=%lld\n", action, iterations);
   return 0;
 }

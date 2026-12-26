@@ -195,6 +195,12 @@ int32_t parse_fire_variant_token(const std::string &raw) {
       ("unknown FIRE variant: " + raw + " (expected rgmin or guenole2020)").c_str());
 }
 
+void refuse_large_ring(std::int64_t beads) {
+  if (beads > RGINSTANTON_LINEB_MAX_BEADS)
+    throw nb::value_error(("beads must be at most " + std::to_string(RGINSTANTON_LINEB_MAX_BEADS) +
+                           ", received " + std::to_string(beads)).c_str());
+}
+
 LinebResultPy lineb_solve_python(nb::callable fn, Matrix positions, Vector atom_masses, double energy,
                                  double opt_tol, double perp_tol, bool molecular, std::int64_t max_steps,
                                  std::int64_t beads, double spring, double endpoint_scale, double time_step,
@@ -232,6 +238,7 @@ LinebResultPy lineb_solve_python(nb::callable fn, Matrix positions, Vector atom_
   if (beads < 0 || beads == 1) {
     throw nb::value_error("beads must be zero or at least two");
   }
+  refuse_large_ring(beads);
 
   rginstanton_lineb_optimizer_t optimizer{};
   const rginstanton_status_t opt_defaults = rginstanton_lineb_optimizer_default(&optimizer);
@@ -369,6 +376,7 @@ LinebResultPy lineb_rate_from_hessians_python(
   if (n_images < 3 || n_atoms <= 0 || beads < 2) {
     throw nb::value_error("lineb_rate_from_hessians needs >= 3 images, >= 1 atom, and >= 2 beads");
   }
+  refuse_large_ring(beads);
   if (positions.shape(1) != dof) {
     throw nb::value_error("positions must be shaped (n_images, 3 * n_atoms)");
   }
