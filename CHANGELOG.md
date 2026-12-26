@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The rules `GaussLegendre` and `GaussJacobi` of `TurningQuadratureRule` take their nodes and weights from the pure-Rust module `rules` of `gauss-jacobi-quad` 0.6.1, which rounds each number once. On two model barriers with 4 to 512 nodes, the actions and periods from them change by at most 1.3e-15, and the Goswami factors by at most 8e-14. The default rule keeps all its digits.
+- The feature `gjp-native` no longer does anything. It selected the Fortran library for the same two rules, and it stays so that a build that names it still works.
+
 ## [0.9.1] - 2026-12-25
 
 ### Fixed

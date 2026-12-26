@@ -34,7 +34,7 @@ potential in those units.
 | =LinebSession::propose_gpridge= | Run multi-pass =TheochemUI/gpridge= active learning over an exact-bit observation archive with physical verification. |
 | =LinebSession::propose_gpridge_with_prior= | Same active-learning loop with an optional =QuadraticPrior= so the GP models only the anharmonic residual. |
 | =TwoStateQuadraticPrior= | Coupled two-state quadratic diabatic prior (=V_1=, =V_2=, coupling =delta=) with cancellation-free lower adiabatic energy and gradient (=adiabatic_lower=). |
-| =desingularized_turning_quadrature_with_rule= | Evaluate turning-point Abel–WKB moments with an explicit =TurningQuadratureRule= (=TrigonometricMidpoint=, =GaussLegendre=, or =GaussJacobi=; optional =gjp-native= feature). |
+| =desingularized_turning_quadrature_with_rule= | Evaluate turning-point Abel–WKB moments with an explicit =TurningQuadratureRule= (=TrigonometricMidpoint=, =GaussLegendre=, or =GaussJacobi=). |
 | =hqtst_rate_from_support_hessians= | Compute the harmonic rate from precomputed Cartesian Hessians supplied on a chosen subset of band images. |
 | =hqtst_rate_ward_interpolated_hessian_supports= | Build support-subset Hessians via molecular Ward rigid-column completion and interpolate them onto the rate ring. |
 | =ward_rigid_frame= | Build the orthonormal mass-weighted rigid/internal basis =(U, Q)= and exact off-stationary Ward columns =C = W U = B Z Σ⁻¹=. |
