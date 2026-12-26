@@ -672,6 +672,12 @@ where
         Ok(largest_row(&moves))
     }
 
+    fn least_move(&self, positions: ArrayView2<'_, f64>) -> Result<f64, SaddleError> {
+        let q = self.metric.weight_point_rows(positions)?;
+        let (_, lengths) = segments(q.view())?;
+        Ok(LEAST_MOVE_FRACTION * lengths.sum())
+    }
+
     fn distances(&self, points: ArrayView2<'_, f64>) -> Result<Array1<f64>, SaddleError> {
         let distances = checked::distances(self.model, points)?.ok_or_else(|| {
             SaddleError::Invalid(
@@ -699,13 +705,14 @@ where
                 break;
             }
             let proposal = self.propose(&config, &state.band, radius)?;
+            let least = self.least_move(from.view())?;
             let length = self.longest_move(from.view(), proposal.view())?;
-            if length <= LEAST_MOVE {
+            if length <= least {
                 break;
             }
             let mut band = MeasuredBand::measure(&self.surface, proposal)?;
             if self.restored(&self.surface, &config, &state.band, &mut band, radius)?
-                && self.longest_move(from.view(), band.positions.view())? > LEAST_MOVE
+                && self.longest_move(from.view(), band.positions.view())? > least
                 && let Some(forces) = admissible(config.evaluate(&band))?
                 && self.is_better(&forces, &state.evaluation)
             {
@@ -759,7 +766,7 @@ where
         }
         let from = &band.positions;
         let next = self.propose(config, band, self.options.max_displacement)?;
-        let moved = self.longest_move(from.view(), next.view())? > LEAST_MOVE;
+        let moved = self.longest_move(from.view(), next.view())? > self.least_move(from.view())?;
         Ok(moved.then_some(next))
     }
 
@@ -967,8 +974,7 @@ struct PartlyMeasured {
     guessed: Vec<usize>,
 }
 
-/// Moves shorter than this do not tell two bands apart.
-const LEAST_MOVE: f64 = 1.0e-12;
+const LEAST_MOVE_FRACTION: f64 = 1.0e-12;
 
 fn largest_row(rows: &Array2<f64>) -> f64 {
     rows.rows().into_iter().map(norm).fold(0.0, f64::max)

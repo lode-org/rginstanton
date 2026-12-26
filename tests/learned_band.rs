@@ -461,3 +461,130 @@ fn options_that_ask_for_nothing_are_refused() {
         );
     }
 }
+
+/// `V = (x^2 - 1)^2 + y^2` in a chosen unit of length and energy.
+struct ScaledWell {
+    length: f64,
+    energy: f64,
+}
+
+impl PointSurface for ScaledWell {
+    fn eval(&self, x: ArrayView1<'_, f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let (x, y) = (x[0] / self.length, x[1] / self.length);
+        let well = x * x - 1.0;
+        Ok((
+            self.energy * (well * well + y * y),
+            array![
+                self.energy / self.length * 4.0 * x * well,
+                self.energy / self.length * 2.0 * y,
+            ],
+        ))
+    }
+}
+
+impl BandSurface for ScaledWell {
+    fn eval(
+        &self,
+        positions: ArrayView2<'_, f64>,
+        energies: &mut Array1<f64>,
+        gradients: &mut Array2<f64>,
+    ) -> Result<(), SaddleError> {
+        for (i, x) in positions.rows().into_iter().enumerate() {
+            let (energy, gradient) = PointSurface::eval(self, x)?;
+            energies[i] = energy;
+            gradients.row_mut(i).assign(&gradient);
+        }
+        Ok(())
+    }
+}
+
+impl LearnedSurface for ScaledWell {
+    fn learn(
+        &self,
+        _: ArrayView2<'_, f64>,
+        _: &[(f64, Array1<f64>)],
+        _: ArrayView2<'_, f64>,
+    ) -> Result<(), SaddleError> {
+        Ok(())
+    }
+}
+
+/// One length, mass and energy, with `hbar = 1` in that system.
+struct Units {
+    length: f64,
+    mass: f64,
+    energy: f64,
+}
+
+impl Units {
+    fn atomic() -> Self {
+        Self {
+            length: 1.0,
+            mass: 1.0,
+            energy: 1.0,
+        }
+    }
+
+    /// Bohr, electron mass and hartree.
+    fn si() -> Self {
+        Self {
+            length: 5.29177210903e-11,
+            mass: 9.1093837015e-31,
+            energy: 4.3597447222071e-18,
+        }
+    }
+
+    fn scale(&self) -> f64 {
+        self.length * self.mass.sqrt()
+    }
+}
+
+fn same_well(units: &Units) -> LearnedBand {
+    let scale = units.scale();
+    let config = LineNebConfig::default()
+        .with_energy(0.25 * units.energy)
+        .with_force_tol(1e-4 / scale)
+        .with_spring_k(1.0 / (scale * scale))
+        .with_endpoint_kappa(1.0 / (scale * units.energy))
+        .with_time_step(0.1 * scale)
+        .with_reduced_planck(scale * units.energy.sqrt())
+        .with_masses(Array1::from_elem(2, units.mass));
+    let options = LearnedBandOptions::default()
+        .with_max_displacement(scale)
+        .with_endpoint_energy_tol(1e-6 * units.energy)
+        .with_recovery_steps(0);
+    let seed = Array2::from_shape_fn((9, 2), |(j, c)| {
+        let s = j as f64 / 4.0 - 1.0;
+        units.length * [0.6 * s, 0.2 * (1.0 - s * s)][c]
+    });
+    let surface = ScaledWell {
+        length: units.length,
+        energy: units.energy,
+    };
+    let start = MeasuredBand::measure(&surface, seed).unwrap();
+    optimize_learned_line_neb(&config, start, &surface, &surface, &options, |_| ()).unwrap()
+}
+
+/// A mass in kilograms and a length in metres make every mass-weighted move
+/// about 1e-26, and the search still has to leave its seed.
+#[test]
+fn the_same_band_is_found_in_si_units() {
+    let atomic = same_well(&Units::atomic());
+    let si = same_well(&Units::si());
+    assert!(atomic.converged(), "{:?}", atomic.status);
+    assert!(si.converged(), "{:?}", si.status);
+    let turn = 0.5_f64.sqrt();
+    let end = |found: &LearnedBand, length: f64| found.state.band.positions[(8, 0)] / length;
+    assert!(
+        (end(&atomic, 1.0) - turn).abs() < 1e-4,
+        "{}",
+        end(&atomic, 1.0)
+    );
+    assert!(
+        (end(&si, Units::si().length) - turn).abs() < 1e-4,
+        "{}",
+        end(&si, Units::si().length)
+    );
+    let reduced = &si.state.band.positions / Units::si().length - &atomic.state.band.positions;
+    assert!(reduced.iter().all(|value| value.abs() < 1e-3), "{reduced}");
+}
