@@ -18,6 +18,8 @@ Its version is 0.10.0 and not 0.9.2, because `log_rate` of `RingRate` and `ArcRa
 - `MetastableWell::require_orbit` refuses a ring that is no orbit of the surface, and `require_orbit` does so for the energies and momenta of any path. `RingRate` and `ArcRate` have the field `energy_spread`.
 - `RingRate` and `ArcRate` have the fields `log_rate_error`, how far `log_rate` may be off by the length of the links, and `mesh_log_rate`, the rate of the links alone that `log_rate` was before.
 - `ThermalJacobiPeriod::inner_turning_point`, where the motion turns beside the minimum.
+- `ThermalInstantonStart::enough_nodes`, the number of nodes that follow the motion. A search from a ring with fewer nodes may find no orbit. Its `energy_spread` is the change of the energy along the nodes, over the height that they climb.
+- `ThermalInstantonStart::origin` and `basis` place the geodesic of the start: its point `x` is `origin + basis . x`.
 
 ### Changed
 
@@ -28,7 +30,8 @@ Its version is 0.10.0 and not 0.9.2, because `log_rate` of `RingRate` and `ArcRa
   - Of 880 stationary rings on model wells that passed as orbits, 57 had a rate that was wrong by more than a factor of 2. Now 871 have an error of `ln k` of at most 0.095, within the stated one, and 9 are refused.
   - `ring_response` gives the derivatives of `mesh_log_rate`.
 - `thermal_instanton_start` takes more nodes at a low temperature by default: 32 down to a fifth of the crossover temperature, and 6.4 times the ratio of the two temperatures below it. A `ThermalStartOptions::ring_nodes` of 0, the new default, stands for this number.
-- `thermal_instanton_start` takes about 20 more calls of the surface on the wells of its guide, for the energies between the images.
+- `thermal_instanton_start` takes 37 to 183 calls and no Hessian on the wells of its guide, where it took 250 to 310 calls and two or three Hessians for each image. In straight valleys between a light and a heavy coordinate, with mass ratios from 1 to 1836, half of the starts take fewer than 200 calls. It estimates the curvature along the path from the gradients it has and the Hessians at the minimum and the saddle.
+- `thermal_instanton_start` refuses a `ring_nodes` that is too small to follow the motion, with the number that it takes. By default it takes more nodes in valleys that bend toward a heavy coordinate and where a light coordinate crosses fast.
 - The rules `GaussLegendre` and `GaussJacobi` of `TurningQuadratureRule` take their nodes and weights from the pure-Rust module `rules` of `gauss-jacobi-quad` 0.6.1, which rounds each number once. On two model barriers with 4 to 512 nodes, the actions and periods from them change by at most 1.3e-15, and the Goswami factors by at most 8e-14. The default rule keeps all its digits.
 - The feature `gjp-native` no longer does anything. It selected the Fortran library for the same two rules, and it stays so that a build that names it still works.
 
@@ -46,7 +49,8 @@ Its version is 0.10.0 and not 0.9.2, because `log_rate` of `RingRate` and `ArcRa
   - The C interface has no default and keeps its numbers. `molecular` 0, 1 and 2 mean what they meant. C callers with `molecular` 1 (`RGINSTANTON_LINEB_MASSES_MOLECULE`) still get the fit to the first image and should pass 2 (`RGINSTANTON_LINEB_MASSES_MOLECULE_ADJACENT`).
   - `Masses::with_adjacent_alignment(false)` in Rust and `adjacent_alignment=False` in Python select the old fit.
 - `thermal_instanton_start` records the period of the orbit at the energy it records. It joined a harmonic dwell to straight links between the images, and wrote the requested period on an orbit of another one: 31.4 for 49.5 on the double well `(x^2 - 1)^2 / 4` at a fifth of the crossover temperature, and 1 % off on a cubic well. The time now comes from the energies of the surface along the path, both turning points lie on the recorded energy, and the nodes are the places of that motion. Wells of one coordinate agree with the elliptic integrals to 3e-6 of the period.
-- `thermal_instanton_start` finds a start in valleys between a light and a heavy mass, where the search for the geodesic stopped. A straight valley turned by 30 degrees between the masses 1 and 1836 is one of them.
+- `thermal_instanton_start` finds a start in valleys between a light and a heavy mass, where the search for the geodesic stopped. A straight valley turned by 30 degrees between the masses 1 and 1836 is one of them, and so are valleys that bend strongly toward the heavy coordinate.
+- `thermal_instanton_start` holds a coordinate that is too slow to move within the period where the mean force on it vanishes. The search for the geodesic failed there, or a search from the start found no orbit.
 - `fixed_energy_mep_seed` refuses a branch that begins below its next energy level. It took the point as the image of that level.
 - `lineb_solve` and `LinebSession::path` no longer end in "the half-period step underflowed" when the forces have small errors. The half period from the dynamics follows the forces alone, and with an error of one sign the motion turned back before the end of the path. With smooth errors of 1e-5 hartree/bohr this stopped 11 of 36 runs of a free molecule, although the action was right.
   - With an error of the other sign, `half_period_dynamics` and `temperature_dynamics` were off without an error, by up to 5 % in those runs. They are now within 0.8 % of the half period from the energies. The action, `half_period`, `temperature` and the rate do not change.
