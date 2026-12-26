@@ -36,6 +36,8 @@ pub struct ThermalJacobiPeriod {
     pub outer_turning_displacement: f64,
     pub cut_momentum_residual: f64,
     pub tail_momentum: Array1<f64>,
+    /// Where the motion turns beside the minimum.
+    pub inner_turning_point: Array1<f64>,
     pub outer_turning_point: Array1<f64>,
 }
 
@@ -215,6 +217,7 @@ fn period_at(
         outer_contour_energy_error: (native[native.len() - 1].energy - harmonic.energy).abs(),
         matching_energy_error: (native[0].energy - cut_energy).abs(),
         tail_momentum: harmonic.momentum,
+        inner_turning_point: harmonic.turning_point,
         outer_turning_point: turning.clone(),
         cut_momentum_residual: norm(momentum_gap.view()),
         outer_turning_displacement: norm((&turning - &path[path.len() - 1]).view()),

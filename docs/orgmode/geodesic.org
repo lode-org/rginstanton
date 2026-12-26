@@ -3,11 +3,19 @@
 
 A search at fixed temperature needs a first closed path. =thermal_instanton_start= builds one from a minimum, an index-one saddle and a period =hbar / (k_B T)=. The nodes are the stored half of a reflected ring, which is what =optimize_ring= takes when the reflection fixes the phase.
 
-The construction stays in the chart of the searches: the minimum at the origin, energies above its bottom. A fixed-energy path is lowered from the saddle to a sphere about the minimum. On that sphere the softest quadratic energy is one hundredth of the barrier, and the sphere is kept at most halfway to the saddle. The path is then shortened as a geodesic of the Jacobi metric at zero energy, =ds sqrt(2 V)= @@rst::cite:`anikinLowerPartSpectrum2016`@@. A harmonic dwell is joined to that arc so the round trip equals the period, and the nodes are read off at the times a reflected ring already uses, =step * (j + 1/2)= from the outer turning point.
+The construction stays in the chart of the searches: the minimum at the origin, energies above its bottom. A fixed-energy path is lowered from the saddle to a sphere about the minimum. On that sphere the softest quadratic energy is one hundredth of the barrier, and the sphere is kept at most halfway to the saddle. The path is then shortened as a geodesic of the Jacobi metric at zero energy, =ds sqrt(2 V)= @@rst::cite:`anikinLowerPartSpectrum2016`@@. A motion of the requested period then runs along that path, and the nodes are its places at the times a reflected ring already uses, =step * (j + 1/2)= from the outer turning point.
+
+A motion of energy =E= takes the time =ds / sqrt(2 (V - E))= on a piece =ds= of the path. =V= is the surface's own: the start reads it at the images of the path and at points between them until no piece changes its time by more than =1e-5= of the period. Both turning points lie on =V = E=. Next to the minimum the path is the harmonic curve that leaves it, and the time on it is the harmonic one with a correction for the measured energies. The far end of a symmetric double well is such a minimum too. =matching= records the energy, the period and both turning points. On wells of one coordinate the recorded period is that of the orbit at the recorded energy to =3e-6=, down to a hundredth of the crossover temperature.
+
+With more than one coordinate the orbit of a finite temperature leaves the path of zero energy a little. The recorded energy is then that of an orbit whose period is up to a few thousandths longer or shorter. The search from the start removes this difference.
+
+Some valleys are steep in one coordinate and shallow in another, for example a straight valley between a light and a heavy atom. The Newton search for the geodesic can stop there, and the start then relaxes three paths in turn: a straight line through the saddle, one that goes on from the saddle along its unstable mode, and the fixed-energy path. The relaxation takes damped steps that follow the flow to shorter paths, and lengthens them as the residual falls @@rst::cite:`kelleyConvergenceAnalysisPseudotransient1998`@@. This can take several thousand calls. Where the path turns by more than half a radian between two links, their number is doubled. A path that is not found is an error, not a start.
+
+The ring has 32 stored nodes, and =6.4= for each multiple of the crossover period below a fifth of the crossover temperature: 128 nodes at a twentieth of it. A link then never lasts longer than =0.49 / omega=. =ThermalStartOptions::with_ring_nodes= sets another number.
 
 Schwetlick and Zimmer shorten paths in the same metric in the classically allowed region @@rst::cite:`schwetlickLongTimeClassical2009`@@. Here the path lies in the forbidden region, and each step is a block Newton correction. The images are kept at equal chord lengths by a tangential Newton step, where the string method interpolates onto equal arc length @@rst::cite:`eSimplifiedImprovedString2007`@@.
 
-The period must be longer than =2 pi / omega=, which belongs to the crossover temperature =hbar omega / (2 pi k_B)= of the unstable frequency =omega= at the saddle @@rst::cite:`affleckQuantumstatisticalMetastability1981`@@. The branch of low energy that the harmonic dwell describes has no period close to that limit, and the start refuses it. A cosine of small amplitude about the saddle starts a search there.
+The period must be longer than =2 pi / omega=, which belongs to the crossover temperature =hbar omega / (2 pi k_B)= of the unstable frequency =omega= at the saddle @@rst::cite:`affleckQuantumstatisticalMetastability1981`@@. The motion that comes close to the minimum has no period near that limit, and the start refuses it. A cosine of small amplitude about the saddle starts a search there.
 
 * One cubic well
 
@@ -58,19 +66,19 @@ assert!(start.nodes[0][0] > 0.5);
 assert!(start.nodes.last().unwrap()[0] < 0.2);
 #+end_src
 
-The first stored node is the outer turning point and the last is near the well.
+The first stored node is next to the outer turning point and the last is near the well.
 
 * What the start costs
 
-=tests/geodesic_start.rs= counts the calls. Its surfaces are the cubic well above, and the same well with the term =2 (y - b x^2)^2=, whose valley follows a parabola. The periods are twice and five times that of the crossover. A ring of 32 stored nodes is searched to a force below =1e-8=, from this start and from the Gaussian pulse of =examples/metastable_decay.rs= on the floor of the valley. A call gives an energy and its gradient. The Hessians are counted apart.
+=tests/geodesic_start.rs= counts the calls and compares them with the table below. Its surfaces are the cubic well above, and the same well with the term =2 (y - b x^2)^2=, whose valley follows a parabola. The periods are twice and five times that of the crossover. A ring of 32 stored nodes is searched to a force below =1e-8=, from this start and from the Gaussian pulse of =examples/metastable_decay.rs= on the floor of the valley. A call gives an energy and its gradient. The Hessians are counted apart.
 
 | Surface | Period | Calls of the start | Hessians of the start | Calls of the search | Hessians of the search | Steps | Calls from the pulse | Hessians from the pulse | Steps from the pulse |
 |---------+--------+--------------------+-----------------------+---------------------+------------------------+-------+----------------------+-------------------------+----------------------|
-| cubic | 2 | 251 | 34 | 128 | 96 | 3 | 192 | 160 | 5 |
-| cubic | 5 | 251 | 34 | 128 | 96 | 3 | 224 | 192 | 6 |
-| =b= = 0.5 | 2 | 271 | 51 | 128 | 96 | 3 | 160 | 128 | 4 |
-| =b= = 0.5 | 5 | 271 | 51 | 128 | 96 | 3 | 160 | 128 | 4 |
-| =b= = 1 | 2 | 307 | 51 | 128 | 96 | 3 | 224 | 192 | 6 |
-| =b= = 1 | 5 | 307 | 51 | 128 | 96 | 3 | 224 | 192 | 6 |
+| cubic | 2 | 273 | 34 | 96 | 64 | 2 | 192 | 160 | 5 |
+| cubic | 5 | 273 | 34 | 128 | 96 | 3 | 224 | 192 | 6 |
+| =b= = 0.5 | 2 | 295 | 51 | 96 | 64 | 2 | 160 | 128 | 4 |
+| =b= = 0.5 | 5 | 292 | 51 | 128 | 96 | 3 | 160 | 128 | 4 |
+| =b= = 1 | 2 | 330 | 51 | 96 | 64 | 2 | 224 | 192 | 6 |
+| =b= = 1 | 5 | 327 | 51 | 128 | 96 | 3 | 224 | 192 | 6 |
 
-Both searches end at the same action, to =1e-12=. The geodesic start saves the search one to three steps, and each step takes a Hessian at every node. It costs 250 to 310 calls of its own, most of them for the two branches of the fixed-energy path, and two or three Hessians for each of its 17 images. Where a pulse of the right height and width is known, as on these wells, that pulse is the cheaper start. The geodesic start needs the two stationary points and the period only. It is made for a path that no such formula describes, and for a surface whose calls are cheap, such as a learned one.
+Both searches end at the same action, to =1e-12=. The geodesic start saves the search one to four steps, and each step takes a Hessian at every node. It costs 270 to 330 calls of its own, most of them for the two branches of the fixed-energy path, and two or three Hessians for each of its 17 images. Where a pulse of the right height and width is known, as on these wells, that pulse is the cheaper start. The geodesic start needs the two stationary points and the period only. It is made for a path that no such formula describes, and for a surface whose calls are cheap, such as a learned one.
