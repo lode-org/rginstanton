@@ -85,7 +85,7 @@ use crate::exact_eigh;
 use crate::gaussian_segment::{symmetric_part, symmetrized};
 use crate::harmonic_reference::PotentialEvaluation;
 use crate::loop_rate::{FamilyLoop, log_family_rate};
-use crate::orbit_check::require_orbit;
+use crate::orbit_check::{refuse_wrong_forces, require_orbit};
 use crate::path_search::norm;
 use crate::rigid_motion::{RigidMotion, RigidOrbit};
 use crate::ring::{RingAction, RingClosure, RingEvaluation};
@@ -287,7 +287,7 @@ impl MetastableWell {
         let moving = &about.held;
         let action = ring.evaluate(path, native)?.action;
         let momenta = momenta(ring, &about.nodes);
-        let energy_spread = self.orbit_spread(ring, native, &momenta)?;
+        let energy_spread = self.orbit_spread(ring, path, native, &momenta)?;
         let phase_speed = phase_speed(&momenta);
         let resting = self.resting(ring)?;
         let chain = moving.chain()?;
@@ -369,7 +369,8 @@ impl MetastableWell {
     }
 
     /// Refuse a path of `ring` that is no orbit of the surface, because its
-    /// links are too long for the motion ([`orbit_check`](crate::orbit_check)).
+    /// links are too long for the motion ([`orbit_check`](crate::orbit_check)),
+    /// or because the gradients in `native` do not match its energies.
     /// `native` has the surface at [`RingAction::points`]. The result is
     /// [`RingRate::energy_spread`].
     ///
@@ -387,25 +388,25 @@ impl MetastableWell {
             ));
         }
         ring.evaluate(path, native)?;
-        self.orbit_spread(ring, native, &momenta(ring, &ring.ring(path)?))
+        self.orbit_spread(ring, path, native, &momenta(ring, &ring.ring(path)?))
     }
 
     /// The check for the momenta of [`momenta`].
     fn orbit_spread(
         &self,
         ring: &RingAction,
+        path: &[Array1<f64>],
         native: &[PotentialEvaluation],
         momenta: &[[Array1<f64>; 2]],
     ) -> Result<f64, SaddleError> {
         let links = momenta.len();
         let nodes = 0..ring.nodes();
         let mean = |j: usize| (&momenta[j][0] + &momenta[(j + links - 1) % links][1]) * 0.5;
-        let potential: Vec<_> = native[nodes.clone()].iter().map(|at| at.energy).collect();
-        require_orbit(
-            &potential,
-            &nodes.map(mean).collect::<Vec<_>>(),
-            self.minimum.energy,
-        )
+        let native = &native[nodes.clone()];
+        let potential: Vec<_> = native.iter().map(|at| at.energy).collect();
+        let momenta: Vec<_> = nodes.map(mean).collect();
+        let orbit = require_orbit(&potential, &momenta, self.minimum.energy);
+        refuse_wrong_forces(orbit, path, native)
     }
 
     /// The action of the ring collapsed to the minimum.

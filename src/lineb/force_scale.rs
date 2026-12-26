@@ -10,7 +10,7 @@ pub(super) const LIMIT: f64 = 0.2;
 /// The term in `λ` takes up a constant error of the forces along the path,
 /// whose work can be as large as a low barrier. `work` is summed from the first
 /// image, and `None` stands for a band without a barrier.
-pub(super) fn force_scale(place: &[f64], energy: &[f64], work: &[f64]) -> Option<f64> {
+pub(crate) fn force_scale(place: &[f64], energy: &[f64], work: &[f64]) -> Option<f64> {
     let n = place.len();
     let chord = |i: usize| place[i] - place[i - 1];
     let weight: Vec<f64> = (0..n)
@@ -36,7 +36,7 @@ pub(super) fn force_scale(place: &[f64], energy: &[f64], work: &[f64]) -> Option
 }
 
 /// What a wrong scale says to the caller.
-pub(super) fn mismatch(scale: f64, place: &str) -> String {
+pub(crate) fn mismatch(scale: f64, place: &str) -> String {
     format!(
         "the forces do not match the energies: their work along {place} is {scale:.4} times the change of the energy, where 1 is right. Check the unit and the sign of the forces"
     )

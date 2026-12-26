@@ -16,6 +16,11 @@
 //! [`MetastableWell::require_orbit`](crate::MetastableWell::require_orbit) is
 //! the check for a ring alone.
 //!
+//! Forces that do not match the energies, because one of the two is in another
+//! unit, move the energy along the path as well, and by less than long links do
+//! when they are off by a factor of two. The two rates and the check of a ring
+//! therefore compare the work of the forces along the nodes with the energies.
+//!
 //! It is no measure of the mesh error of a rate. A ring can follow the orbit
 //! closely enough and still have fluctuations that its links resolve badly,
 //! above all when a stiff direction gets stiffer along the path. The rates
@@ -25,6 +30,8 @@
 use ndarray::Array1;
 
 use crate::error::SaddleError;
+use crate::harmonic_reference::PotentialEvaluation;
+use crate::lineb::force_scale::{force_scale, mismatch};
 
 /// The largest change of the energy along an orbit, over the height that it
 /// climbs.
@@ -81,6 +88,53 @@ pub(crate) fn require_corrected_orbit(
     momenta: &[Array1<f64>],
 ) -> Result<f64, SaddleError> {
     require_spread(potential, momenta, 0.0, LARGEST_CORRECTED_SPREAD)
+}
+
+/// Largest deviation of the work of the forces along a path from the change of
+/// the energy, relative to that change, beyond what its links leave open. No
+/// ring with a rate reached it, among 306 with the exact forces and 3719 with
+/// smooth errors of up to 6 % of the largest force.
+const LARGEST_WORK_ERROR: f64 = 0.2;
+
+/// The check `orbit` of `path`, unless the forces at its nodes do not match the
+/// energies. A path is then no orbit, however short its links are, and a small
+/// mismatch passes for the error of the links.
+pub(crate) fn refuse_wrong_forces(
+    orbit: Result<f64, SaddleError>,
+    path: &[Array1<f64>],
+    native: &[PotentialEvaluation],
+) -> Result<f64, SaddleError> {
+    match (orbit, wrong_force_scale(path, native)) {
+        (Ok(_), Some(scale)) => Err(SaddleError::Invalid(mismatch(scale, "the path"))),
+        (Err(SaddleError::Invalid(reason)), Some(scale)) => Err(SaddleError::Invalid(format!(
+            "{reason}. If more links do not help, {}",
+            mismatch(scale, "the path")
+        ))),
+        (orbit, _) => orbit,
+    }
+}
+
+/// The scale of the forces, when it is wrong beyond the error of the links. All
+/// nodes and every second one give two estimates, and their difference stands
+/// for that error.
+fn wrong_force_scale(path: &[Array1<f64>], native: &[PotentialEvaluation]) -> Option<f64> {
+    let scale = |stride: usize| {
+        let nodes: Vec<_> = path.iter().zip(native).step_by(stride).collect();
+        let (mut place, mut work) = (vec![0.0], vec![0.0]);
+        for (link, ((from, start), (to, end))) in nodes.iter().zip(&nodes[1..]).enumerate() {
+            let step = *to - *from;
+            let gained = 0.5 * step.dot(&(&start.gradient + &end.gradient));
+            place.push(place[link] + step.dot(&step).sqrt());
+            work.push(work[link] + gained);
+        }
+        let energy: Vec<_> = nodes.iter().map(|(_, at)| at.energy).collect();
+        force_scale(&place, &energy, &work)
+    };
+    if path.len() < 6 {
+        return None;
+    }
+    let (fine, coarse) = (scale(1)?, scale(2)?);
+    ((fine - 1.0).abs() > LARGEST_WORK_ERROR + (fine - coarse).abs()).then_some(fine)
 }
 
 /// The largest change of the energy along a path, over the height that it
