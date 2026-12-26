@@ -1595,6 +1595,67 @@ fn a_coarse_band_does_not_make_right_forces_wrong() {
     }
 }
 
+/// Forces 18 percent away from the gradient are inside the limit. A factor of
+/// 1.25 on the same coarse band is not.
+#[test]
+fn a_force_error_inside_the_limit_stays_inside_on_a_coarse_band() {
+    let path = |factor| {
+        let energy = 0.003_f64;
+        let images = 3;
+        let turn = energy.recip().sqrt().acosh();
+        let seed = Array2::from_shape_fn((images, 1), |(i, _)| {
+            turn * (16.0 * i as f64 / (images - 1) as f64 - 1.0)
+        });
+        let config = LinebConfig::new(1e-6, 1e-6).with_quadrature_pairs(1);
+        let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
+        LinebSession::new(config, masses, seed, energy)
+            .unwrap()
+            .path(&Lopsided(factor))
+            .map(|path| path.action)
+            .map_err(|refused| refused.to_string())
+    };
+    for factor in [1.0, 1.18] {
+        assert!(path(factor).is_ok(), "{factor}: {:?}", path(factor));
+    }
+    let refused = path(1.25).expect_err("a factor of 1.25 is outside the limit");
+    assert!(
+        refused.contains("do not match the energies") && refused.contains("1.2500"),
+        "{refused}"
+    );
+}
+
+/// A spike narrower than the finest panel is not a measured scale. Right forces
+/// stay right when the panels cannot resolve it.
+#[test]
+fn an_unresolved_spike_does_not_make_right_forces_wrong() {
+    struct Narrow;
+    impl PointSurface for Narrow {
+        fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+            let width = if x[0] < 0.0 { 0.05 } else { 40.0 };
+            let height = (x[0] / width).cosh().powi(-2);
+            let slope = -2.0 * height * (x[0] / width).tanh() / width;
+            Ok((height, Array1::from_elem(1, slope)))
+        }
+    }
+    let energy = 0.01_f64;
+    let turn = energy.recip().sqrt().acosh();
+    let seed = Array2::from_shape_fn((3, 1), |(i, _)| match i {
+        0 => -0.05 * turn,
+        1 => 20.0 * turn,
+        _ => 40.0 * turn,
+    });
+    let config = LinebConfig::new(1e-6, 1e-6).with_quadrature_pairs(1);
+    let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
+    let result = LinebSession::new(config, masses, seed, energy)
+        .unwrap()
+        .path(&Narrow)
+        .map(|path| path.action)
+        .map_err(|refused| refused.to_string());
+    if let Err(refused) = result {
+        assert!(!refused.contains("do not match the energies"), "{refused}");
+    }
+}
+
 /// One Simpson pair for each chord is enough to see a wrong unit of length.
 #[test]
 fn one_quadrature_pair_shows_forces_in_wrong_units() {

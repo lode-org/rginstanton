@@ -66,8 +66,8 @@ fn refuse_wrong_scale<S: PointSurface>(
 }
 
 /// [`force_scale::force_scale`] with the work along the spline. The panels of
-/// each chord are halved until two estimates agree on the distance from 1, and `None` stands for a
-/// spline where they do not.
+/// each chord are halved until the scale settles. `None` stands for a spline
+/// where it does not.
 pub(in crate::lineb) fn force_scale_along<S: PointSurface>(
     surface: &S,
     masses: &Masses,
@@ -96,7 +96,10 @@ pub(in crate::lineb) fn force_scale_along<S: PointSurface>(
         .zip(ends.windows(2))
         .map(|((_, length), end)| 0.5 * length * (end[0].slope + end[1].slope))
         .collect();
+    let mut older = f64::NAN;
     let mut last = f64::NAN;
+    // Simpson's error falls by 16 as the panels are halved, and 4 still admits a kink.
+    let mut shrank = false;
     for halving in 0..FORCE_SCALE_HALVINGS {
         let panels = 1 << halving;
         let mut work = vec![0.0];
@@ -113,10 +116,15 @@ pub(in crate::lineb) fn force_scale_along<S: PointSurface>(
         let Some(scale) = force_scale::force_scale(&curve.knots, &heights, &work) else {
             return Ok(None);
         };
-        if halving > 2 && (scale - last).abs() <= 0.1 * (scale - 1.0).abs().max(force_scale::LIMIT)
-        {
+        let step = (scale - last).abs();
+        let previous_step = (last - older).abs();
+        let close = halving > 2 && step <= 0.1 * (scale - 1.0).abs().max(force_scale::LIMIT);
+        let shrinking = previous_step.is_finite() && step <= previous_step / 4.0;
+        if close && shrinking && shrank {
             return Ok(Some(scale));
         }
+        shrank = shrinking;
+        older = last;
         last = scale;
     }
     Ok(None)
