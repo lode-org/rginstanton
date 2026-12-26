@@ -1,0 +1,625 @@
+//! The rate of the orbit in continuous time from the nodes of its mesh.
+//!
+//! The action of a mesh joins its nodes by links on which it knows neither
+//! how the surface pulls nor how its curvature changes. Its stationary path
+//! lies off the orbit, and its determinant is that of the curvatures at the
+//! nodes. Both errors fall with the square of the time step only. In a valley
+//! that is bent or gets narrower along the path a stiff direction feels the
+//! steps long before the motion itself does, and the rate can be wrong by
+//! orders of magnitude on a ring that follows its orbit closely.
+//!
+//! The energies, gradients and Hessians at the nodes hold enough to take the
+//! leading error out:
+//!
+//! 1. An orbit has the acceleration `V'(q)`. The nodes with their gradients
+//!    and `H v` give the path between them to the fourth power of the step,
+//!    and the velocities with which every link leaves and arrives.
+//! 2. Where a link arrives with another velocity than the next one leaves,
+//!    the path is not the orbit. One Newton step in the inverse of the
+//!    fluctuations moves the nodes onto it. The surface at the moved nodes
+//!    follows from its Taylor series, with the change of the Hessian from the
+//!    neighbours.
+//! 3. The action is the integral over the path between the nodes, and the
+//!    determinant that of exact bridges with the mean Hessian of their time
+//!    and its slope. The well has its exact partition function.
+//!
+//! The error that is left falls with the fourth power of the step, down to
+//! about a thousandth of the error of the mesh, which [`RIDGE`] leaves. The
+//! same from every second node has sixteen times as much of it, so the
+//! difference is an estimate that is too large rather than too small. Half of
+//! what the Newton step changed is added to it, because the difference between
+//! the two can vanish by chance where the links are long. That part falls with
+//! the square of the step. The action, the speed and the determinant add up
+//! with the sizes of their changes, as their errors can cancel by chance.
+//!
+//! An arc is closed by a link that rests in the well. It is harmonic, and the
+//! surface leaves the harmonic well beside its ends. What that adds to the
+//! rate follows in the first order from the fall of the path into the well.
+//!
+//! A rate whose estimate is above [`LARGEST_ERROR`] is refused with the number
+//! of links that it needs.
+//!
+//! The nodes can come from any action: none of the numbers belongs to the
+//! links of the mesh.
+
+use ndarray::{Array, Array1, Array2, ArrayView2, Axis, Dimension, s};
+use rgsafemath_core::exact_sum_f64;
+
+use crate::cyclic_chain::CyclicChain;
+use crate::error::SaddleError;
+use crate::exact_eigh;
+use crate::gaussian_segment::{GaussianSegment, exact_segment, from_modes, symmetrized};
+use crate::path_search::{blocks, flat, norm};
+use crate::rigid_motion::RigidMotion;
+
+/// The largest estimated error of the logarithm of a rate.
+///
+/// Among 880 stationary rings on wells of one coordinate and on bent valleys,
+/// at 0.03 to 0.95 of the crossover temperature and with 16 to 512 links, the
+/// 871 below had errors of up to 0.095, none above its estimate. The 9 above
+/// had errors of at least 3.75 on their mesh.
+pub(crate) const LARGEST_ERROR: f64 = 1.0;
+
+/// Exact bridges in every link. Twice as many change the logarithm of no rate
+/// on those rings by more than 2 % of its estimate.
+const BRIDGES: usize = 2;
+
+/// Part of the distance to the neighbours that a node may move without a
+/// Hessian that changes along the way. It keeps the change finite where the
+/// path stands still or is straight.
+const RIDGE: f64 = 1e-3;
+
+/// Longest link, in units of the frequency of a direction, on which the
+/// displacement of that direction is resolved. Beyond it the direction
+/// follows its slope.
+const LONGEST: f64 = 12.0;
+
+/// Five nodes and weights of the Gauss rule on the interval from 0 to 1.
+const GAUSS: [(f64, f64); 5] = [
+    (0.046_910_077_030_668_02, 0.118_463_442_528_094_54),
+    (0.230_765_344_947_158_45, 0.239_314_335_249_683_24),
+    (0.5, 0.284_444_444_444_444_44),
+    (0.769_234_655_052_841_5, 0.239_314_335_249_683_24),
+    (0.953_089_922_969_332, 0.118_463_442_528_094_54),
+];
+
+/// A node of a loop with the surface there.
+#[derive(Debug, Clone)]
+pub(crate) struct LoopNode {
+    pub(crate) position: Array1<f64>,
+    pub(crate) energy: f64,
+    pub(crate) gradient: Array1<f64>,
+    pub(crate) hessian: Array2<f64>,
+}
+
+/// A closed loop of nodes in mass-weighted coordinates.
+#[derive(Debug, Clone)]
+pub(crate) struct ContinuousLoop<'a> {
+    pub(crate) nodes: Vec<LoopNode>,
+    /// Time from every node to the next one, and from the last to the first.
+    pub(crate) steps: Vec<f64>,
+    /// The curvature of the well at the origin, when the last link rests in it.
+    pub(crate) resting: Option<ArrayView2<'a, f64>>,
+    /// Whether node `n - 1 - j` has the surface of node `j`, with equal steps.
+    pub(crate) mirrored: bool,
+    pub(crate) motion: &'a RigidMotion,
+    pub(crate) reduced_planck: f64,
+}
+
+/// The logarithm of the weight of a loop per unit of time, and how far it may
+/// be off.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ContinuousWeight {
+    pub(crate) logarithm: f64,
+    pub(crate) error: f64,
+}
+
+/// Values and derivatives on the interval from 0 to 1 of the six polynomials
+/// of the fifth degree with one end value, slope or curvature: those at 0,
+/// then those at 1.
+fn quintic(x: f64) -> [[f64; 2]; 6] {
+    let at_start = |x: f64| {
+        let square = x * x;
+        [
+            [
+                1.0 + x * square * (-10.0 + x * (15.0 - 6.0 * x)),
+                -30.0 * square * (1.0 - x).powi(2),
+            ],
+            [
+                x + x * square * (-6.0 + x * (8.0 - 3.0 * x)),
+                1.0 + square * (-18.0 + x * (32.0 - 15.0 * x)),
+            ],
+            [
+                0.5 * square * (1.0 - x).powi(3),
+                0.5 * x * (1.0 - x).powi(2) * (2.0 - 5.0 * x),
+            ],
+        ]
+    };
+    let [v0, s0, c0] = at_start(x);
+    let [[v, dv], [s, ds], [c, dc]] = at_start(1.0 - x);
+    [v0, s0, c0, [v, -dv], [-s, ds], [c, -dc]]
+}
+
+/// The end values, slopes and curvatures over a link of the duration `step`,
+/// in the order of [`quintic`].
+fn scaled<T: Clone>(ends: [[T; 3]; 2], step: f64, times: impl Fn(&T, f64) -> T) -> [T; 6] {
+    let [[a, b, c], [d, e, f]] = ends;
+    let square = step * step;
+    [
+        a,
+        times(&b, step),
+        times(&c, square),
+        d,
+        times(&e, step),
+        times(&f, square),
+    ]
+}
+
+/// `(sinh(x / 2) / (x / 2))^2` for the square `z = x^2`, which may be
+/// negative.
+fn stretch(z: f64) -> f64 {
+    let half = 0.5 * z.abs().sqrt().min(LONGEST);
+    if half < 1e-4 {
+        return 1.0 + z / 12.0;
+    }
+    let part = if z > 0.0 { half.sinh() } else { half.sin() };
+    (part / half).powi(2)
+}
+
+impl ContinuousLoop<'_> {
+    fn neighbours(&self, j: usize) -> [usize; 2] {
+        let n = self.nodes.len();
+        [(j + n - 1) % n, (j + 1) % n]
+    }
+
+    /// Whether the link after node `j` rests in the well.
+    fn rests(&self, j: usize) -> bool {
+        self.resting.is_some() && j + 1 == self.nodes.len()
+    }
+
+    /// The slope at node `j` of the parabola through its value `own` and those
+    /// at its two neighbours.
+    fn slope<D: Dimension>(
+        &self,
+        j: usize,
+        [before, after]: [&Array<f64, D>; 2],
+        own: &Array<f64, D>,
+    ) -> Array<f64, D> {
+        let (h, k) = (self.steps[self.neighbours(j)[0]], self.steps[j]);
+        ((after - own) * (h / k) + (own - before) * (k / h)) / (h + k)
+    }
+
+    fn bridge(&self, j: usize) -> Result<Option<GaussianSegment>, SaddleError> {
+        match self.resting {
+            Some(well) if self.rests(j) => exact_segment(well, self.steps[j]).map(Some),
+            _ => Ok(None),
+        }
+    }
+
+    /// The time over which a `power` of the distance from the well counts on
+    /// the link at rest, in units of its value at the end `at`.
+    ///
+    /// The path falls into the well as `exp(-w t)`. In the leading order the
+    /// Hessian less that of the well does the same, and the energy less that
+    /// of the well falls with the third power.
+    fn time_beside_rest(&self, at: &LoopNode, power: f64) -> f64 {
+        let (Some(well), Some(step)) = (self.resting, self.steps.last()) else {
+            return 0.0;
+        };
+        let q = &at.position;
+        let rate = power * (q.dot(&well.dot(q)) / q.dot(q)).sqrt();
+        // An end in the well itself has no rate and leaves nothing out.
+        if rate > 0.0 {
+            (0.5 * rate * step).tanh() / rate
+        } else {
+            0.0
+        }
+    }
+
+    /// The momentum that the surface takes from the path beside the harmonic
+    /// link at rest, the derivative of its action there in the end `at`.
+    fn pull_beside_rest(&self, at: &LoopNode) -> Array1<f64> {
+        let harmonic = self.resting.map(|well| well.dot(&at.position));
+        let harmonic = harmonic.unwrap_or_else(|| at.gradient.clone());
+        (&at.gradient - &harmonic) * self.time_beside_rest(at, 3.0)
+    }
+
+    /// The velocities with which every link leaves its first node and arrives
+    /// at its second one, when the acceleration is the cubic through the
+    /// gradients and `rates` at its ends.
+    fn velocities(
+        &self,
+        rates: Option<&[Array1<f64>]>,
+    ) -> Result<Vec<[Array1<f64>; 2]>, SaddleError> {
+        let link = |j: usize| {
+            let next = self.neighbours(j)[1];
+            let (a, b, h) = (&self.nodes[j], &self.nodes[next], self.steps[j]);
+            if let Some(bridge) = self.bridge(j)? {
+                return Ok([
+                    bridge.l.dot(&b.position)
+                        - bridge.a.dot(&a.position)
+                        - self.pull_beside_rest(a),
+                    bridge.a.dot(&b.position) - bridge.l.dot(&a.position)
+                        + self.pull_beside_rest(b),
+                ]);
+            }
+            let mean = (&b.position - &a.position) / h;
+            let (f, g) = (&a.gradient, &b.gradient);
+            Ok(match rates {
+                None => [
+                    &mean - &((f * 2.0 + g) * (h / 6.0)),
+                    mean + (f + &(g * 2.0)) * (h / 6.0),
+                ],
+                Some(rates) => {
+                    let (df, dg) = (&rates[j], &rates[next]);
+                    let square = h * h;
+                    [
+                        &mean
+                            - &((f * 7.0 + g * 3.0) * (h / 20.0))
+                            - (df * 3.0 - dg * 2.0) * (square / 60.0),
+                        mean + (f * 3.0 + g * 7.0) * (h / 20.0)
+                            + (df * 2.0 - dg * 3.0) * (square / 60.0),
+                    ]
+                }
+            })
+        };
+        (0..self.nodes.len()).map(link).collect()
+    }
+
+    /// The velocity at every node and by how much it jumps there.
+    fn motion(&self) -> Result<[Vec<Array1<f64>>; 2], SaddleError> {
+        let mean = |links: &[[Array1<f64>; 2]], j: usize| {
+            let before = self.neighbours(j)[0];
+            // The shorter link knows the velocity better, and a link at rest
+            // knows it exactly.
+            let length = |j: usize| if self.rests(j) { 0.0 } else { self.steps[j] };
+            let (arriving, leaving) = (length(before), length(j));
+            (&links[before][1] * leaving + &links[j][0] * arriving) / (arriving + leaving)
+        };
+        let nodes = 0..self.nodes.len();
+        let coarse = self.velocities(None)?;
+        // `H v` would take the errors of the velocity times the stiffness.
+        let rate = |j: usize| {
+            let [before, after] = self.neighbours(j);
+            if self.rests(before) || self.rests(j) {
+                return self.nodes[j].hessian.dot(&mean(&coarse, j));
+            }
+            self.slope(
+                j,
+                [before, after].map(|i| &self.nodes[i].gradient),
+                &self.nodes[j].gradient,
+            )
+        };
+        let rates: Vec<_> = nodes.clone().map(rate).collect();
+        let links = self.velocities(Some(&rates))?;
+        let jump = |j: usize| &links[j][0] - &links[self.neighbours(j)[0]][1];
+        Ok([
+            nodes.clone().map(|j| mean(&links, j)).collect(),
+            nodes.map(jump).collect(),
+        ])
+    }
+
+    /// The planes that hold the rigid motions and the phase, the length of the
+    /// velocity across the rigid motions, and the logarithm of the volume of
+    /// their orbit.
+    fn planes(&self, velocity: &[Array1<f64>]) -> Result<(Array2<f64>, f64, f64), SaddleError> {
+        let path: Vec<_> = self.nodes.iter().map(|at| at.position.clone()).collect();
+        let orbit = self.motion.orbit(&path)?;
+        let rigid = &orbit.directions;
+        let mut along = flat(velocity);
+        for _ in 0..2 {
+            along -= &rigid.dot(&rigid.t().dot(&along));
+        }
+        let speed = norm(&along);
+        if !(speed > 0.0 && speed.is_finite()) {
+            return Err(SaddleError::Invalid(
+                "a loop that stands still has no phase".into(),
+            ));
+        }
+        let mut planes = Array2::zeros((rigid.nrows(), rigid.ncols() + 1));
+        planes.slice_mut(s![.., ..rigid.ncols()]).assign(rigid);
+        planes.column_mut(rigid.ncols()).assign(&(along / speed));
+        Ok((planes, speed, orbit.log_volume))
+    }
+
+    /// One Newton step to the path on which no velocity jumps.
+    ///
+    /// The steps of the Numerov scheme for `d'' = H d + r` are those of a
+    /// chain of free links with the curvature `H S` in `y = d / S`, up to the
+    /// fourth power of the time step. With `S` from [`stretch`] they are exact
+    /// for a constant `H`, however stiff it is.
+    fn moved(&self) -> Result<Self, SaddleError> {
+        let n = self.nodes.len();
+        let d = self.nodes[0].position.len();
+        let [velocity, jumps] = self.motion()?;
+        let (planes, _, _) = self.planes(&velocity)?;
+        let spectra: Vec<_> = self
+            .nodes
+            .iter()
+            .map(|at| exact_eigh(at.hessian.view()))
+            .collect::<Result<_, _>>()?;
+        let end = |j: usize, h: f64| {
+            let (values, vectors) = &spectra[j];
+            let own = |w: &f64| 1.0 / h + 0.5 * h * w * stretch(w * h * h);
+            from_modes(vectors, &values.iter().map(own).collect())
+        };
+        let links: Vec<_> = (0..n)
+            .map(|j| {
+                if let Some(bridge) = self.bridge(j)? {
+                    return Ok(bridge);
+                }
+                let h = self.steps[j];
+                Ok(GaussianSegment {
+                    a: end(j, h),
+                    l: Array2::eye(d) / h,
+                    log_det_l: -(d as f64) * h.ln(),
+                    duration: h,
+                    minimum_caustic_distance: f64::INFINITY,
+                    right_a: Some(end(self.neighbours(j)[1], h)),
+                })
+            })
+            .collect::<Result<_, SaddleError>>()?;
+        let chain = CyclicChain::new(&links, None, Some(planes.view()))?;
+        let found = chain.solve(flat(&jumps).insert_axis(Axis(1)).view())?;
+        let found = blocks(&found.values.column(0).to_owned(), n);
+        let nodes = found
+            .iter()
+            .enumerate()
+            .map(|(j, response)| {
+                let [before, _] = self.neighbours(j);
+                let square = [before, j]
+                    .map(|i| {
+                        if self.rests(i) {
+                            0.0
+                        } else {
+                            self.steps[i].powi(2)
+                        }
+                    })
+                    .iter()
+                    .sum::<f64>()
+                    * 0.5;
+                let (values, vectors) = &spectra[j];
+                let scale = values.iter().map(|w| stretch(w * square)).collect();
+                self.shifted(j, &from_modes(vectors, &scale).dot(response))
+            })
+            .collect();
+        Ok(Self {
+            nodes,
+            steps: self.steps.clone(),
+            ..*self
+        })
+    }
+
+    /// Node `j` moved by `shift`, with the surface there from its Taylor
+    /// series. The Hessian changes along the shortest combination of the ways
+    /// to the two neighbours that gives the shift, by the same combination of
+    /// their Hessians.
+    fn shifted(&self, j: usize, shift: &Array1<f64>) -> LoopNode {
+        let own = &self.nodes[j];
+        let near = self.neighbours(j).map(|i| &self.nodes[i]);
+        let ways = near.map(|at| &at.position - &own.position);
+        let [p, q, r] = [(0, 0), (0, 1), (1, 1)].map(|(a, b)| ways[a].dot(&ways[b]));
+        let ridge = RIDGE * (p + r);
+        let (p, r) = (p + ridge, r + ridge);
+        let along = ways.each_ref().map(|way| way.dot(shift));
+        let determinant = p * r - q * q;
+        let mut turn = Array2::<f64>::zeros(own.hessian.dim());
+        if determinant > 0.0 {
+            let shares = [
+                (r * along[0] - q * along[1]) / determinant,
+                (p * along[1] - q * along[0]) / determinant,
+            ];
+            for (at, share) in near.iter().zip(shares) {
+                turn.scaled_add(share, &(&at.hessian - &own.hessian));
+            }
+        }
+        let (pull, bend) = (own.hessian.dot(shift), turn.dot(shift));
+        LoopNode {
+            position: &own.position + shift,
+            energy: exact_sum_f64(&[
+                own.energy,
+                own.gradient.dot(shift),
+                0.5 * shift.dot(&pull),
+                shift.dot(&bend) / 6.0,
+            ]),
+            gradient: &own.gradient + &pull + bend * 0.5,
+            hessian: &own.hessian + &turn,
+        }
+    }
+
+    /// The loop of every second node. A link at rest keeps both of its ends.
+    fn halved(&self) -> Self {
+        let n = self.nodes.len();
+        let mut kept: Vec<_> = (0..n).step_by(2).collect();
+        if self.resting.is_some() && n.is_multiple_of(2) {
+            kept.push(n - 1);
+        }
+        let steps = (0..kept.len())
+            .map(|i| {
+                let end = kept.get(i + 1).copied().unwrap_or(n);
+                self.steps[kept[i]..end].iter().sum()
+            })
+            .collect();
+        Self {
+            nodes: kept.iter().map(|&j| self.nodes[j].clone()).collect(),
+            steps,
+            mirrored: false,
+            ..*self
+        }
+    }
+
+    /// The action of the path between the nodes.
+    fn action(&self, velocity: &[Array1<f64>]) -> Result<f64, SaddleError> {
+        let end = |j: usize| {
+            let (at, v) = (&self.nodes[j], &velocity[j]);
+            let curvature = v.dot(&at.hessian.dot(v)) + at.gradient.dot(&at.gradient);
+            (
+                [at.position.clone(), v.clone(), at.gradient.clone()],
+                [at.energy, at.gradient.dot(v), curvature],
+            )
+        };
+        let mut terms = Vec::with_capacity(GAUSS.len() * self.nodes.len());
+        for (j, &h) in self.steps.iter().enumerate() {
+            let next = self.neighbours(j)[1];
+            if let Some(bridge) = self.bridge(j)? {
+                let (a, b) = (&self.nodes[j].position, &self.nodes[next].position);
+                terms.push(0.5 * (a.dot(&bridge.a.dot(a)) + b.dot(&bridge.a.dot(b))));
+                terms.push(-a.dot(&bridge.l.dot(b)));
+                continue;
+            }
+            let ((path, energy), (path_after, energy_after)) = (end(j), end(next));
+            let path = scaled([path, path_after], h, |v, s| v * s);
+            let energy = scaled([energy, energy_after], h, |v, s| v * s);
+            for (x, weight) in GAUSS {
+                let basis = quintic(x);
+                let mut speed = Array1::<f64>::zeros(velocity[j].len());
+                let mut potential = 0.0;
+                for (k, [value, slope]) in basis.into_iter().enumerate() {
+                    speed.scaled_add(slope / h, &path[k]);
+                    potential += value * energy[k];
+                }
+                terms.push(weight * h * (0.5 * speed.dot(&speed) + potential));
+            }
+        }
+        Ok(exact_sum_f64(&terms))
+    }
+
+    /// The exact bridges of all links, with the Hessian from the cubic through
+    /// the nodes whose slopes are those of the parabola through three.
+    ///
+    /// A bridge has the mean Hessian of its duration `t`. The change `D` of the
+    /// Hessian over it has the first moment `D t^2 / 12` about the middle, and
+    /// so have the curvatures `-D t / 12` and `D t / 12` at its two ends. This
+    /// is the propagator of the fourth order in `t`.
+    fn bridges(&self) -> Result<Vec<GaussianSegment>, SaddleError> {
+        let n = self.nodes.len();
+        let slope = |j: usize| {
+            let near = self.neighbours(j).map(|i| &self.nodes[i].hessian);
+            self.slope(j, near, &self.nodes[j].hessian)
+        };
+        let slopes: Vec<_> = (0..n).map(slope).collect();
+        let mut out: Vec<GaussianSegment> = Vec::with_capacity(n * BRIDGES);
+        for (j, &h) in self.steps.iter().enumerate() {
+            let next = self.neighbours(j)[1];
+            // A mirrored loop runs through the same bridges backwards.
+            let image = (2 * n - 2 - j) % n;
+            if let Some(bridge) = self.bridge(j)? {
+                out.push(bridge);
+                continue;
+            }
+            let duration = h / BRIDGES as f64;
+            let at = |x: f64| {
+                let y = 1.0 - x;
+                &self.nodes[j].hessian * (y * y * (1.0 + 2.0 * x))
+                    + &self.nodes[next].hessian * (x * x * (1.0 + 2.0 * y))
+                    + &slopes[j] * (h * x * y * y)
+                    - &slopes[next] * (h * x * x * y)
+            };
+            for i in 0..BRIDGES {
+                if self.mirrored && (image, BRIDGES - 1 - i) < (j, i) {
+                    let mut bridge = out[image * BRIDGES + BRIDGES - 1 - i].clone();
+                    if let Some(right) = bridge.right_a.as_mut() {
+                        std::mem::swap(&mut bridge.a, right);
+                    }
+                    out.push(bridge);
+                    continue;
+                }
+                let [start, middle, end] =
+                    [0.0, 0.5, 1.0].map(|x| at((i as f64 + x) / BRIDGES as f64));
+                let mean = (&start + &end + middle * 4.0) / 6.0;
+                let mut bridge = exact_segment(symmetrized(mean.view()).view(), duration)?;
+                let moment = symmetrized((end - start).view()) * (duration / 12.0);
+                bridge.right_a = Some(&bridge.a + &moment);
+                bridge.a -= &moment;
+                out.push(bridge);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The logarithm of `v W` of a loop with the speed `v` along its phase and
+    /// the Gaussian weight `W` across it.
+    fn log_weight(&self) -> Result<[f64; 3], SaddleError> {
+        let d = self.nodes[0].position.len();
+        let [velocity, _] = self.motion()?;
+        let (planes, speed, log_volume) = self.planes(&velocity)?;
+        let bridges = self.bridges()?;
+        // Only the nodes themselves are held.
+        let mut held = Array2::zeros((bridges.len() * d, planes.ncols()));
+        for j in 0..self.nodes.len() {
+            let start = j * BRIDGES * d;
+            held.slice_mut(s![start..start + d, ..])
+                .assign(&planes.slice(s![j * d..(j + 1) * d, ..]));
+        }
+        let chain = CyclicChain::new(&bridges, None, Some(held.view()))?;
+        // Every held direction is longer over more nodes.
+        let share = 0.5 * planes.ncols() as f64 * (self.nodes.len() as f64).ln();
+        let factors = [
+            -self.action(&velocity)? / self.reduced_planck,
+            speed.ln() + log_volume - share,
+            chain.determinant().log_gaussian(self.reduced_planck, 1)? + share,
+        ];
+        if factors.iter().any(|v| !v.is_finite()) {
+            return Err(SaddleError::NonFinite("weight of a loop"));
+        }
+        Ok(factors)
+    }
+
+    /// What the surface beside the harmonic link at rest adds to the logarithm
+    /// of the weight by its curvature and by its action.
+    fn beside_rest(&self) -> Result<[f64; 2], SaddleError> {
+        let Some(well) = self.resting else {
+            return Ok([0.0; 2]);
+        };
+        let (values, vectors) = exact_eigh(well)?;
+        let width = from_modes(&vectors, &values.iter().map(|w| 0.25 / w.sqrt()).collect());
+        let mut found = [0.0; 2];
+        for at in [&self.nodes[0], &self.nodes[self.nodes.len() - 1]] {
+            let energy = at.energy - 0.5 * at.position.dot(&well.dot(&at.position));
+            found[0] -= ((&at.hessian - &well) * &width).sum() * self.time_beside_rest(at, 1.0);
+            found[1] -= energy * self.time_beside_rest(at, 3.0) / self.reduced_planck;
+        }
+        Ok(found)
+    }
+
+    /// The weight with its estimated error, which must not be too large.
+    pub(crate) fn weight(&self) -> Result<ContinuousWeight, SaddleError> {
+        let links = self.nodes.len() - usize::from(self.resting.is_some());
+        let found = || -> Result<_, SaddleError> {
+            let moved = self.moved()?;
+            let own = moved.log_weight()?;
+            // Factor by factor, as their errors can cancel in the sum.
+            let change = |other: [f64; 3]| -> f64 {
+                let parts = own.iter().zip(other);
+                parts.map(|(a, b)| (a - b).abs()).sum()
+            };
+            let mesh = change(moved.halved().log_weight()?) + 0.5 * change(self.log_weight()?);
+            Ok((own.iter().sum::<f64>(), mesh, moved.beside_rest()?))
+        };
+        // The links gave a rate of their own. What fails here are steps that
+        // are too long for the surface between the nodes.
+        let Ok((own, mesh, beside)) = found() else {
+            return Err(SaddleError::Invalid(format!(
+                "the rate cannot be told from the {links} links of its path, as every second node gives none: use about {}",
+                2 * links
+            )));
+        };
+        let beside_size = beside[0].abs() + beside[1].abs();
+        let error = mesh + beside_size * (1.0 + 2.0 * beside_size);
+        if error > LARGEST_ERROR {
+            let advice = if mesh > 0.5 * error {
+                let factor = (2.0 * mesh / LARGEST_ERROR).powf(0.25).clamp(1.0, 2.0);
+                format!("use about {:.0} links", (links as f64 * factor).ceil())
+            } else {
+                "use a longer arc, which ends closer to the well".into()
+            };
+            return Err(SaddleError::Invalid(format!(
+                "the logarithm of the rate from the {links} links of its path may be wrong by {error:.1}: {advice}"
+            )));
+        }
+        Ok(ContinuousWeight {
+            logarithm: own + beside[0] + beside[1],
+            error,
+        })
+    }
+}

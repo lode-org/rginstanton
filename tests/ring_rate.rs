@@ -4,10 +4,10 @@ use std::f64::consts::PI;
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, array, s};
 use rginstanton::{
-    ArcQuadrature, ArcSearchOptions, ArcTailAction, MassMetric, MetastableWell, PathConstraints,
-    PathSurface, PointSurface, PotentialEvaluation, ReferenceDiscretization, RigidMotion,
-    RingAction, RingClosure, RingRate, RingState, SaddleError, StationaryPoint, WeightedSurface,
-    optimize_arc, reflect_outgoing,
+    ArcQuadrature, ArcRate, ArcSearchOptions, ArcTailAction, MassMetric, MetastableWell,
+    PathConstraints, PathSurface, PointSurface, PotentialEvaluation, ReferenceDiscretization,
+    RigidMotion, RingAction, RingClosure, RingRate, RingState, SaddleError, StationaryPoint,
+    WeightedSurface, optimize_arc, reflect_outgoing,
 };
 
 #[path = "common/molecule.rs"]
@@ -17,7 +17,9 @@ mod rings;
 #[path = "common/saddle.rs"]
 mod saddle;
 use molecule::{Molecule, moved};
-use rings::{Cubic, HBAR, PERIOD, bounce, flat, hessians, planes, relaxed, stationary, times};
+use rings::{
+    Cubic, HBAR, PERIOD, bounce, flat, hessians, planes, relaxed, relaxed_within, stationary, times,
+};
 use saddle::Saddle;
 
 /// The rate of [`Cubic`] at low temperature, `4 exp(-S / hbar) / sqrt(pi
@@ -77,7 +79,9 @@ fn the_rate_of_the_cubic_well_has_an_error_of_the_square_of_the_step() {
         }
         let residuals = found.each_ref().map(|rate| rate.phase_residual);
         assert!((residuals[1] / residuals[2] - 4.0).abs() < 0.01);
-        let errors = found.each_ref().map(|rate| rate.log_rate - cubic_rate());
+        let errors = found
+            .each_ref()
+            .map(|rate| rate.mesh_log_rate - cubic_rate());
         assert!((errors[1] / errors[2] - 4.0).abs() < 0.1, "{errors:?}");
         // Without the leading term the fourth power of the step is left.
         let limits = [
@@ -86,6 +90,12 @@ fn the_rate_of_the_cubic_well_has_an_error_of_the_square_of_the_step() {
         ];
         assert!((limits[0] / limits[1] - 16.0).abs() < 0.5, "{limits:?}");
         assert!(limits[1].abs() < 5e-5, "{limits:?}");
+        // Without the error of the mesh little of either is left.
+        for (rate, bound) in found.iter().zip([4e-5, 2e-6, 1e-6]) {
+            let error = (rate.log_rate - cubic_rate()).abs();
+            assert!(error < bound && error < rate.log_rate_error, "{error:e}");
+            assert!(rate.log_rate_error < 0.01);
+        }
     }
 }
 
@@ -94,9 +104,112 @@ fn half_a_ring_and_the_whole_one_have_one_rate() {
     for kind in [None, Some(ReferenceDiscretization::SymmetricResidual)] {
         // The whole ring begins in the well, where the phase does not move it.
         let [half, whole] = [false, true].map(|whole| cubic_ring(200, kind, whole));
-        assert!((half.log_rate - whole.log_rate).abs() < 1e-12);
+        assert!((half.mesh_log_rate - whole.mesh_log_rate).abs() < 1e-12);
+        assert!((half.log_rate - whole.log_rate).abs() < 1e-11);
         assert!((half.phase_speed / whole.phase_speed - 1.0).abs() < 1e-13);
         assert!((half.energy_spread / whole.energy_spread - 1.0).abs() < 1e-9);
+    }
+}
+
+/// The energy of [`Cubic`] along the floor `y = x^2` of a valley and a spring
+/// of the constant 4 across it. The floor gets steeper on the way out, and
+/// with it the direction across stiffer than the constant tells.
+struct Valley;
+
+impl PointSurface for Valley {
+    fn eval(&self, q: ArrayView1<'_, f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let (x, off) = (q[0], q[1] - q[0] * q[0]);
+        let energy = 0.5 * x * x * (1.0 - x) + 2.0 * off * off;
+        Ok((energy, array![x - 1.5 * x * x - 8.0 * x * off, 4.0 * off]))
+    }
+}
+
+impl PathSurface for Valley {
+    fn search_hessians(&self, q: ArrayView2<'_, f64>) -> Result<Vec<Array2<f64>>, SaddleError> {
+        let hessian = |q: ArrayView1<'_, f64>| {
+            let (x, off) = (q[0], q[1] - q[0] * q[0]);
+            array![
+                [1.0 - 3.0 * x + 16.0 * x * x - 8.0 * off, -8.0 * x],
+                [-8.0 * x, 4.0]
+            ]
+        };
+        Ok(q.rows().into_iter().map(hessian).collect())
+    }
+}
+
+fn valley_start(times: impl Iterator<Item = f64>) -> Vec<Array1<f64>> {
+    times.map(bounce).map(|x| array![x, x * x]).collect()
+}
+
+fn valley_ring(links: usize) -> Result<RingRate, SaddleError> {
+    let kind = ReferenceDiscretization::default();
+    let (free, closure) = (Array2::zeros((2, 2)), RingClosure::Reflected);
+    let ring = RingAction::new(free.view(), kind, PERIOD, links / 2, closure).unwrap();
+    let start = valley_start(times(&ring).into_iter());
+    let state = relaxed_within(&ring, &start, None, &Valley, 1e-9);
+    let minimum = stationary(Array1::zeros(2), &Valley);
+    let well = MetastableWell::new(minimum, RigidMotion::Held, HBAR).unwrap();
+    well.ring_rate(
+        &ring,
+        &state.path,
+        &state.native,
+        &hessians(&state.path, &Valley),
+    )
+}
+
+/// The same loop as an arc of the duration 16.
+fn valley_arc(links: usize) -> Result<ArcRate, SaddleError> {
+    let duration = 16.0;
+    let time = |j: usize| duration * (j as f64 / links as f64 - 0.5);
+    let well = stationary(Array1::zeros(2), &Valley).hessian;
+    let shares = vec![1.0 / links as f64; links];
+    let action = ArcTailAction::new(well.view(), PERIOD, HBAR, shares).unwrap();
+    let mut start = valley_start((0..=links).map(time));
+    reflect_outgoing(&mut start).unwrap();
+    let velocity = action
+        .nodal_velocity(ArcQuadrature::Positive, &start, duration)
+        .unwrap();
+    let normal = (&velocity / velocity.dot(&velocity).sqrt()).insert_axis(Axis(1));
+    let phase = PathConstraints::new(normal, array![0.0]).unwrap();
+    let options = ArcSearchOptions::fixed_duration()
+        .with_quadrature(ArcQuadrature::Positive)
+        .with_force_tolerance(1e-9);
+    let found = optimize_arc(&action, &start, duration, &phase, &Valley, &options, |_| ()).unwrap();
+    assert!(found.converged(), "{:?}", found.status);
+    let state = found.state;
+    state.rate(&action, &hessians(&state.path, &Valley), None, None)
+}
+
+/// The number of links in the error of a refused rate.
+fn advised<T: std::fmt::Debug>(rate: Result<T, SaddleError>) -> usize {
+    let error = rate.unwrap_err().to_string();
+    let (_, advice) = error.split_once("use about ").expect(&error);
+    advice.split(' ').next().unwrap().parse().unwrap()
+}
+
+/// Up to the 40 links of a ring and the 20 of an arc, the action and the
+/// determinant of the links alone give a rate that is too high by a factor of
+/// 7 to 60.
+#[test]
+fn a_bent_valley_has_its_rate_or_the_number_of_links_that_give_it() {
+    // The mesh error falls with the square of the step.
+    let [coarse, fine] = [600, 1200].map(|links| valley_ring(links).unwrap().mesh_log_rate);
+    let exact = (4.0 * fine - coarse) / 3.0;
+    let enough = advised(valley_ring(16));
+    assert!((17..=32).contains(&enough), "{enough}");
+    for links in [enough.next_multiple_of(2), 40, 80] {
+        let rate = valley_ring(links).unwrap();
+        let error = (rate.log_rate - exact).abs();
+        assert!(error < 0.03 && error < rate.log_rate_error, "{rate:?}");
+        assert!(rate.mesh_log_rate - exact > 0.7, "{rate:?}");
+    }
+    let enough = advised(valley_arc(8));
+    assert!((9..=16).contains(&enough), "{enough}");
+    for links in [enough.next_multiple_of(2), 20, 40] {
+        let rate = valley_arc(links).unwrap();
+        let error = (rate.log_rate - exact).abs();
+        assert!(error < 0.03 && error < rate.log_rate_error, "{rate:?}");
+        assert!(rate.mesh_log_rate - exact > 0.7, "{rate:?}");
     }
 }
 
@@ -165,11 +278,15 @@ fn a_ring_that_its_mesh_holds_has_no_rate() {
         assert!(error.contains("use more links"), "{error}");
     }
     let found = [128, 256].map(|nodes| tilted_ring(nodes, [0.7, 1.2]).1.unwrap());
-    let errors = found.each_ref().map(|rate| rate.log_rate + 26.897_11);
+    let errors = found.each_ref().map(|rate| rate.mesh_log_rate + 26.897_11);
     assert!(
         (errors[0] - 0.0418).abs() < 1e-3 && errors[1].abs() < 0.01,
         "{errors:?}"
     );
+    for (rate, bound) in found.iter().zip([5e-3, 5e-4]) {
+        let error = (rate.log_rate + 26.897_11).abs();
+        assert!(error < bound && error < rate.log_rate_error, "{rate:?}");
+    }
     let spreads = found.each_ref().map(|rate| rate.energy_spread);
     assert!(spreads[1] < 0.02 && (spreads[0] / spreads[1] - 4.0).abs() < 0.3);
 }
@@ -282,6 +399,7 @@ fn a_bond_that_turns_has_the_rate_of_its_mean_inverse_inertia() {
     let minimum = stationary(Diatomic::place(0.0, &direction, &centre), &Diatomic);
     let motion = RigidMotion::Molecule(Diatomic::metric());
     let space = MetastableWell::new(minimum, motion, HBAR).unwrap();
+    let mut turning = vec![];
     for nodes in [20, 60] {
         let ring = |d: usize| {
             RingAction::new(free(d).view(), kind, 12.0, nodes, RingClosure::Reflected).unwrap()
@@ -318,8 +436,10 @@ fn a_bond_that_turns_has_the_rate_of_its_mean_inverse_inertia() {
             .map(|j| 1.0 / (lengths[j] * lengths[(j + 1) % n]))
             .sum();
         let expected = (n as f64 / (BOND * BOND * inverse)).ln();
-        let error = found.log_rate - on_line.log_rate - expected;
+        let error = found.mesh_log_rate - on_line.mesh_log_rate - expected;
         assert!(expected > 0.1 && error.abs() < 1e-10, "{error:e}");
+        turning.push([expected, found.log_rate - on_line.log_rate]);
+
         assert!((found.phase_speed / on_line.phase_speed - 1.0).abs() < 1e-13);
         assert!(found.rigid_residual < 1e-12);
         // At the top of the barrier the bond is longer by two thirds.
@@ -329,6 +449,11 @@ fn a_bond_that_turns_has_the_rate_of_its_mean_inverse_inertia() {
         let on_line = line.log_transition_state_rate(&flat_top, 12.0).unwrap();
         let moment = 2.0 * ((BOND + 2.0 / 3.0) / BOND).ln();
         assert!((over - on_line - moment).abs() < 1e-12);
+    }
+    // The sum falls to its integral with the square of the step.
+    let limit = (9.0 * turning[1][0] - turning[0][0]) / 8.0;
+    for ([_, found], bound) in turning.iter().zip([1e-3, 1e-5]) {
+        assert!((found - limit).abs() < bound, "{found} {limit}");
     }
 }
 

@@ -31,6 +31,7 @@ pub mod calibrated_model;
 #[cfg(feature = "capi")]
 pub mod capi;
 mod checked;
+mod continuous_rate;
 pub mod cyclic_chain;
 pub mod force_gradient;
 pub mod gaussian_segment;
