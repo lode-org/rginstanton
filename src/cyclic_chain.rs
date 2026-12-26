@@ -226,8 +226,8 @@ const CLEAR_PIVOT: f64 = 1e-6;
 /// The first is the one where the shortest part of a constrained direction, over
 /// all their combinations, is longest. A single node of `d` coordinates holds no
 /// more than `d` directions, and the first node stays unless another one gains
-/// a factor of two in the square. The second is the longest one beyond the
-/// nodes where that part gets shorter on both sides.
+/// a factor of two in the square. The second is the longest one beyond the hill
+/// that the first is on.
 fn openings(normals: ArrayView2<'_, f64>, d: usize) -> Result<Vec<usize>, SaddleError> {
     let k = normals.ncols();
     if k == 0 {
@@ -244,7 +244,14 @@ fn openings(normals: ArrayView2<'_, f64>, d: usize) -> Result<Vec<usize>, Saddle
         }
     }
     let nodes = held.len();
-    let at = |step: usize| (first + step) % nodes;
+    let mut top = first;
+    while let Some(next) = [(top + 1) % nodes, (top + nodes - 1) % nodes]
+        .into_iter()
+        .find(|&next| held[next] > held[top])
+    {
+        top = next;
+    }
+    let at = |step: usize| (top + step) % nodes;
     let falling = |step: &usize| held[at(*step)] < held[at(*step - 1)];
     let rising = |step: &usize| held[at(*step)] < held[at(*step + 1)];
     let after = (1..nodes).take_while(falling).count();
@@ -1082,7 +1089,7 @@ mod tests {
             _ => (velocity(j - 1) + velocity((j + 1) % count)) / (velocity(j) * step),
         };
         let mut found = Vec::new();
-        for start in [0, 1, 20, rest, 200] {
+        for start in 0..count {
             let node = |j: usize| (j + start) % count;
             let segments: Vec<_> = (0..count)
                 .map(|j| GaussianSegment {
