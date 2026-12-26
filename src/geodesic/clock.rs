@@ -284,7 +284,9 @@ impl Tail {
                 knots.push(upper);
                 continue;
             }
-            let (&tau, value) = read.next().expect("one value for each unsettled piece");
+            let (&tau, value) = read
+                .next()
+                .ok_or_else(|| SaddleError::Solver("a piece of the clock has no value".into()))?;
             let mut knot = self.knot(tau, value)?;
             let miss = knot.excess - self.between(below, knot.distance).0;
             let settled = (0.5 * miss * (upper.tau - tau)).abs() <= tolerance;
@@ -437,7 +439,7 @@ impl Tail {
             .rows
             .windows(2)
             .find(|pair| left < pair[1].2)
-            .expect("the time lies before the last row");
+            .ok_or_else(|| SaddleError::Solver("the time lies past the clock table".into()))?;
         let (start, mut tau, reached) = row[0];
         let width = row[1].0 - start;
         let mut below = width * (left - reached) / (row[1].2 - reached);
@@ -879,7 +881,9 @@ impl Clock {
             let middle = sample(
                 &self.curves[link.curve],
                 0.5 * (left.x + right.x),
-                values.next().expect("one value for each unsettled link"),
+                values.next().ok_or_else(|| {
+                    SaddleError::Solver("a link of the clock has no value".into())
+                })?,
             );
             let last = j + 1 == count;
             let half = |ends| Link {
