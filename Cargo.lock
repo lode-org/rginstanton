@@ -362,7 +362,7 @@ version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cec71a7163922cfde6af8d9c1a8a628725d92a711f6b19b39eb949687a89b6cb"
 dependencies = [
- "rgsafemath-core",
+ "rgsafemath-core 0.12.0",
  "rustfft",
  "thiserror 1.0.69",
 ]
@@ -1030,7 +1030,7 @@ dependencies = [
  "rgmin",
  "rgpot-core",
  "rgsaddle",
- "rgsafemath-core",
+ "rgsafemath-core 0.14.0",
  "serde_json",
 ]
 
@@ -1048,7 +1048,7 @@ dependencies = [
  "ndarray",
  "rand",
  "rayon",
- "rgsafemath-core",
+ "rgsafemath-core 0.12.0",
  "thiserror 2.0.24",
 ]
 
@@ -1080,7 +1080,7 @@ dependencies = [
  "ndarray",
  "rayon",
  "rgmin",
- "rgsafemath-core",
+ "rgsafemath-core 0.12.0",
  "thiserror 2.0.24",
  "zerocopy",
 ]
@@ -1090,6 +1090,14 @@ name = "rgsafemath-core"
 version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6cc4efdfba0fa86351d364f5c4a5f55ec799bef11985ba9276b6e434c4eda981"
+dependencies = [
+ "ndarray",
+]
+
+[[package]]
+name = "rgsafemath-core"
+version = "0.14.0"
+source = "git+https://github.com/OmniPotentRPC/rgsafemath?rev=9fba15bb9b6aa1743163639f8e42b48f1a2290b5#9fba15bb9b6aa1743163639f8e42b48f1a2290b5"
 dependencies = [
  "ndarray",
 ]

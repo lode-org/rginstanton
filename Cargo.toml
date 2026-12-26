@@ -72,4 +72,4 @@ required-features = ["rgpot"]
 
 # rgsafemath 0.14 is not on crates.io. This revision has its kernels.
 [patch.crates-io]
-rgsafemath-core = { git = "https://github.com/OmniPotentRPC/rgsafemath", rev = "6a33a666623ec74e2bcace8f5ade8d6e053407b9" }
+rgsafemath-core = { git = "https://github.com/OmniPotentRPC/rgsafemath", rev = "9fba15bb9b6aa1743163639f8e42b48f1a2290b5" }
