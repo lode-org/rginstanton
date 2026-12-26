@@ -117,6 +117,22 @@ pub(crate) fn restore_force(
     Ok(())
 }
 
+/// A Hessian in the stored orientation of an image, with its rows and columns
+/// turned onto the reference orientation.
+#[cfg(feature = "capi")]
+pub(crate) fn rotate_hessian(hessian: &Array2<f64>, placement: &Placement) -> Array2<f64> {
+    let rotation = &placement.rotation;
+    let turn = |rows: &Array2<f64>| {
+        Array2::from_shape_fn(rows.dim(), |(i, j)| {
+            (0..3)
+                .map(|k| rotation[i % 3][k] * rows[(i - i % 3 + k, j)])
+                .sum::<f64>()
+        })
+    };
+    let half = turn(hessian);
+    turn(&half.reversed_axes()).reversed_axes()
+}
+
 fn align_to_reference(
     image: ArrayView1<f64>,
     reference: ArrayView1<f64>,

@@ -119,5 +119,5 @@ def lineb_solve(surface: Callable[..., tuple[numpy.typing.NDArray[numpy.float64]
 
 def lineb_rate_from_hessians(surface: Callable[..., tuple[numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64]]], positions: numpy.typing.NDArray[numpy.float64], atom_masses: numpy.typing.NDArray[numpy.float64], energy: float, beads: int, hessians: numpy.typing.NDArray[numpy.float64], support_indices: Sequence[int] | None = None, molecular: bool = False, hbar: float = 1.0, boltzmann: float = 1.0, quadrature_pairs: int = 4, interpolated_force_clock: bool = False, batch_surface: bool = False, adjacent_alignment: bool = False) -> LinebResult:
     """
-    Evaluate the harmonic quantum TST rate on a converged path using externally supplied Cartesian Hessians at support_indices (containing 0 and n_images - 1).
+    Evaluate the harmonic quantum TST rate on a converged path using externally supplied Cartesian Hessians at support_indices (containing 0 and n_images - 1). Each Hessian has the axes of its row in positions.
     """

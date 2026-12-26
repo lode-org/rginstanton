@@ -589,5 +589,6 @@ NB_MODULE(_core, m) {
       nb::arg("interpolated_force_clock") = false, nb::arg("batch_surface") = false,
       nb::arg("adjacent_alignment") = false,
       "Evaluate the harmonic quantum TST rate on a converged path using externally supplied "
-      "Cartesian Hessians at support_indices (containing 0 and n_images - 1).");
+      "Cartesian Hessians at support_indices (containing 0 and n_images - 1). Each Hessian has "
+      "the axes of its row in positions.");
 }

@@ -61,6 +61,10 @@ features = ["capi"]
 name = "lineb_abi"
 required-features = ["capi"]
 
+[[test]]
+name = "lineb_hessians"
+required-features = ["capi"]
+
 [[example]]
 name = "rgpot_surface"
 required-features = ["rgpot"]

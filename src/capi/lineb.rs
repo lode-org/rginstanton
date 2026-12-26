@@ -1552,7 +1552,7 @@ unsafe fn solve_inner(
 
 /// Evaluate the harmonic quantum TST rate on a converged band using externally
 /// supplied Cartesian Hessians at `support_indices` (containing `0` and
-/// `n_images - 1`).
+/// `n_images - 1`). Each Hessian has the axes of its row in `positions`.
 ///
 /// # Safety
 /// All non-null pointers (`cfg`, `positions`, `atom_masses`, `support_indices`,
@@ -1708,6 +1708,9 @@ pub unsafe extern "C" fn rginstanton_lineb_rate_from_hessians(
         Ok(s) => s,
         Err(err) => return fail(&err),
     };
+    if let Err(err) = session.turn_hessians_onto_path(&sup_idx, &mut blocks) {
+        return fail(&err);
+    }
     let path = match session.path(&cs) {
         Ok(p) => p,
         Err(err) => return fail(&err),
