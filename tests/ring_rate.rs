@@ -99,6 +99,53 @@ fn the_rate_of_the_cubic_well_has_an_error_of_the_square_of_the_step() {
     }
 }
 
+/// [`Cubic`] with this many units of time in one of its own.
+struct Timed(f64);
+
+impl PointSurface for Timed {
+    fn eval(&self, q: ArrayView1<'_, f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let (energy, gradient) = Cubic.eval(q)?;
+        Ok((energy / self.0.powi(2), gradient / self.0.powi(2)))
+    }
+}
+
+impl PathSurface for Timed {
+    fn search_hessians(&self, q: ArrayView2<'_, f64>) -> Result<Vec<Array2<f64>>, SaddleError> {
+        let hessians = Cubic.search_hessians(q)?;
+        Ok(hessians.into_iter().map(|h| h / self.0.powi(2)).collect())
+    }
+}
+
+/// A vibration takes about 1e-14 seconds.
+#[test]
+fn the_rate_of_a_ring_does_not_depend_on_the_unit_of_time() {
+    let log_rate = |unit: f64| {
+        let surface = Timed(unit);
+        let ring = RingAction::new(
+            array![[0.0]].view(),
+            ReferenceDiscretization::default(),
+            PERIOD * unit,
+            75,
+            RingClosure::Reflected,
+        )
+        .unwrap();
+        let start: Vec<_> = times(&ring)
+            .iter()
+            .map(|t| array![bounce(t / unit)])
+            .collect();
+        let state = relaxed_within(&ring, &start, None, &surface, 1e-11 / unit.powi(2));
+        let minimum = stationary(array![0.0], &surface);
+        let well = MetastableWell::new(minimum, RigidMotion::Held, HBAR / unit).unwrap();
+        rate(&well, &ring, &state, &surface).log_rate + unit.ln()
+    };
+    let expected = log_rate(1.0);
+    assert!((expected - cubic_rate()).abs() < 1e-3);
+    for unit in [1e-16, 1e-14, 1e-9, 1e9, 1e14] {
+        let found = log_rate(unit);
+        assert!((found - expected).abs() < 1e-9, "{unit:e}: {found}");
+    }
+}
+
 #[test]
 fn half_a_ring_and_the_whole_one_have_one_rate() {
     for kind in [None, Some(ReferenceDiscretization::SymmetricResidual)] {

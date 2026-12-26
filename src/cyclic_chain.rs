@@ -123,6 +123,8 @@ pub struct CyclicChain<'a> {
     open: SegmentChain,
     twist: Option<Array2<f64>>,
     normals: Array2<f64>,
+    /// Factor of the constraints in the border and in the coupling.
+    scale: f64,
     /// Coupling of the open chain to its border and to the constraints.
     coupling: Array2<f64>,
     /// The open chain's response to that coupling.
@@ -338,6 +340,17 @@ impl<'a> CyclicChain<'a> {
             closing = gemm_dot2_nd(t.t(), closing.view());
         }
         closing += &leaving.a;
+        // The links have the unit of an inverse time and the constraints have
+        // none, so the constraints take the size of the links in the border. A
+        // power of two leaves their digits as they are.
+        let size = magnitude(&leaving.a).max(magnitude(&leaving.l));
+        let scale = size.log2().round().exp2();
+        if !(scale.is_finite() && scale > 0.0) {
+            return Err(SaddleError::Invalid(
+                "closed-chain links must be finite and not zero".into(),
+            ));
+        }
+        let held = held * scale;
         let mut border = Array2::<f64>::zeros((d + k, d + k));
         border.slice_mut(s![..d, ..d]).assign(&closing);
         border
@@ -388,7 +401,7 @@ impl<'a> CyclicChain<'a> {
         let modes = gemm_dot2_nd(response.view(), eigenvectors.view());
         let errors = open.elimination_error(modes.view());
         let mut inertia = open.inertia();
-        let mut logarithms = vec![open.log_abs_d()];
+        let mut logarithms = vec![open.log_abs_d(), -2.0 * k as f64 * scale.ln()];
         for (&value, &error) in eigenvalues.iter().zip(&errors) {
             if !value.is_finite() {
                 return Err(SaddleError::NonFinite("closed-chain border spectrum"));
@@ -430,6 +443,7 @@ impl<'a> CyclicChain<'a> {
             open,
             twist,
             normals,
+            scale,
             coupling,
             response,
             border: Pivot {
@@ -509,7 +523,7 @@ impl<'a> CyclicChain<'a> {
         let multipliers = if k == 0 {
             Array2::zeros((0, sources.ncols()))
         } else {
-            solved.slice(s![d.., ..]).to_owned()
+            solved.slice(s![d.., ..]).to_owned() * self.scale
         };
         let mut residual = self.apply(values.view())? - sources;
         let mut defect = 0.0;
@@ -830,6 +844,59 @@ mod tests {
                 1e-13
             ));
         }
+    }
+
+    #[test]
+    fn a_constrained_loop_does_not_depend_on_the_unit_of_time() {
+        let (features, normals) = (Array2::<f64>::eye(8), planes());
+        let solved = |segments: &[GaussianSegment]| {
+            let chain = CyclicChain::new(segments, None, Some(normals.view())).unwrap();
+            let response = chain.solve(features.view()).unwrap();
+            let determinant = chain.determinant().clone();
+            (determinant, response.values, response.multipliers)
+        };
+        let (determinant, values, multipliers) = solved(&uneven());
+        for unit in [1e-16, 1e-8, 1e8, 1e16] {
+            let segments: Vec<_> = uneven()
+                .into_iter()
+                .map(|link| GaussianSegment {
+                    a: link.a / unit,
+                    l: link.l / unit,
+                    log_det_l: link.log_det_l - 2.0 * f64::ln(unit),
+                    duration: link.duration * unit,
+                    right_a: link.right_a.map(|a| a / unit),
+                    ..link
+                })
+                .collect();
+            let (found, moved, held) = solved(&segments);
+            assert_eq!(found.inertia, determinant.inertia);
+            // Six eigenvalues against the determinants of four links of two
+            // coordinates.
+            let shift = found.log_abs_det.unwrap() - determinant.log_abs_det.unwrap();
+            assert!(close(shift, 2.0 * f64::ln(unit), 1e-12));
+            assert!(magnitude(&(&moved / unit - &values)) < 1e-13);
+            assert!(magnitude(&(&held - &multipliers)) < 1e-12);
+        }
+    }
+
+    /// A quarter of the period of an unstable link leaves no diagonal block.
+    #[test]
+    fn a_link_of_a_quarter_period_keeps_its_constraints() {
+        let segments = links(
+            &vec![array![[-1.0]]; 3],
+            &[0.5 * std::f64::consts::PI, 0.3, 0.4],
+        );
+        let normals = array![[0.6], [0.0], [0.8]];
+        let chain = CyclicChain::new(&segments, None, Some(normals.view())).unwrap();
+        let basis = array![[0.8, 0.0], [0.0, 1.0], [-0.6, 0.0]];
+        let (values, _) = exact_eigh(basis.t().dot(&dense(&chain)).dot(&basis).view()).unwrap();
+        let expected: f64 = values.iter().map(|v| v.abs().ln()).sum::<f64>()
+            - segments.iter().map(|link| link.log_det_l).sum::<f64>();
+        assert!(close(
+            chain.determinant().log_abs_det.unwrap(),
+            expected,
+            1e-12
+        ));
     }
 
     #[test]
