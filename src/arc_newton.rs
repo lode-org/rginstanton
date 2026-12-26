@@ -20,7 +20,7 @@ use crate::arc_tail::ArcTailEvaluation;
 use crate::cyclic_chain::CyclicChain;
 use crate::error::SaddleError;
 use crate::gaussian_segment::{GaussianSegment, exceeds};
-use crate::path_search::{blocks, flat};
+use crate::path_search::{blocks, flat, norm};
 
 /// Whether the arc duration is solved for together with the nodes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -139,17 +139,35 @@ pub(crate) fn constrained_step(
         multipliers.scaled_add(-change, &solved.multipliers.column(1));
         duration_schur = Some(schur);
     }
-    let mut along_nodes = apply(&step)? + normals.dot(&multipliers) + &gradient;
-    let mut size = gradient.dot(&gradient);
-    let mut along_duration = 0.0;
+    let applied = apply(&step)?;
+    let held = normals.dot(&multipliers);
+    let mut along_nodes = &applied + &held + &gradient;
+    let mut nodal_scale = norm(&gradient).max(norm(&applied)).max(norm(&held));
+    let mut duration_error = 0.0;
     if let Some(row) = &duration {
         let cross = sources.column(1);
         along_nodes.scaled_add(change, &cross);
-        along_duration = cross.dot(&step) + row.hessian * change + row.gradient;
-        size += row.gradient.powi(2);
+        nodal_scale = nodal_scale.max(change.abs() * cross.dot(&cross).sqrt());
+        let cross_step = cross.dot(&step);
+        let hess_change = row.hessian * change;
+        let along_duration = cross_step + hess_change + row.gradient;
+        let duration_scale = row
+            .gradient
+            .abs()
+            .max(cross_step.abs())
+            .max(hess_change.abs());
+        duration_error = if duration_scale > 0.0 {
+            along_duration.abs() / duration_scale
+        } else {
+            along_duration.abs()
+        };
     }
-    let residual = along_nodes.dot(&along_nodes) + along_duration.powi(2);
-    let equation = residual.sqrt() / size.sqrt().max(1.0);
+    let nodal_error = if nodal_scale > 0.0 {
+        norm(&along_nodes) / nodal_scale
+    } else {
+        norm(&along_nodes)
+    };
+    let equation = nodal_error.max(duration_error);
     let defect = normals.t().dot(&step) - correction;
     let defect = defect.dot(&defect).sqrt();
     if exceeds(equation, 1e-8) || exceeds(defect, 1e-10) {
@@ -190,7 +208,10 @@ pub fn index_one_kernel(
     let mut scale = segments
         .iter()
         .map(|link| largest(&link.a) + largest(link.right_endpoint()) + 2.0 * largest(&link.l))
-        .fold(1.0_f64, f64::max);
+        .fold(0.0_f64, f64::max);
+    if !(scale > 0.0 && scale.is_finite()) {
+        scale = 1.0;
+    }
     let mut factorizations = 0;
     // The index at a shift, or the kernel when the index is one.
     let mut assess = |shift: f64| -> Result<Result<IndexOneKernel, usize>, SaddleError> {
@@ -436,6 +457,98 @@ mod tests {
             right_a: Some(array![[0.0]]),
         };
         values.iter().map(link).collect()
+    }
+
+    #[test]
+    fn a_free_duration_step_and_kernel_shift_do_not_depend_on_the_unit_of_time() {
+        let (q, base) = state();
+        let planes = constraints(array![0.1, 0.15]);
+        let correction = planes.defect(&q);
+        let step_at = |unit: f64| {
+            let scaled = ArcTailEvaluation {
+                action: base.action / unit,
+                gradient: base.gradient.iter().map(|g| g / unit).collect(),
+                duration_gradient: base.duration_gradient / (unit * unit),
+                duration_hessian: base.duration_hessian / unit.powi(3),
+                duration_cross_gradient: base
+                    .duration_cross_gradient
+                    .iter()
+                    .map(|g| g / (unit * unit))
+                    .collect(),
+                fluctuation_segments: base
+                    .fluctuation_segments
+                    .iter()
+                    .map(|s| GaussianSegment {
+                        a: &s.a / unit,
+                        l: &s.l / unit,
+                        log_det_l: s.log_det_l - (s.a.nrows() as f64) * unit.ln(),
+                        duration: s.duration * unit,
+                        minimum_caustic_distance: s.minimum_caustic_distance * unit,
+                        right_a: s.right_a.as_ref().map(|r| r / unit),
+                    })
+                    .collect(),
+                ..base.clone()
+            };
+            arc_newton_step(
+                &scaled,
+                planes.normals().view(),
+                correction.view(),
+                ArcDuration::Free,
+            )
+            .unwrap()
+        };
+        let expected = step_at(1.0);
+        for unit in [1e-16, 1e-14, 1e-9, 1e9, 1e14] {
+            let found = step_at(unit);
+            assert!(
+                (&flat(&found.displacement) - &flat(&expected.displacement))
+                    .iter()
+                    .all(|v| v.abs() < 1e-10),
+                "{unit:e}"
+            );
+            assert!(
+                (found.duration / unit - expected.duration).abs() < 1e-10,
+                "{unit:e}"
+            );
+            assert!(
+                (found.duration_schur.unwrap() * unit.powi(3) / expected.duration_schur.unwrap()
+                    - 1.0)
+                    .abs()
+                    < 1e-10,
+                "{unit:e}"
+            );
+        }
+
+        let mut hold = Array2::zeros((5, 1));
+        hold[(4, 0)] = 1.0;
+        let base_values = [-3.0, -1.0, -0.5, 2.0, -9.0];
+        let base_kernel = index_one_kernel(&uncoupled(&base_values), hold.view()).unwrap();
+        for unit in [1e-16, 1e16, 1e25] {
+            let scaled: Vec<_> = base_values
+                .iter()
+                .map(|&a| GaussianSegment {
+                    a: array![[a / unit]],
+                    l: array![[1e-9 / unit]],
+                    log_det_l: (1e-9 / unit).ln(),
+                    duration: unit,
+                    minimum_caustic_distance: f64::INFINITY,
+                    right_a: Some(array![[0.0]]),
+                })
+                .collect();
+            let found = index_one_kernel(&scaled, hold.view()).unwrap();
+            assert!(
+                (found.shift * unit - base_kernel.shift).abs() < 1e-8,
+                "{unit:e}: {} vs {}",
+                found.shift * unit,
+                base_kernel.shift
+            );
+            assert!(
+                found.factorizations <= base_kernel.factorizations + 4,
+                "{unit:e}: {} vs {}",
+                found.factorizations,
+                base_kernel.factorizations
+            );
+        }
     }
 
     #[test]

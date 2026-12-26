@@ -130,7 +130,7 @@ pub fn log_plane_jacobian(
     for (b, derivative) in normal_derivatives.iter().enumerate() {
         let turn = normals.t().dot(derivative);
         let size = frobenius(derivative.view());
-        if exceeds(frobenius((&turn + &turn.t()).view()), 1e-12 * size.max(1.0)) {
+        if exceeds(frobenius((&turn + &turn.t()).view()), 1e-12 * size) {
             return Err(SaddleError::Invalid(
                 "the planes of a family must stay orthonormal along its coordinates".into(),
             ));

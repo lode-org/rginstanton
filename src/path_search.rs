@@ -245,7 +245,7 @@ impl TrustRegion {
 /// Whether an action changed by what a model of it foretold, to one half of
 /// that. A change within the rounding error of `action` tells nothing.
 pub(crate) fn agrees(change: f64, foretold: f64, action: f64) -> bool {
-    let roundoff = 128.0 * f64::EPSILON * action.abs().max(1.0);
+    let roundoff = 128.0 * f64::EPSILON * action.abs();
     foretold.abs() > roundoff && (change - foretold).abs() <= 0.5 * foretold.abs()
 }
 
@@ -547,6 +547,8 @@ mod tests {
         assert!(!agrees(1.6, 1.0, 10.0) && !agrees(0.4, 1.0, 10.0) && !agrees(-1.0, 1.0, 10.0));
         // Below the rounding error of the action nothing is known.
         assert!(!agrees(1e-15, 1e-15, 10.0) && !agrees(f64::NAN, 1.0, 10.0));
+        // Agreement scales with the action rather than a unit floor.
+        assert!(agrees(1.4e-20, 1.0e-20, 10.0e-20) && !agrees(1e-35, 1e-35, 10.0e-20));
     }
 
     #[test]

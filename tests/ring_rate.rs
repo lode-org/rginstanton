@@ -146,6 +146,65 @@ fn the_rate_of_a_ring_does_not_depend_on_the_unit_of_time() {
     }
 }
 
+/// Free-duration arc search and rate stay invariant under rescaling time.
+#[test]
+fn the_rate_of_a_free_arc_does_not_depend_on_the_unit_of_time() {
+    let run = |unit: f64| {
+        let surface = Timed(unit);
+        let minimum = stationary(array![0.0], &surface);
+        let shares = vec![1.0 / 64.0; 64];
+        let action =
+            ArcTailAction::new(minimum.hessian.view(), PERIOD * unit, HBAR / unit, shares).unwrap();
+        let initial = 9.0 * unit;
+        let start: Vec<_> = (0..65)
+            .map(|j| array![bounce(12.0 * (f64::from(j) / 64.0 - 0.5))])
+            .collect();
+        let mut normals = Array2::zeros((65, 2));
+        normals[(0, 0)] = 1.0;
+        normals[(64, 1)] = 1.0;
+        let cuts = PathConstraints::new(normals, array![0.01, 0.01]).unwrap();
+        let options = ArcSearchOptions::free_duration()
+            .with_full_stationarity(false)
+            .with_force_tolerance(1e-8 / unit.powi(2))
+            .with_energy_tolerance(1e-10 / unit.powi(2));
+        let found =
+            optimize_arc(&action, &start, initial, &cuts, &surface, &options, |_| ()).unwrap();
+        assert!(found.converged(), "{unit:e}: {:?}", found.status);
+        let bent = hessians(&found.state.path, &surface);
+        // For `Cubic`, V'''(q) = -3 / unit^2, so dH/dq * gradient = (-3 / unit^2) * gradient.
+        let third: Vec<_> = found
+            .state
+            .path
+            .iter()
+            .map(|q| {
+                let (_, g) = surface.eval(q.view()).unwrap();
+                array![[-3.0 / unit.powi(2) * g[0]]]
+            })
+            .collect();
+        let log_rate = found
+            .state
+            .rate(&action, &bent, Some(&third), None)
+            .unwrap()
+            .log_rate
+            + unit.ln();
+        (
+            found.state.arc_duration / unit,
+            found.state.evaluation.action * unit,
+            log_rate,
+        )
+    };
+    let expected = run(1.0);
+    for unit in [1e-16, 1e-14, 1e-9, 1e9, 1e14] {
+        let found = run(unit);
+        assert!(
+            (found.0 - expected.0).abs() < 1e-7
+                && (found.1 - expected.1).abs() < 1e-9
+                && (found.2 - expected.2).abs() < 1e-7,
+            "{unit:e}: {found:?} vs {expected:?}"
+        );
+    }
+}
+
 #[test]
 fn half_a_ring_and_the_whole_one_have_one_rate() {
     for kind in [None, Some(ReferenceDiscretization::SymmetricResidual)] {

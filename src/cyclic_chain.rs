@@ -340,36 +340,10 @@ impl<'a> CyclicChain<'a> {
             closing = gemm_dot2_nd(t.t(), closing.view());
         }
         closing += &leaving.a;
-        // The links have the unit of an inverse time and the constraints have
-        // none, so the constraints take the size of the links in the border. A
-        // power of two leaves their digits as they are. The softer end sets
-        // that size. The stiffer end would square into the correction from the
-        // interior, and the border would no longer resolve.
-        let end = |link: &GaussianSegment| {
-            magnitude(&link.a)
-                .max(magnitude(&link.l))
-                .max(magnitude(link.right_endpoint()))
-        };
-        let size = end(leaving).min(end(arriving));
-        let scale = size.log2().round().exp2();
-        if !(scale.is_finite() && scale > 0.0) {
-            return Err(SaddleError::Invalid(
-                "closed-chain links must be finite and not zero".into(),
-            ));
-        }
-        let held = held * scale;
-        let mut border = Array2::<f64>::zeros((d + k, d + k));
-        border.slice_mut(s![..d, ..d]).assign(&closing);
-        border
-            .slice_mut(s![..d, d..])
-            .assign(&held.slice(s![..d, ..]));
-        border
-            .slice_mut(s![d.., ..d])
-            .assign(&held.slice(s![..d, ..]).t());
         let mut coupling = Array2::<f64>::zeros((interior, d + k));
         let mut response = coupling.clone();
         let outgoing = turned(&arriving.l);
-        let correction = if interior == 0 {
+        let mut correction = if interior == 0 {
             // Both ends of the only link are one node.
             let mut own = Array2::<f64>::zeros((d + k, d + k));
             own.slice_mut(s![..d, ..d])
@@ -386,6 +360,65 @@ impl<'a> CyclicChain<'a> {
             response = open.solve_columns(coupling.view())?;
             gemm_dot2_nd(coupling.t(), response.view())
         };
+        // The links have the unit of an inverse time and the constraints have
+        // none, so the constraints take a power-of-two factor that balances the
+        // border against the interior chain's response to them.
+        let end = |link: &GaussianSegment| {
+            magnitude(&link.a)
+                .max(magnitude(&link.l))
+                .max(magnitude(link.right_endpoint()))
+        };
+        let cap = magnitude(&closing).max(end(leaving)).max(end(arriving));
+        let residual = magnitude(&(&closing - &correction.slice(s![..d, ..d])));
+        let largest = |view: ArrayView2<'_, f64>| view.iter().fold(0.0_f64, |a, v| a.max(v.abs()));
+        let interior_response = if k == 0 {
+            0.0
+        } else {
+            largest(correction.slice(s![d.., d..])).max(largest(response.slice(s![.., d..])))
+        };
+        let mut raw_scale = if interior_response > 0.0 {
+            let anchor = residual.max((1.0 / interior_response).min(cap)).min(cap);
+            (anchor.sqrt() / interior_response.sqrt()).min(cap)
+        } else if residual > 0.0 {
+            residual.min(cap)
+        } else {
+            cap
+        };
+        if k > 0 {
+            let cross = largest(correction.slice(s![..d, d..]))
+                .max(largest(correction.slice(s![d.., ..d])));
+            if cross > 1.0 {
+                raw_scale = raw_scale.min(cap / cross);
+            }
+        }
+        let scale = raw_scale.log2().round().exp2();
+        if !(scale.is_finite() && scale > 0.0) {
+            return Err(SaddleError::Invalid(
+                "closed-chain links must be finite and not zero".into(),
+            ));
+        }
+        let held = held * scale;
+        if k > 0 {
+            coupling.slice_mut(s![.., d..]).mapv_inplace(|v| v * scale);
+            response.slice_mut(s![.., d..]).mapv_inplace(|v| v * scale);
+            correction
+                .slice_mut(s![..d, d..])
+                .mapv_inplace(|v| v * scale);
+            correction
+                .slice_mut(s![d.., ..d])
+                .mapv_inplace(|v| v * scale);
+            correction
+                .slice_mut(s![d.., d..])
+                .mapv_inplace(|v| (v * scale) * scale);
+        }
+        let mut border = Array2::<f64>::zeros((d + k, d + k));
+        border.slice_mut(s![..d, ..d]).assign(&closing);
+        border
+            .slice_mut(s![..d, d..])
+            .assign(&held.slice(s![..d, ..]));
+        border
+            .slice_mut(s![d.., ..d])
+            .assign(&held.slice(s![..d, ..]).t());
         let unit = 64.0 * f64::EPSILON;
         let reduced = if k == 0 { d } else { total + k };
         let size = magnitude(&border);
@@ -539,18 +572,29 @@ impl<'a> CyclicChain<'a> {
             defect = frobenius(gemm_dot2_nd(self.normals.t(), values.view()).view());
         }
         let residual = frobenius(residual.view());
-        let equation = residual / frobenius(sources).max(1.0);
-        let constraint = defect / frobenius(values.view()).max(1.0);
+        let source_size = frobenius(sources);
+        let equation = if source_size > 0.0 {
+            residual / source_size
+        } else {
+            residual
+        };
+        let value_norm = frobenius(values.view());
+        let value_size = value_norm.max(source_size / self.scale);
+        let constraint = if value_size > 0.0 {
+            defect / value_size
+        } else {
+            defect
+        };
         if exceeds(equation, 1e-8) || exceeds(constraint, 1e-10) {
             return Err(SaddleError::Solver(format!(
                 "closed-chain response misses its equations by {equation:e} and its constraints by {constraint:e}"
             )));
         }
         // With `R` the residual of the equations, `F^T X` is off from its
-        // transpose by `X^T R - R^T X` and by the rounding of its terms.
-        let length = frobenius(values.view()).hypot(frobenius(multipliers.view()));
-        let asymmetry = 64.0 * f64::EPSILON * total as f64 * frobenius(sources) * size
-            + 2.0 * length * residual.hypot(defect);
+        // transpose by `X^T R - R^T X + Lambda^T (N^T X) - (N^T X)^T Lambda`
+        // and by the rounding of its terms.
+        let asymmetry = 64.0 * f64::EPSILON * total as f64 * source_size * size
+            + 2.0 * (value_norm * residual + frobenius(multipliers.view()) * defect);
         Ok((
             CyclicSolution {
                 values,
@@ -661,7 +705,7 @@ pub fn nodal_curvature_influence(
         )));
     }
     let skew = frobenius((&inverse - &inverse.t()).view());
-    if exceeds(skew, 1e-10 * frobenius(inverse).max(1.0)) {
+    if exceeds(skew, 1e-10 * frobenius(inverse)) {
         return Err(SaddleError::Invalid(
             "nodal inverse is not finite and symmetric".into(),
         ));
@@ -909,6 +953,57 @@ mod tests {
             let found = chain.determinant();
             assert_eq!(found.inertia.zero, 0);
             assert!(close(found.log_abs_det.unwrap(), expected, 1e-8));
+        }
+    }
+
+    /// A soft link at one end beside stiff interior links keeps both its
+    /// determinant and its bordered solves, across units of time.
+    #[test]
+    fn a_soft_end_beside_a_stiff_interior_keeps_its_constraints_and_solve() {
+        let mut alt = Array2::zeros((4, 1));
+        for i in 0..4 {
+            alt[(i, 0)] = if i % 2 == 0 { 0.5 } else { -0.5 };
+        }
+        let ones = Array2::from_elem((4, 1), 0.5);
+        for (h, durations, normals, check_solve, tol) in [
+            (1e-8, [1e-4, 1e-4, 1e-4, 1e4], &alt, false, 1e-5),
+            (0.0, [1e8, 0.4, 0.3, 0.5], &ones, true, 1e-11),
+            (0.0, [0.4, 0.3, 0.5, 1e8], &ones, true, 1e-11),
+            (0.0, [1e-4, 1e4, 1e-4, 1e-4], &ones, true, 1e-11),
+            (1.5, [1e-6, 0.4, 0.3, 0.5], &alt, true, 1e-7),
+            (1.5, [1e-8, 0.4, 0.3, 0.5], &alt, false, 1e-6),
+        ] {
+            let mut reference = None;
+            for unit in [1.0, 1e-16, 1e16] {
+                let scaled_h = vec![array![[h / (unit * unit)]]; 4];
+                let scaled_dt = durations.map(|d| d * unit);
+                let segments = links(&scaled_h, &scaled_dt);
+                let chain = CyclicChain::new(&segments, None, Some(normals.view())).unwrap();
+                let found = chain.determinant();
+                assert_eq!(found.inertia.zero, 0);
+                let log_det = found.log_abs_det.unwrap() - unit.ln();
+                if unit == 1.0 {
+                    let (values, _) = exact_eigh(bordered(&dense(&chain), normals).view()).unwrap();
+                    let expected = values.iter().map(|v| v.abs().ln()).sum::<f64>()
+                        - segments.iter().map(|link| link.log_det_l).sum::<f64>();
+                    assert!(
+                        close(log_det, expected, tol),
+                        "{durations:?}: {log_det} {expected}"
+                    );
+                    reference = Some(log_det);
+                } else {
+                    assert!(
+                        close(log_det, reference.unwrap(), tol),
+                        "{durations:?} at {unit:e}: {log_det} {:?}",
+                        reference
+                    );
+                }
+                if check_solve {
+                    let rhs = Array2::eye(4) / unit;
+                    let solution = chain.solve(rhs.view()).unwrap();
+                    assert!(solution.values.iter().all(|v| v.is_finite()));
+                }
+            }
         }
     }
 
