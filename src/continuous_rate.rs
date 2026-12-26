@@ -43,7 +43,7 @@
 //! links of the mesh.
 
 use ndarray::{Array, Array1, Array2, ArrayView2, Axis, Dimension, s};
-use rgsafemath_core::{exact_sum_f64, ln_certified};
+use rgsafemath_core::{ln_certified, repro_sum};
 
 use crate::cyclic_chain::CyclicChain;
 use crate::error::SaddleError;
@@ -416,7 +416,7 @@ impl ContinuousLoop<'_> {
         let (pull, bend) = (own.hessian.dot(shift), turn.dot(shift));
         LoopNode {
             position: &own.position + shift,
-            energy: exact_sum_f64(&[
+            energy: repro_sum(&[
                 own.energy,
                 own.gradient.dot(shift),
                 0.5 * shift.dot(&pull),
@@ -481,7 +481,7 @@ impl ContinuousLoop<'_> {
                 terms.push(weight * h * (0.5 * speed.dot(&speed) + potential));
             }
         }
-        Ok(exact_sum_f64(&terms))
+        Ok(repro_sum(&terms))
     }
 
     /// The exact bridges of all links, with the Hessian from the cubic through

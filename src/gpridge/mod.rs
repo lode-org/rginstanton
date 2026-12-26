@@ -3,7 +3,7 @@
 use crate::{LearnedSurface, PathSurface, PointSurface, SaddleError, SurfaceVariance};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use rgsafemath_core::ndarray_ext::gemv_dot2_nd;
-use rgsafemath_core::{exact_dot_f64, exact_sum_f64};
+use rgsafemath_core::{repro_dot, repro_sum};
 use std::collections::HashSet;
 use std::ffi::{CStr, c_char, c_void};
 use std::sync::{
@@ -108,9 +108,9 @@ impl QuadraticPrior {
         let dx_slice = contiguous_slice(&dx_std);
         let hdx_slice = contiguous_slice(&hdx_std);
         let grad_slice = contiguous_slice(&grad_std);
-        let linear = exact_dot_f64(&grad_slice, &dx_slice);
-        let quad = 0.5 * exact_dot_f64(&dx_slice, &hdx_slice);
-        let e = exact_sum_f64(&[self.energy, linear, quad]);
+        let linear = repro_dot(&grad_slice, &dx_slice);
+        let quad = 0.5 * repro_dot(&dx_slice, &hdx_slice);
+        let e = repro_sum(&[self.energy, linear, quad]);
         let g = &self.gradient + &hdx;
         (e, g)
     }
@@ -202,10 +202,10 @@ impl TwoStateQuadraticPrior {
                 (shift, w_large, w_small)
             }
         };
-        let energy = exact_sum_f64(&[v_min, -shift]);
+        let energy = repro_sum(&[v_min, -shift]);
         let mut grad = Array1::zeros(x.len());
         for i in 0..x.len() {
-            grad[i] = exact_sum_f64(&[w1 * g1[i], w2 * g2[i]]);
+            grad[i] = repro_sum(&[w1 * g1[i], w2 * g2[i]]);
         }
         if !energy.is_finite() || !grad.iter().all(|v| v.is_finite()) {
             return Err(SaddleError::NonFinite(

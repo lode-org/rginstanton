@@ -37,7 +37,7 @@
 //! ```
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
-use rgsafemath_core::exact_sum_f64;
+use rgsafemath_core::repro_sum;
 
 use crate::cyclic_chain::require_twist;
 use crate::error::SaddleError;
@@ -344,7 +344,7 @@ impl RingAction {
             }
         }
         Ok(RingEvaluation {
-            action: exact_sum_f64(&actions),
+            action: repro_sum(&actions),
             gradient,
         })
     }

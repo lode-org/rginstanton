@@ -46,7 +46,7 @@ use std::borrow::Cow;
 use ndarray::{Array1, Array2, ArrayView2, Axis, concatenate, s};
 use rgmin::vecops::nrm2;
 use rgsafemath_core::ndarray_ext::gemm_dot2_nd;
-use rgsafemath_core::{exact_sum_f64, ln_certified};
+use rgsafemath_core::{ln_certified, repro_sum};
 
 use crate::error::SaddleError;
 use crate::exact_eigh;
@@ -472,7 +472,7 @@ impl<'a> CyclicChain<'a> {
         inertia.positive -= k;
         inertia.negative -= k;
         let determinant = CyclicDeterminant {
-            log_abs_det: (inertia.zero == 0).then(|| exact_sum_f64(&logarithms)),
+            log_abs_det: (inertia.zero == 0).then(|| repro_sum(&logarithms)),
             inertia,
             dimension: total - k,
             codimension: k,
