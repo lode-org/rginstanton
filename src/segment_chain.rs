@@ -279,6 +279,15 @@ impl SegmentChain {
         self.dimension * self.pivots.len()
     }
 
+    /// The pivot closest to zero, as a share of the terms it was assembled from.
+    pub(crate) fn smallest_pivot(&self) -> f64 {
+        self.pivots
+            .iter()
+            .zip(&self.scales)
+            .flat_map(|(pivot, scale)| pivot.eigenvalues.iter().map(move |v| v.abs() / scale))
+            .fold(f64::INFINITY, f64::min)
+    }
+
     pub fn duration(&self) -> f64 {
         self.duration
     }
