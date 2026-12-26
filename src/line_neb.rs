@@ -1731,7 +1731,9 @@ impl LineNebSession {
     /// with the quick-min velocity reset. [`SaddleError::Invalid`] too when
     /// an interior image leaves the barrier and stays outside, and when the
     /// band meets the force tolerance but its forces do not match its
-    /// energies, for example because their units differ. Also
+    /// energies, for example because their units differ. When the fitted force
+    /// scale is positive and only one to three images sit in the upper half of
+    /// its barrier, the error also says that the band needs more images. Also
     /// [`SaddleError::Shape`], [`SaddleError::NonFinite`],
     /// [`SaddleError::Solver`], and the errors of [`BandSurface::eval`].
     pub fn step<S: BandSurface>(&mut self, surface: &S) -> Result<LineNebReport, SaddleError> {
