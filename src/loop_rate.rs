@@ -48,7 +48,7 @@ use crate::cyclic_chain::{CyclicChain, CyclicDeterminant, require_normals};
 use crate::error::SaddleError;
 use crate::gaussian_segment::{NormalModes, exact_segment, exceeds, frobenius};
 use crate::harmonic_reference::PotentialEvaluation;
-use crate::orbit_check::{require_corrected_orbit, require_orbit};
+use crate::orbit_check::{refuse_wrong_forces, require_corrected_orbit, require_orbit};
 use crate::path_search::blocks;
 use crate::rigid_motion::RigidMotion;
 use crate::segment_chain::Inertia;
@@ -393,7 +393,8 @@ impl ArcState {
     /// The decay rate of the well through this loop, which must be
     /// stationary: [`ArcState::residuals`] tells how closely it is. A loop
     /// that is no orbit, because its links are too long for the motion, is
-    /// refused ([`require_orbit`]).
+    /// refused ([`require_orbit`]), and so is one whose gradients do not match
+    /// its energies.
     ///
     /// `hessians` are those of the surface at the nodes, not those that a
     /// search took from a model. Their symmetric parts are used, because a
@@ -454,10 +455,11 @@ impl ArcState {
         }
         let potential: Vec<_> = self.native.iter().map(|at| at.energy).collect();
         let momenta = blocks(&velocity, self.path.len());
-        let energy_spread = match &self.force_gradient {
-            None => require_orbit(&potential, &momenta, 0.0)?,
-            Some(_) => require_corrected_orbit(&potential, &momenta)?,
+        let orbit = match &self.force_gradient {
+            None => require_orbit(&potential, &momenta, 0.0),
+            Some(_) => require_corrected_orbit(&potential, &momenta),
         };
+        let energy_spread = refuse_wrong_forces(orbit, &self.path, &self.native)?;
         let normal = match phase {
             Some(phase) => phase.to_owned(),
             None => &velocity / velocity.dot(&velocity).sqrt(),

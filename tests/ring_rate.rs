@@ -291,6 +291,79 @@ fn a_ring_that_its_mesh_holds_has_no_rate() {
     assert!(spreads[1] < 0.02 && (spreads[0] / spreads[1] - 4.0).abs() < 0.3);
 }
 
+/// [`Cubic`] with its forces and Hessians in another unit than its energies.
+struct Scaled(f64);
+
+impl PointSurface for Scaled {
+    fn eval(&self, q: ArrayView1<'_, f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let (energy, gradient) = Cubic.eval(q)?;
+        Ok((energy, gradient * self.0))
+    }
+}
+
+impl PathSurface for Scaled {
+    fn search_hessians(&self, q: ArrayView2<'_, f64>) -> Result<Vec<Array2<f64>>, SaddleError> {
+        let hessians = Cubic.search_hessians(q)?;
+        Ok(hessians.into_iter().map(|h| h * self.0).collect())
+    }
+}
+
+/// The rates through the ring and through the arc of the cubic well.
+fn scaled_rates(factor: f64) -> [Result<f64, String>; 2] {
+    let surface = Scaled(factor);
+    let bounce = |t: f64| array![bounce(factor.sqrt() * t)];
+    let minimum = stationary(array![0.0], &surface);
+
+    let (free, kind) = (array![[0.0]], ReferenceDiscretization::default());
+    let ring = RingAction::new(free.view(), kind, PERIOD, 150, RingClosure::Reflected).unwrap();
+    let start: Vec<_> = times(&ring).into_iter().map(bounce).collect();
+    let state = relaxed(&ring, &start, None, &surface);
+    let bent = hessians(&state.path, &surface);
+    let through_ring = MetastableWell::new(minimum.clone(), RigidMotion::Held, HBAR)
+        .unwrap()
+        .ring_rate(&ring, &state.path, &state.native, &bent)
+        .map(|rate| rate.log_rate);
+
+    let shares = vec![1.0 / 128.0; 128];
+    let action = ArcTailAction::new(minimum.hessian.view(), PERIOD, HBAR, shares).unwrap();
+    let mut start: Vec<_> = (0..129)
+        .map(|j| bounce(24.0 * (f64::from(j) / 128.0 - 0.5)))
+        .collect();
+    reflect_outgoing(&mut start).unwrap();
+    let quadrature = ArcQuadrature::Positive;
+    let velocity = action.nodal_velocity(quadrature, &start, 24.0).unwrap();
+    let normal = (&velocity / velocity.dot(&velocity).sqrt()).insert_axis(Axis(1));
+    let phase = PathConstraints::new(normal, array![0.0]).unwrap();
+    let options = ArcSearchOptions::fixed_duration()
+        .with_quadrature(quadrature)
+        .with_force_tolerance(1e-9);
+    let found = optimize_arc(&action, &start, 24.0, &phase, &surface, &options, |_| ()).unwrap();
+    assert!(found.converged(), "{:?}", found.status);
+    let bent = hessians(&found.state.path, &surface);
+    let through_arc = found.state.rate(&action, &bent, None, None);
+    [through_ring, through_arc.map(|rate| rate.log_rate)]
+        .map(|rate| rate.map_err(|refused| refused.to_string()))
+}
+
+/// A gradient per bohr with positions in angstrom changes the energy along the
+/// ring by 0.47 of its height, less than long links do. The rate was 2.8 times
+/// too small. A larger factor was refused, with the advice to use more links.
+#[test]
+fn a_loop_with_forces_in_another_unit_has_no_rate() {
+    for rate in scaled_rates(1.0) {
+        assert!((rate.unwrap() - cubic_rate()).abs() < 1e-3);
+    }
+    for factor in [0.529_177, 1.889_726, 27.2114] {
+        for rate in scaled_rates(factor) {
+            let error = rate.unwrap_err();
+            assert!(
+                error.contains("do not match the energies"),
+                "{factor}: {error}"
+            );
+        }
+    }
+}
+
 /// The same for an arc of 17 nodes, whose links last 1.5.
 #[test]
 fn an_arc_that_its_mesh_holds_has_no_rate() {
