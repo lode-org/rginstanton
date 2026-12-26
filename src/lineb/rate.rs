@@ -76,6 +76,22 @@ pub(crate) fn check_beads(beads: usize) -> Result<(), SaddleError> {
     )))
 }
 
+/// Refuse a ring of `dof` coordinates per bead whose Lanczos basis, `(P dof)²`
+/// numbers, cannot be held.
+pub(crate) fn check_ring(beads: usize, dof: usize) -> Result<(), SaddleError> {
+    check_beads(beads)?;
+    let order = beads.saturating_mul(dof);
+    check_memory(beads, order, order)
+}
+
+/// Refuse a ring of `dof` coordinates per bead whose interpolated blocks and
+/// their copy in units of the spring, `2 P dof²` numbers, cannot be held.
+#[cfg(any(test, feature = "lineb-interpolated-hessian"))]
+pub(crate) fn check_interpolated_ring(beads: usize, dof: usize) -> Result<(), SaddleError> {
+    check_beads(beads)?;
+    check_memory(beads, beads.saturating_mul(dof).saturating_mul(2), dof)
+}
+
 /// Ask the allocator for `rows * columns` numbers and give them back. A failed
 /// allocation inside a solver ends the process.
 fn check_memory(beads: usize, rows: usize, columns: usize) -> Result<(), SaddleError> {
@@ -224,6 +240,7 @@ fn hqtst_rate_observed<S: PointSurface>(
     beads: usize,
     mut observe: impl FnMut(usize, ArrayView1<'_, f64>, ArrayView1<'_, f64>),
 ) -> Result<HqtstRate, SaddleError> {
+    check_ring(beads, path.weighted.ncols())?;
     let calls = AtomicUsize::new(0);
     let counted = crate::lineb::Counted {
         surface,
@@ -233,8 +250,6 @@ fn hqtst_rate_observed<S: PointSurface>(
     let kappa = spring_constant(replicas.period, path.hbar, beads)?;
     let step = difference_step(path)?;
     let dof = replicas.weighted.ncols();
-    // Lanczos keeps one vector for each coordinate of the ring.
-    check_memory(beads, beads * dof, beads * dof)?;
     let distinct = beads / 2 + 1;
     let mut energies = vec![0.0; beads];
     let mut blocks = Vec::with_capacity(distinct);
@@ -323,6 +338,7 @@ pub fn hqtst_rate_interpolated_hessian_observed<S: PointSurface>(
     step: Option<f64>,
     return_orbit: bool,
 ) -> Result<(HqtstRate, Option<LinebRateOrbit>), SaddleError> {
+    check_interpolated_ring(beads, path.weighted.ncols())?;
     let step = match step {
         Some(step) => step,
         None => difference_step(path)?,
@@ -377,6 +393,7 @@ pub fn hqtst_rate_from_support_hessians<S: PointSurface>(
     support_indices: &[usize],
     cartesian_hessians: &[Array2<f64>],
 ) -> Result<HqtstRate, SaddleError> {
+    check_interpolated_ring(beads, path.weighted.ncols())?;
     validate_support_indices(support_indices, path.weighted.nrows())?;
     if cartesian_hessians.len() != support_indices.len() {
         return Err(SaddleError::Shape(
@@ -412,6 +429,7 @@ pub fn hqtst_rate_interpolated_hessian_supports<S: PointSurface>(
     step: Option<f64>,
     return_orbit: bool,
 ) -> Result<(HqtstRate, Option<LinebRateOrbit>), SaddleError> {
+    check_interpolated_ring(beads, path.weighted.ncols())?;
     validate_support_indices(support_indices, path.weighted.nrows())?;
     let step = match step {
         Some(step) => step,
@@ -468,6 +486,7 @@ pub fn hqtst_rate_ward_interpolated_hessian_supports<S: PointSurface>(
     stencil: super::ward::WardStencil,
     return_orbit: bool,
 ) -> Result<(HqtstRate, Option<LinebRateOrbit>), SaddleError> {
+    check_interpolated_ring(beads, path.weighted.ncols())?;
     validate_support_indices(support_indices, path.weighted.nrows())?;
     let step = match step {
         Some(step) => step,
@@ -618,8 +637,6 @@ fn interpolated_rate_on_supports<S: PointSurface>(
     let replicas = path::replicas(path.weighted.view(), &path.time_table, beads)?;
     let kappa = spring_constant(replicas.period, path.hbar, beads)?;
     let dof = replicas.weighted.ncols();
-    // One block for each bead, and its copy in units of the spring.
-    check_memory(beads, 2 * beads * dof, dof)?;
     let curve =
         Curve::with_end_tangents(path.weighted.view(), path.time_table.end_tangents.as_ref())?;
     let support_knots: Vec<f64> = support_indices
@@ -1382,6 +1399,15 @@ mod tests {
             let refused = check_memory(8, rows, 8).unwrap_err().to_string();
             assert!(refused.contains("8 beads need"), "{refused}");
         }
+        assert!(check_ring(64, 30).is_ok());
+        assert!(check_interpolated_ring(64, 30).is_ok());
+        for dof in [usize::MAX, 1 << 40] {
+            let refused = check_ring(2, dof).unwrap_err().to_string();
+            assert!(refused.contains("2 beads need"), "{refused}");
+            let refused = check_interpolated_ring(2, dof).unwrap_err().to_string();
+            assert!(refused.contains("2 beads need"), "{refused}");
+        }
+        assert!(check_ring(1, 3).is_err() && check_ring(MAX_BEADS + 1, 3).is_err());
     }
 
     /// A diagonal operator with distinct entries, larger than the dense
