@@ -9,7 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `rginstanton_lineb_rate_from_hessians` and `rginstanton.lineb_rate_from_hessians` turn each supplied Hessian together with its image when they align a molecule. The images were aligned and the Hessians kept the axes of the caller, so the rate was wrong without an error when the images of the band did not share one orientation: by a factor of 1.6 for H + H2 on a LEPS surface at 332 K. A band from `lineb_solve` is aligned already, and its rate does not change.
+- `rginstanton_lineb_rate_from_hessians` and `rginstanton.lineb_rate_from_hessians` turn each supplied Hessian together with its image when they align a molecule. The images were aligned and the Hessians kept the axes of the caller, so the rate was wrong without an error when the images of the band did not share one orientation: by a factor of 1.6 for H + H2 on a LEPS surface at 332 K.
+  - All releases from 0.3.0 to 0.9.1 have this fault, 0.9.0 and 0.9.1 included.
+  - It affects C calls with `molecular` 1 or 2 and Python calls with `molecular=True`, for a band that this library did not align. Calls with one mass per coordinate and the rates of `lineb_solve` are right. The Rust functions ask for Hessians on the axes of `path.cartesian` and are right with those.
+  - To avoid it in these releases, align the images first and compute the Hessians at the aligned images. The positions that `lineb_solve` returns are aligned. Your own alignment has to be the mass-weighted fit of each image to the first one, or to the one before it with `molecular` 2 or `adjacent_alignment=True`.
 
 ## [0.9.1] - 2026-12-25
 
