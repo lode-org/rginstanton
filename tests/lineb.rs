@@ -1595,6 +1595,53 @@ fn a_coarse_band_does_not_make_right_forces_wrong() {
     }
 }
 
+/// `sech^2` with a width of 0.15 on the left and 8 on the right.
+struct Steep(f64);
+
+impl PointSurface for Steep {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let width = if x[0] < 0.0 { 0.15 } else { 8.0 };
+        let height = (x[0] / width).cosh().powi(-2);
+        let slope = -2.0 * height * (x[0] / width).tanh() / width;
+        Ok((height, Array1::from_elem(1, self.0 * slope)))
+    }
+}
+
+/// The steep side sits inside one chord. Two coarse estimates of the scale
+/// agree far from 1 there, and the check has to keep sampling.
+#[test]
+fn a_steep_chord_does_not_settle_before_the_panels_reach_it() {
+    let energy = 0.01_f64;
+    let turn = energy.recip().sqrt().acosh();
+    let path = |factor, images: usize, pairs| {
+        let (left, right) = (-0.15 * turn, 8.0 * turn);
+        let seed = Array2::from_shape_fn((images, 1), |(i, _)| {
+            left + (right - left) * i as f64 / (images - 1) as f64
+        });
+        let config = LinebConfig::new(1e-6, 1e-6).with_quadrature_pairs(pairs);
+        let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
+        LinebSession::new(config, masses, seed, energy)
+            .unwrap()
+            .path(&Steep(factor))
+            .map(|path| path.action)
+            .map_err(|refused| refused.to_string())
+    };
+    let blames = |refused: &str| refused.contains("do not match the energies");
+    for images in [3, 4] {
+        for pairs in [1, 4] {
+            let case = format!("{images} images, {pairs} pairs");
+            let right = path(1.0, images, pairs);
+            assert!(right.is_ok(), "{case}: {right:?}");
+            for factor in [-1.0, 27.211] {
+                assert!(
+                    path(factor, images, pairs).is_err_and(|e| blames(&e)),
+                    "{case}, {factor}"
+                );
+            }
+        }
+    }
+}
+
 /// One Simpson pair for each chord is enough to see a wrong unit of length.
 #[test]
 fn one_quadrature_pair_shows_forces_in_wrong_units() {

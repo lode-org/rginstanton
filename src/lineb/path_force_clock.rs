@@ -66,8 +66,8 @@ fn refuse_wrong_scale<S: PointSurface>(
 }
 
 /// [`force_scale::force_scale`] with the work along the spline. The panels of
-/// each chord are halved until two estimates agree on the distance from 1, and `None` stands for a
-/// spline where they do not.
+/// each chord are halved until the scale has settled inside the limit, or the
+/// budget of panels is spent. `None` is a spline that was still crossing it.
 pub(in crate::lineb) fn force_scale_along<S: PointSurface>(
     surface: &S,
     masses: &Masses,
@@ -96,7 +96,10 @@ pub(in crate::lineb) fn force_scale_along<S: PointSurface>(
         .zip(ends.windows(2))
         .map(|((_, length), end)| 0.5 * length * (end[0].slope + end[1].slope))
         .collect();
-    let mut last = f64::NAN;
+    let mut earlier = f64::NAN;
+    let mut scale = f64::NAN;
+    // Two successive estimates inside the limit, not one slow step outside it.
+    let mut settled = false;
     for halving in 0..FORCE_SCALE_HALVINGS {
         let panels = 1 << halving;
         let mut work = vec![0.0];
@@ -110,16 +113,25 @@ pub(in crate::lineb) fn force_scale_along<S: PointSurface>(
             work.push(work[work.len() - 1] + (4.0 * finer - *sum) / 3.0);
             *sum = finer;
         }
-        let Some(scale) = force_scale::force_scale(&curve.knots, &heights, &work) else {
+        let Some(next) = force_scale::force_scale(&curve.knots, &heights, &work) else {
             return Ok(None);
         };
-        if halving > 2 && (scale - last).abs() <= 0.1 * (scale - 1.0).abs().max(force_scale::LIMIT)
-        {
-            return Ok(Some(scale));
+        let change = (next - scale).abs();
+        let close = halving > 2 && change <= 0.5 * force_scale::LIMIT;
+        let inside = !force_scale::is_wrong(next);
+        if inside && close && settled {
+            return Ok(Some(next));
         }
-        last = scale;
+        settled = inside && close;
+        earlier = scale;
+        scale = next;
     }
-    Ok(None)
+    let change = (scale - earlier).abs();
+    let margin = (scale - 1.0).abs() - force_scale::LIMIT;
+    if change > 0.25 * margin.abs() {
+        return Ok(None);
+    }
+    Ok(Some(scale))
 }
 
 /// The last halving leaves 512 panels in each chord.
