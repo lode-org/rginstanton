@@ -69,7 +69,8 @@ use crate::gaussian_segment::symmetrized;
 use crate::harmonic_reference::PotentialEvaluation;
 use crate::path_search::{
     ActionError, PathConstraints, PathSearchCounts, PathSearchStatus, PathSurface, Stepper,
-    TrustRegion, agrees, contracted, evaluate_points, hessians_at, largest_norm, norm, separation,
+    TrustRegion, agrees, check_difference, contracted, evaluate_points, hessians_at, largest_norm,
+    norm, separation,
 };
 
 /// Tolerances, step limits and variants of [`optimize_arc`].
@@ -619,6 +620,7 @@ impl<'a, S: PathSurface + ?Sized> Search<'a, S> {
         let step = self.options.hessian_step;
         let norms: Vec<f64> = correction.residual_gradients.iter().map(norm).collect();
         let active: Vec<usize> = (0..norms.len()).filter(|&j| norms[j] > 0.0).collect();
+        check_difference(active.iter().flat_map(|&j| &path[j]), step, 1)?;
         let probes: Vec<_> = active
             .iter()
             .flat_map(|&j| {

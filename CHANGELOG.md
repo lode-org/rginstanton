@@ -41,6 +41,10 @@ This release takes a harmonic bath out of the rate. The new interface is Rust on
 - `thermal_instanton_start` records the period of the orbit at the energy it records. It joined a harmonic dwell to straight links between the images, and wrote the requested period on an orbit of another one: 31.4 for 49.5 on the double well `(x^2 - 1)^2 / 4` at a fifth of the crossover temperature, and 1 % off on a cubic well. The time now comes from the energies of the surface along the path, both turning points lie on the recorded energy, and the nodes are the places of that motion. Wells of one coordinate agree with the elliptic integrals to 3e-6 of the period.
 - `thermal_instanton_start` finds a start in valleys between a light and a heavy mass, where the search for the geodesic stopped. A straight valley turned by 30 degrees between the masses 1 and 1836 is one of them.
 - `fixed_energy_mep_seed` refuses a branch that begins below its next energy level. It took the point as the image of that level.
+- A Hessian step that is too short for the coordinates is an error. The displaced images were equal to the image itself, so the Hessians were zero and the rate was wrong without an error: with `image_hessian_step=1e-16` on a barrier 4 bohr from the origin it was too fast by a factor of 3.5 million, and with 1e-15 by a factor of 1.4.
+  - The step has to be at least 1e-11 times the largest Cartesian coordinate. From there on the error of `ln k` was below 5e-5 on that barrier, and it grows as the step gets shorter.
+  - The check covers `image_hessian_step` in Python, C and INI files, and in Rust `hqtst_rate_interpolated_hessian_with_step`, the other rates with a step, `cartesian_image_hessian`, `ward_cartesian_hessian`, `HessianDifferences` and the `hessian_step` of the ring and arc searches. `curvature_trace_gradients` takes a second difference and needs a step of at least 1e-6 times the largest coordinate.
+
 
 ## [0.9.1] - 2026-12-25
 

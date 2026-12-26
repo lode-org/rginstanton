@@ -35,7 +35,7 @@ use crate::checked;
 use crate::error::SaddleError;
 use crate::gaussian_segment::{GaussianSegment, exact_segment, require_symmetric, symmetrized};
 use crate::harmonic_reference::PotentialEvaluation;
-use crate::path_search::evaluate_points;
+use crate::path_search::{check_difference, evaluate_points};
 
 /// What the correction adds to the potential at one node.
 #[derive(Debug, Clone, PartialEq)]
@@ -242,6 +242,7 @@ impl ArcForceGradient {
         let steps = action.correction_steps(arc_duration);
         let mut coarse: Option<Vec<Array1<f64>>> = None;
         for _ in 0..=refinements {
+            check_difference(active.iter().flat_map(|&j| &q[j]), step, 1)?;
             let probes: Vec<_> = active
                 .iter()
                 .flat_map(|&j| {
@@ -673,6 +674,7 @@ mod tests {
         assert!(measure(&noisy, &options.with_force_tolerance(1e-2)).is_ok());
         for bad in [
             options.with_step(0.0),
+            options.with_step(1e-17),
             options.with_refinements(0),
             options.with_force_tolerance(f64::NAN),
         ] {

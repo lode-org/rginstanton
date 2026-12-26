@@ -56,6 +56,7 @@ use crate::eigensolve::exact_eigh;
 use crate::error::SaddleError;
 use crate::linalg::numerical_hvp;
 use crate::minmode::PointSurface;
+use crate::path_search::check_difference;
 use crate::rigid_motion::RigidMotion;
 use crate::sparse_hessian::lanczos_spectrum;
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
@@ -764,7 +765,10 @@ fn weighted_block<S: PointSurface>(
         direction[column] = masses.inv_sqrt_at(column);
         let product = match checked::hessian_vector(surface, cartesian, direction.view())? {
             Some(product) => product,
-            None => numerical_hvp(surface, cartesian, gradient, direction.view(), step, true)?,
+            None => {
+                check_difference(cartesian.iter(), step, 1)?;
+                numerical_hvp(surface, cartesian, gradient, direction.view(), step, true)?
+            }
         };
         if product.iter().any(|component| !component.is_finite()) {
             return Err(SaddleError::NonFinite("Hessian-vector product"));
@@ -953,11 +957,10 @@ pub fn cartesian_image_hessian<S: PointSurface>(
     cartesian: ArrayView1<f64>,
     step: f64,
 ) -> Result<Array2<f64>, SaddleError> {
-    if !step.is_finite() || step <= 0.0 || cartesian.is_empty() {
-        return Err(SaddleError::Invalid(
-            "a nonempty image and positive finite displacement are required".into(),
-        ));
+    if cartesian.is_empty() {
+        return Err(SaddleError::Invalid("a nonempty image is required".into()));
     }
+    check_difference(cartesian.iter(), step, 1)?;
     let dof = cartesian.len();
     let mut displacements = Array2::from_shape_fn((2 * dof, dof), |(_, j)| cartesian[j]);
     for column in 0..dof {

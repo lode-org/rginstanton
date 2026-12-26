@@ -82,7 +82,7 @@ use crate::exact_eigh;
 use crate::gaussian_segment::symmetric_part;
 use crate::harmonic_reference::PotentialEvaluation;
 use crate::learned_surface::require_covariance;
-use crate::path_search::{blocks, flat, stacked};
+use crate::path_search::{blocks, check_difference, flat, stacked};
 use crate::ring::RingAction;
 use crate::ring_fluctuations::{RingFluctuations, require_variance};
 use crate::ring_rate::{MetastableWell, phase_speed_slopes};
@@ -182,7 +182,8 @@ impl RateResponse {
 /// For the eigenvectors `u` of `W` with the eigenvalues `w` this is the sum of
 /// `w` times the second derivative of the gradient along `u`. It is taken from
 /// the gradients at `q`, `q + step u` and `q - step u`: its error falls with
-/// the square of `step`, and that of rounding grows with the inverse square.
+/// the square of `step`, and that of rounding grows with the inverse square. A
+/// `step` below a millionth of the largest coordinate is an error.
 pub fn curvature_trace_gradients<S: PointSurface + ?Sized>(
     surface: &S,
     points: ArrayView2<'_, f64>,
@@ -195,11 +196,7 @@ pub fn curvature_trace_gradients<S: PointSurface + ?Sized>(
             "{count} points of {d} coordinates need as many weights of their Hessians"
         )));
     }
-    if !(step > 0.0 && step.is_finite()) {
-        return Err(SaddleError::Invalid(
-            "the step of a curvature derivative must be positive and finite".into(),
-        ));
-    }
+    check_difference(points, step, 2)?;
     // The points themselves come first, then two for every direction.
     let mut asked: Vec<_> = points.rows().into_iter().map(|q| q.to_owned()).collect();
     let mut shares = Vec::new();

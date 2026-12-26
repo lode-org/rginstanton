@@ -1366,3 +1366,84 @@ fn rates_do_not_depend_on_the_unit_of_time() {
         }
     }
 }
+
+/// A difference of gradients over a step that the coordinates cannot resolve
+/// is zero, or noise.
+#[cfg(feature = "lineb-interpolated-hessian")]
+#[test]
+fn a_hessian_step_lost_in_rounding_is_an_error() {
+    use rginstanton::{
+        WardStencil, cartesian_image_hessian, hqtst_rate_interpolated_hessian_supports,
+        hqtst_rate_interpolated_hessian_with_step, hqtst_rate_ward_interpolated_hessian_supports,
+        ward_cartesian_hessian_with_symmetry,
+    };
+
+    /// An Eckart barrier across two harmonic modes, 4 from the origin.
+    struct Away;
+    impl PointSurface for Away {
+        fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+            let s = 1.0 / (x[0] - 4.0).cosh();
+            let gradient = vec![-2.0 * s * s * (x[0] - 4.0).tanh(), 2.0 * x[1], 4.0 * x[2]];
+            Ok((s * s + x[1] * x[1] + 2.0 * x[2] * x[2], gradient.into()))
+        }
+    }
+
+    let turn = 2.0_f64.acosh();
+    let masses = Masses::coordinates(Array1::from_elem(3, 1.0).view()).unwrap();
+    let mut seed = Array2::zeros((9, 3));
+    for i in 0..9 {
+        seed[(i, 0)] = 4.0 + turn * (i as f64 / 8.0 - 0.5);
+    }
+    let config = LinebConfig::new(1e-7, 1e-7);
+    let mut session = LinebSession::from_seed(&Away, config, masses.clone(), seed, 0.25).unwrap();
+    session.run(&Away, 5000).unwrap();
+    let path = session.path(&Away).unwrap();
+
+    let image = path.cartesian.row(0);
+    let all: Vec<_> = (0..9).collect();
+    let rates = |step| {
+        [
+            hqtst_rate_interpolated_hessian_with_step(&Away, &path, 32, step),
+            hqtst_rate_interpolated_hessian_supports(&Away, &path, 32, &all, Some(step), false)
+                .map(|(rate, _)| rate),
+            hqtst_rate_ward_interpolated_hessian_supports(
+                &Away,
+                &path,
+                32,
+                &all,
+                None,
+                Some(step),
+                WardStencil::Central,
+                false,
+            )
+            .map(|(rate, _)| rate),
+        ]
+    };
+    let expected = rates(1e-4)[0].as_ref().unwrap().log_rate_over_reactant;
+    for rate in rates(6e-11) {
+        assert!((rate.unwrap().log_rate_over_reactant - expected).abs() < 1e-3);
+    }
+    for step in [1e-11, 1e-15, 1e-17, 1e-300] {
+        let ward = ward_cartesian_hessian_with_symmetry(
+            &Away,
+            &masses,
+            image,
+            None,
+            step,
+            WardStencil::FivePointD5,
+            false,
+        );
+        let errors = rates(step)
+            .into_iter()
+            .map(|rate| rate.unwrap_err())
+            .chain([cartesian_image_hessian(&Away, image, step).unwrap_err()])
+            .chain([ward.unwrap_err()]);
+        for error in errors {
+            let text = error.to_string();
+            assert!(
+                text.contains(&format!("the step {step:e} of a Hessian")),
+                "{text}"
+            );
+        }
+    }
+}
