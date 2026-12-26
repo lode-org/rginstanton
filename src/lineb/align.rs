@@ -17,6 +17,7 @@ use crate::kabsch::kabsch_rotation;
 use crate::mass_metric::MassMetric;
 use crate::minmode::PointSurface;
 use crate::rigid_motion::{center, centre_of_mass, check_atom_masses};
+use rgsafemath_core::sincos_certified;
 
 /// Rigid placement that takes one image onto the reference orientation.
 #[derive(Clone, Copy, Debug)]
@@ -176,7 +177,7 @@ pub(crate) fn refuse_fixed_surface<S: PointSurface>(
     let axis = [2.0 / 7.0, 3.0 / 7.0, 6.0 / 7.0];
     let mut copies = Array2::zeros((2, x.len()));
     for (side, sign) in [1.0_f64, -1.0].into_iter().enumerate() {
-        let (sin, cos) = sign.sin_cos();
+        let (sin, cos) = sincos_certified(sign);
         for atom in 0..atoms {
             let r = [0, 1, 2].map(|k| x[3 * atom + k] - com[k]);
             let along: f64 = (0..3).map(|k| axis[k] * r[k]).sum();

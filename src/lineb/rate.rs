@@ -40,7 +40,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
 use ndarray::ArrayView2;
 use ndarray::{Array1, Array2, ArrayView1, s};
-use rgsafemath_core::{exp_certified, ln_certified};
+use rgsafemath_core::{cbrt_certified, exp_certified, ln_certified};
 
 use super::action::l2;
 use super::mass::Masses;
@@ -848,7 +848,7 @@ fn difference_step(path: &LinebPath<impl Sized>) -> Result<f64, SaddleError> {
                 .into(),
         ));
     }
-    Ok(length * f64::EPSILON.cbrt())
+    Ok(length * cbrt_certified(f64::EPSILON))
 }
 
 fn gauge_modes(beads: &Array2<f64>, masses: &Masses) -> Result<Vec<Array1<f64>>, SaddleError> {

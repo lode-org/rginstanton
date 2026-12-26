@@ -14,7 +14,7 @@
 use std::f64::consts::PI;
 
 use ndarray::{Array1, Array2, ArrayView2, s};
-use rgsafemath_core::{cospi_certified, ln_certified, sinpi_certified};
+use rgsafemath_core::{cospi_certified, ln_certified, pow_certified, sinpi_certified};
 
 use super::numeric::{dot, norm};
 use crate::error::SaddleError;
@@ -108,7 +108,7 @@ impl Saddle {
             return Ok(None);
         }
         let stages = (ln_certified(ratio) / ln_certified(STAGE)).ceil().max(1.0);
-        let frequency = |stage: f64| unstable / ratio.powf(stage / stages);
+        let frequency = |stage: f64| unstable / pow_certified(ratio, stage / stages);
         let mut last = frequency(1.0);
         let mut series = self.first(last, surface)?;
         let mut energies = Array1::zeros(TIMES);

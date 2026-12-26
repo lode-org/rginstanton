@@ -13,8 +13,8 @@
 use crate::error::SaddleError;
 use crate::lineb::LinebPath;
 use rgsafemath_core::{
-    exact_sum_f64, exp_certified, ln_certified, log_add_exp_certified, log_sinh_positive, log1mexp,
-    sincospi_certified, sinpi_certified,
+    asinh_certified, exact_sum_f64, exp_certified, ln_certified, log_add_exp_certified,
+    log_sinh_positive, log1mexp, pow_certified, sin_certified, sincospi_certified, sinpi_certified,
 };
 
 /// Exact two-moment Abel–Dunham sextic perturbation ratio canceling `(17 a_4² + 20 a_6)`:
@@ -295,15 +295,15 @@ fn deep_tunnelling_endpoint_tail_moments(
     } else {
         let sx = x.sqrt();
         let omx = g0_sq / g1_sq;
-        let f_tau = (sx / omx.sqrt()).asinh() / sx;
+        let f_tau = asinh_certified(sx / omx.sqrt()) / sx;
         let f_w = (1.0 - omx * f_tau) / x;
         let f_i3 = (2.0 - 3.0 * omx * f_w) / (4.0 * x);
         (f_tau, f_w, f_i3)
     };
     let sqrt_2 = std::f64::consts::SQRT_2;
     let dtau_tail = (2.0 * end_energy_gap).sqrt() / g1 * f_tau;
-    let dw_tail = sqrt_2 * end_energy_gap.powf(1.5) / g1 * f_w;
-    let di3_tail = 2.0 * sqrt_2 * end_energy_gap.powf(2.5) / g1 * f_i3;
+    let dw_tail = sqrt_2 * pow_certified(end_energy_gap, 1.5) / g1 * f_w;
+    let di3_tail = 2.0 * sqrt_2 * pow_certified(end_energy_gap, 2.5) / g1 * f_i3;
     if !(dw_tail.is_finite() && dtau_tail.is_finite() && di3_tail.is_finite()) {
         return Err(SaddleError::NonFinite("endpoint tail"));
     }
@@ -561,7 +561,7 @@ fn factor(input: &GoswamiInput, path: Option<PathDefect>) -> Result<GoswamiFacto
     let s0_corr_over_hbar = bounce_action_corrected / input.hbar;
     let b0 = 0.5 * s0_corr_over_hbar + alpha_e;
     let d1 = 1.0 - 2.0 * eta_shape;
-    let zero_tol = f64::EPSILON.powf(0.75);
+    let zero_tol = pow_certified(f64::EPSILON, 0.75);
     // (1 − r)/(1 + r) without the cancellation of 1 − r at the top.
     let zeta = delta_e_top / delta_v_barrier / ((1.0 + r) * (1.0 + r));
 
@@ -630,7 +630,7 @@ fn factor(input: &GoswamiInput, path: Option<PathDefect>) -> Result<GoswamiFacto
                 // Thin-barrier analytic continuation: cosh(½ √(4 b_0² − π²))
                 // becomes cos(½ √(π² − 4 b_0²)) when 4 b_0² < π². The sine of the
                 // complement keeps its digits as b_0 → 0, where the cosine cancels.
-                let c = (2.0 * b0 * b0 / (std::f64::consts::PI + (-disc).sqrt())).sin();
+                let c = sin_certified(2.0 * b0 * b0 / (std::f64::consts::PI + (-disc).sqrt()));
                 if c <= 0.0 {
                     return Err(SaddleError::Invalid(
                         "thin-barrier Eckart continuation encountered non-positive cosine".into(),

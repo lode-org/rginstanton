@@ -22,6 +22,7 @@ use crate::checked;
 use crate::error::SaddleError;
 use crate::harmonic_reference::PotentialEvaluation;
 use crate::path_search::{PathSurface, evaluate_points};
+use rgsafemath_core::hypot_certified;
 
 /// Scales and limits of one zero-energy search.
 #[derive(Debug, Clone, PartialEq)]
@@ -367,7 +368,7 @@ fn frame_norm(
 ) -> Result<f64, SaddleError> {
     let path = &state.path;
     let residual = &state.evaluation.residual;
-    let mut merit = hypot(
+    let mut merit = hypot_certified(
         state.evaluation.momentum_residual / options.momentum_tolerance,
         state.evaluation.radius_residual / options.radius_tolerance,
     );
@@ -388,11 +389,11 @@ fn frame_norm(
         };
         let along = dot(residual[j].view(), tangent.view());
         let transverse = &residual[j] - &(&tangent * along);
-        merit = hypot(
+        merit = hypot_certified(
             merit,
             stable_norm(transverse.view()) / options.force_tolerance,
         );
-        merit = hypot(
+        merit = hypot_certified(
             merit,
             along / (options.mesh_stiffness * options.mesh_tolerance),
         );
@@ -401,18 +402,14 @@ fn frame_norm(
     let tangent = normalize(&chord)?;
     let along = dot(residual[path.len() - 1].view(), tangent.view());
     let transverse = &residual[path.len() - 1] - &(&tangent * along);
-    merit = hypot(
+    merit = hypot_certified(
         merit,
         stable_norm(transverse.view()) / options.force_tolerance,
     );
     if include_turning_energy {
-        merit = hypot(merit, along * norm(chord.view()) / options.energy_tolerance);
+        merit = hypot_certified(merit, along * norm(chord.view()) / options.energy_tolerance);
     }
     Ok(merit)
-}
-
-fn hypot(left: f64, right: f64) -> f64 {
-    left.hypot(right)
 }
 
 fn normalize(vector: &Array1<f64>) -> Result<Array1<f64>, SaddleError> {

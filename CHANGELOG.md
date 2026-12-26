@@ -42,6 +42,7 @@ Its version is 0.10.0 and not 0.9.2, because `log_rate` of `RingRate` and `ArcRa
 - The rules `GaussLegendre` and `GaussJacobi` of `TurningQuadratureRule` take their nodes and weights from the pure-Rust module `rules` of `gauss-jacobi-quad` 0.6.1, which rounds each number once. On two model barriers with 4 to 512 nodes, the actions and periods from them change by at most 1.3e-15, and the Goswami factors by at most 8e-14. The default rule keeps all its digits.
 - Every run-time call of `exp`, `ln`, `exp_m1`, `ln_1p` and `acos` goes to `rgsafemath-core`. Its results have the same bits on every CPU, while those of the system `libm` depend on whether the CPU has fused multiply-add. Results can change in their last digits.
 - Sines and cosines of a multiple of pi come from the half-turn kernels of `rgsafemath-core`, which reduce the angle without rounding: the turning-point quadratures of `goswami` and the cosine series of the start near the crossover temperature.
+- Sine, cosine and tangent of an angle in radians, the hyperbolic functions, powers, hypotenuses and cube roots come from `rgsafemath-core` 0.14. With them the run time calls no other elementary function of the platform than the two that round the scale of a closed chain to a power of two.
 - The Euclidean norms of paths and forces come from `rgmin::vecops`, which compensates the rounding of the sum. The four private copies are gone.
 - The feature `gjp-native` no longer does anything. It selected the Fortran library for the same two rules, and it stays so that a build that names it still works.
 
@@ -106,7 +107,7 @@ This release starts a thermal search without a guess for the path, and places an
 
 ### Changed
 
-- The crate needs `rgsaddle` 3.2, `rgmin` 2.2.1 and `rgsafemath-core` 0.12.
+- The crate needs `rgsaddle` 3.2, `rgmin` 2.2.1 and `rgsafemath-core` 0.14.
 - `fixed_energy_mep_seed` finds the images of its branches with about ten surface calls each, where it took about eighty. The first step of an energy slice is the one a straight slope needs, and the crossing is the root of `rgmin::root::brent`. Where the straight line to the next level reaches it, the image is the same to rounding error. Where a valley bends, a branch turns at other points.
 
 ### Fixed

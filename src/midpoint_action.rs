@@ -21,6 +21,7 @@ use ndarray::{ArrayView1, ArrayView2};
 use crate::error::SaddleError;
 use crate::exact_eigh;
 use crate::exact_segment;
+use rgsafemath_core::{tan_certified, tanh_certified};
 
 /// Action of the frozen quadratic between ends separated by `displacement`.
 ///
@@ -65,9 +66,9 @@ pub fn midpoint_taylor_action(
             (kinetic, affine)
         } else {
             let half = if lambda > 0.0 {
-                (x / 2.0).tanh()
+                tanh_certified(x / 2.0)
             } else {
-                (x / 2.0).tan()
+                tan_certified(x / 2.0)
             };
             let kinetic = lambda.abs().sqrt() / (4.0 * half);
             let affine = duration * (2.0 * half / x - 1.0) / (2.0 * lambda);

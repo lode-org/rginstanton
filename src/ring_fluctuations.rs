@@ -60,6 +60,7 @@ use crate::path_search::{blocks, flat, norm};
 use crate::rigid_motion::{RigidMotion, RigidOrbit};
 use crate::ring::{RingAction, RingClosure};
 use crate::segment_chain::{magnitude, require_reduced_planck};
+use rgsafemath_core::{hypot_certified, sin_certified};
 
 /// A loop with the planes that hold its kept directions.
 #[derive(Debug, Clone)]
@@ -136,7 +137,7 @@ impl RingSpread {
         self.orbit
             .iter()
             .zip(&self.thermal)
-            .map(|(orbit, thermal)| orbit.hypot(*thermal))
+            .map(|(orbit, thermal)| hypot_certified(*orbit, *thermal))
             .collect()
     }
 }
@@ -240,7 +241,7 @@ impl RingFluctuations {
             .fold(0.0, f64::max);
         let total = self.held.planes.nrows();
         // No symmetry of a ring puts this vector across the direction.
-        let seed = Array2::from_shape_fn((total, 1), |(i, _)| (1.0 + 2.4 * i as f64).sin());
+        let seed = Array2::from_shape_fn((total, 1), |(i, _)| sin_certified(1.0 + 2.4 * i as f64));
         let inverse = ScaledInverse {
             chain: &chain,
             size,

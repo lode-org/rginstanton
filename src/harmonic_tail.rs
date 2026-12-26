@@ -29,7 +29,9 @@
 //! ```
 
 use ndarray::{Array1, ArrayView1, ArrayView2};
-use rgsafemath_core::{exp_certified, ln_certified, log_add_exp_certified, log_sinh_positive};
+use rgsafemath_core::{
+    exp_certified, ln_certified, log_add_exp_certified, log_sinh_positive, tanh_certified,
+};
 
 use crate::error::SaddleError;
 use crate::gaussian_segment::NormalModes;
@@ -127,7 +129,7 @@ impl HarmonicTurningTail {
                     "unresolved harmonic tail duration".into(),
                 ));
             }
-            let tangent = x.tanh();
+            let tangent = tanh_certified(x);
             let log_sech = log_sech(x);
             momentum[i] = omega * tangent * modal[i];
             turn[i] = exp_certified(log_sech) * modal[i];

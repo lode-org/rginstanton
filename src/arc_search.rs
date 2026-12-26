@@ -59,6 +59,7 @@
 //! ```
 
 use ndarray::{Array1, Array2};
+use rgsafemath_core::blue_norm2;
 
 use crate::arc_newton::{ArcDuration, constrained_step, index_one_kernel};
 use crate::arc_tail::{ArcQuadrature, ArcTailAction, ArcTailEvaluation};
@@ -655,9 +656,11 @@ impl<'a, S: PathSurface + ?Sized> Search<'a, S> {
             ArcDuration::Free => residuals.energy / options.energy_tolerance,
             ArcDuration::Fixed => 0.0,
         };
-        force
-            .hypot(energy)
-            .hypot(residuals.constraint / options.constraint_tolerance)
+        blue_norm2(&[
+            force,
+            energy,
+            residuals.constraint / options.constraint_tolerance,
+        ])
     }
 
     /// Whether the action changed as the quadratic model of `state` said. A

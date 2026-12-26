@@ -5,6 +5,7 @@ use crate::exact_eigh;
 use ndarray::Array2;
 use ndarray::{Array1, ArrayView1};
 use rgmin::vecops::axpy;
+use rgsafemath_core::sin_certified;
 const DOT_CHUNK: usize = 4096;
 const DOT_SERIAL_BELOW: usize = 65536;
 /// Below [`DOT_SERIAL_BELOW`] the sum is one serial pass. At that length
@@ -219,7 +220,7 @@ fn lanczos_start(n: usize) -> Array1<f64> {
     }
     for i in 0..n {
         let t = (i as f64) * 0.618_033_988_749_894_9 + 0.125;
-        v[i] = t.sin();
+        v[i] = sin_certified(t);
     }
     let scale = fixed_dot(v.view(), v.view()).sqrt();
     if scale > 0.0 {

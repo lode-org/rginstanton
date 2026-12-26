@@ -43,7 +43,9 @@
 //! links of the mesh.
 
 use ndarray::{Array, Array1, Array2, ArrayView2, Axis, Dimension, s};
-use rgsafemath_core::{exact_sum_f64, ln_certified};
+use rgsafemath_core::{
+    exact_sum_f64, ln_certified, pow_certified, sin_certified, sinh_certified, tanh_certified,
+};
 
 use crate::cyclic_chain::CyclicChain;
 use crate::error::SaddleError;
@@ -162,7 +164,11 @@ fn stretch(z: f64) -> f64 {
     if half < 1e-4 {
         return 1.0 + z / 12.0;
     }
-    let part = if z > 0.0 { half.sinh() } else { half.sin() };
+    let part = if z > 0.0 {
+        sinh_certified(half)
+    } else {
+        sin_certified(half)
+    };
     (part / half).powi(2)
 }
 
@@ -210,7 +216,7 @@ impl ContinuousLoop<'_> {
         let rate = power * (q.dot(&well.dot(q)) / q.dot(q)).sqrt();
         // An end in the well itself has no rate and leaves nothing out.
         if rate > 0.0 {
-            (0.5 * rate * step).tanh() / rate
+            tanh_certified(0.5 * rate * step) / rate
         } else {
             0.0
         }
@@ -608,7 +614,7 @@ impl ContinuousLoop<'_> {
         let error = mesh + beside_size * (1.0 + 2.0 * beside_size);
         if error > LARGEST_ERROR {
             let advice = if mesh > 0.5 * error {
-                let factor = (2.0 * mesh / LARGEST_ERROR).powf(0.25).clamp(1.0, 2.0);
+                let factor = pow_certified(2.0 * mesh / LARGEST_ERROR, 0.25).clamp(1.0, 2.0);
                 format!("use about {:.0} links", (links as f64 * factor).ceil())
             } else {
                 "use a longer arc, which ends closer to the well".into()

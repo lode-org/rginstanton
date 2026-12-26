@@ -33,7 +33,7 @@
 
 use ndarray::{Array1, Array2, ArrayView2};
 use rgsafemath_core::{
-    blue_norm2, exp_certified, expm1_certified, ln_certified, log_sinh_positive,
+    blue_norm2, exp_certified, expm1_certified, ln_certified, log_sinh_positive, sincos_certified,
 };
 
 use crate::error::SaddleError;
@@ -205,8 +205,9 @@ pub fn exact_segment(
             a[i] = frequency * (1.0 + exp_certified(-2.0 * x)) / denominator;
             ln_certified(frequency) - log_sinh_positive(x)
         } else {
-            a[i] = frequency * x.cos() / x.sin();
-            ln_certified(frequency) - ln_certified(x.sin())
+            let (sine, cosine) = sincos_certified(x);
+            a[i] = frequency * cosine / sine;
+            ln_certified(frequency) - ln_certified(sine)
         };
         l[i] = exp_certified(log_l);
         if !(a[i].is_finite() && log_l.is_finite() && l[i].is_finite()) {

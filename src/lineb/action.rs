@@ -41,6 +41,7 @@ use crate::minmode::PointSurface;
 use crate::projection::{ProjectionKind, force_perp};
 use crate::spring::SpringKind;
 use crate::tangent::{TangentKind, compute_tangent};
+use rgsafemath_core::hypot_certified;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum EndpointRestraint {
@@ -310,7 +311,7 @@ fn assemble_with(
 
 /// `σ_w(Δ)` and `dσ_w/dΔ`.
 fn momentum(gap: f64, width: f64) -> Result<(f64, f64), SaddleError> {
-    let root = gap.hypot(width);
+    let root = hypot_certified(gap, width);
     // `Δ + √(Δ² + w²)` cancels for `Δ < 0`; `w² / (√(Δ² + w²) − Δ)` does not.
     let inner = if gap >= 0.0 {
         gap + root

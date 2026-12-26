@@ -39,7 +39,7 @@
 //! ```
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
-use rgsafemath_core::{ln_certified, sinhc_pair_certified};
+use rgsafemath_core::{ln_certified, sin_certified, sinhc_pair_certified};
 
 use crate::error::SaddleError;
 use crate::exact_eigh;
@@ -120,7 +120,7 @@ pub fn frequency_fitted_kinetic(
                 ));
             }
             if x > 0.0 {
-                ratio = x / x.sin();
+                ratio = x / sin_certified(x);
             }
             caustic = caustic.min(std::f64::consts::PI - 2.0 * x);
         } else if x > 0.0 {
