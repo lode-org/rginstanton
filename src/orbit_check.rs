@@ -137,7 +137,6 @@ mod tests {
         assert!(require_orbit(&[1.0], &still, 0.0).is_err());
         assert!(require_orbit(&[1.0, f64::NAN], &still, 0.0).is_err());
         assert!(require_orbit(&[1.0, 1.0], &still, f64::NAN).is_err());
-        // Nothing climbs out of a well at the height of the path.
         assert!(require_orbit(&[1.0, 1.0], &still, 1.0).is_err());
         assert_eq!(require_orbit(&[1.0, 1.0], &still, 0.0).unwrap(), 0.0);
     }

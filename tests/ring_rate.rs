@@ -153,7 +153,6 @@ fn tilted_ring(nodes: usize, shape: [f64; 2]) -> (f64, Result<RingRate, SaddleEr
 /// `exp(-26.897)`, from the elliptic integrals of the well.
 #[test]
 fn a_ring_that_its_mesh_holds_has_no_rate() {
-    // Their rates were exp(-22.06), exp(-25.02) and exp(-27.08).
     let starts = [
         ([1.8, 4.0], 1.238),
         ([0.7, 2.0], 1.381),
@@ -199,7 +198,6 @@ fn an_arc_that_its_mesh_holds_has_no_rate() {
         let state = found.state;
         state.rate(&action, &hessians(&state.path, &Tilted), None, None)
     };
-    // Their rates were exp(-25.58) and exp(-21.71).
     for shape in [[1.6, 3.0], [1.8, 4.0]] {
         let error = rate(17, shape).unwrap_err().to_string();
         assert!(error.contains("use more links"), "{error}");

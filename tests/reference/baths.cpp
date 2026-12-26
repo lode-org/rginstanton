@@ -124,9 +124,6 @@ int main()
     ring.betaN = .25;
     ring.beads = {Vector::Constant(1, 0.), Vector::Constant(1, .5),
                   Vector::Constant(1, 0.), Vector::Constant(1, -.5)};
-    Matrix axes(4, 4);
-    axes << 1, 0, 1, 0, 0, 1, 0, 1, -1, 0, 1, 0, 0, -1, 0, 1;
-    // Columns are not yet normalized; the construction below replaces this.
     Vector phase(4), unstable(4), even(4), odd(4);
     phase << 1, 0, -1, 0;
     unstable << 0, 1, 0, -1;

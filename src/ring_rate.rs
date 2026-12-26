@@ -333,7 +333,6 @@ impl MetastableWell {
         momenta: &[[Array1<f64>; 2]],
     ) -> Result<f64, SaddleError> {
         let links = momenta.len();
-        // The two halves of a reflected ring have the same nodes.
         let nodes = 0..ring.nodes();
         let mean = |j: usize| (&momenta[j][0] + &momenta[(j + links - 1) % links][1]) * 0.5;
         let potential: Vec<_> = native[nodes.clone()].iter().map(|at| at.energy).collect();

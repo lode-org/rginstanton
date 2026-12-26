@@ -889,7 +889,6 @@ fn a_stiff_bath_keeps_the_digits_of_a_partial_basis() {
     // the two responses whose difference it is.
     let n = 8;
     for scale in [1.0, 1e4, 1e8] {
-        // A Householder reflection carries the eigenvectors.
         let mirror = Array1::from_shape_fn(n, |row| 0.3 + weyl(row as u64 + 1));
         let norm = mirror.dot(&mirror);
         let modes = Array2::from_shape_fn((n, n), |(row, column)| {
@@ -949,7 +948,6 @@ fn a_basis_from_one_gram_schmidt_pass_is_accepted() {
         let action = stiffness.dot(&basis);
         bound_response(coupling, basis.clone(), action.clone(), 0.3, 0.5).unwrap();
         accepted += 1;
-        // An error a thousand times larger is still refused.
         let mut tilted = basis;
         let slope = 1e-9 * &tilted.column(0);
         tilted.column_mut(1).scaled_add(1.0, &slope);
@@ -1215,7 +1213,6 @@ fn damped_spreads(
     let well = MetastableWell::new(minimum, RigidMotion::Held, rings::HBAR).unwrap();
     let explicit = well.require_orbit(&ring, &state.path, &state.native);
 
-    // The same ring in `x` alone.
     let whole = ring.ring(&state.path).unwrap();
     let x: Vec<f64> = whole.iter().map(|node| node[0]).collect();
     let beads = x.len();
