@@ -420,6 +420,29 @@ fn a_modest_force_factor_on_a_coarse_arc_has_no_rate() {
     assert!(error.contains("do not match the energies"), "{error}");
 }
 
+/// The right forces on a ring of 12 nodes. The fit over the links is 1.32 and
+/// that over every second link 6.95: both track the energy and are outside the
+/// limit, but the links are too long to tell the scale. The rate is right.
+#[test]
+fn right_forces_on_a_coarse_ring_are_not_a_wrong_unit() {
+    let free = array![[0.0]];
+    let kind = ReferenceDiscretization::default();
+    let ring = RingAction::new(free.view(), kind, PERIOD, 12, RingClosure::Reflected).unwrap();
+    let start: Vec<_> = times(&ring)
+        .into_iter()
+        .map(|t| array![bounce(t)])
+        .collect();
+    let state = relaxed_within(&ring, &start, None, &Cubic, 1e-9);
+    let minimum = stationary(array![0.0], &Cubic);
+    let well = MetastableWell::new(minimum, RigidMotion::Held, HBAR).unwrap();
+    let bent = hessians(&state.path, &Cubic);
+    let rate = well
+        .ring_rate(&ring, &state.path, &state.native, &bent)
+        .unwrap();
+    let error = (rate.log_rate - cubic_rate()).abs();
+    assert!(error < rate.log_rate_error, "{rate:?}");
+}
+
 /// A short wave whose gradient is the derivative of the energy. On 32 nodes of
 /// the bounce the fit of the work does not track the barrier, and that used to
 /// be reported as a wrong unit.

@@ -121,8 +121,13 @@ pub(crate) fn refuse_wrong_forces(
     }
 }
 
-/// The scale of the forces, when the links and every second link both put it
-/// outside the limit. A fit that does not track the energy is left out.
+/// The scale of the forces, when every fit that tracks the energy puts it
+/// outside the limit, on one side. The work on every second link misses the
+/// energy by four times as much as on the links, so the fit over the links can
+/// be off by a third of the difference of the two fits, and all of that range
+/// has to be outside. A path whose fit over the links does not track the energy
+/// passes. Where only the fit over every second link does not, the fit over the
+/// links decides alone.
 fn wrong_force_scale(path: &[Array1<f64>], native: &[PotentialEvaluation]) -> Option<f64> {
     let fit = |stride: usize| {
         let nodes: Vec<_> = path.iter().zip(native).step_by(stride).collect();
@@ -153,7 +158,8 @@ fn wrong_force_scale(path: &[Array1<f64>], native: &[PotentialEvaluation]) -> Op
         return None;
     }
     let (low, high) = if coarse_left <= LARGEST_FIT_LEFTOVER {
-        (fine.min(coarse), fine.max(coarse))
+        let error = (fine - coarse).abs() / 3.0;
+        ((fine - error).min(coarse), (fine + error).max(coarse))
     } else {
         (fine, fine)
     };
