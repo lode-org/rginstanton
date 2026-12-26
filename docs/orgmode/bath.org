@@ -90,3 +90,16 @@ grows.
 =log_rate_sensitivity= takes a stationary ring, the derivatives of its rate and a
 kernel. It returns the largest change of $\ln k$, to first order, for any kernel
 between the two bounds. When it is too large, add vectors to the basis.
+
+It refuses a ring that is no orbit, as the rates of
+[[file:thermal.org][Instantons at a fixed temperature]] do, and
+=RingSample::require_orbit= is that check alone. An orbit keeps the energy of the
+system and the bath together. The energy of the system alone, $V - p^2 / 2$,
+changes along a good ring by what goes into the bath and comes back. On a double
+well with a friction of 1, at 0.4 of the crossover temperature and with 32 nodes
+on half a ring, it changes by 0.75 of the height that the ring climbs, and the
+limit is 0.6. With the bath it changes by 0.009.
+
+The check gets the energy of the bath from its kernel, as the work of the forces
+of the kernel along the ring. You give the energy of the surface at each bead,
+with the bath where =BathPotential= says.

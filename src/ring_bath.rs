@@ -34,7 +34,7 @@
 //! pseudoinverse of a ring that was already converged. It does not build
 //! those weights again.
 
-use ndarray::{Array1, Array2, Axis};
+use ndarray::{Array1, Array2, Axis, s};
 
 use crate::bath_response::{
     BathFactor, bound_response, finite_matrix, finite_vector, invalid, shape,
@@ -42,6 +42,7 @@ use crate::bath_response::{
 use crate::error::SaddleError;
 use crate::exact_eigh;
 use crate::gaussian_segment::{frobenius, from_modes, symmetrized};
+use crate::orbit_check::require_orbit;
 use rgmin::vecops::{dot, gemm, gemv};
 use rgsaddle::relative_zero_tolerance;
 use rgsafemath_core::{cospi_certified, sinpi_certified, sum2};
@@ -108,14 +109,22 @@ impl BathKernel {
     }
 }
 
-/// Bead positions of one ring, and the reactant when the kernel needs it.
+/// One stationary ring, and the reactant when the kernel needs it.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct RingSample {
-    /// Bead coordinates, one vector per bead.
+    /// Mass-weighted coordinates of the beads of the whole ring.
     pub beads: Vec<Array1<f64>>,
+    /// Energy of the surface at each bead, without the kernel. The bath is
+    /// where [`BathKernel::potential`] says: relaxed at that bead, or held at
+    /// the reactant.
+    pub energies: Vec<f64>,
+    /// Energy of the surface in the well.
+    pub well_energy: f64,
     /// `beta_N = beta / N`, as in [`matsubara_shifts`].
     pub beta_n: f64,
+    /// Reduced Planck constant.
+    pub hbar: f64,
     /// Reactant coordinate. A frozen kernel needs it. It comes with
     /// [`Self::reactant_hessian`]: one without the other is an error.
     pub reactant: Option<Array1<f64>>,
@@ -125,28 +134,75 @@ pub struct RingSample {
 
 impl RingSample {
     /// A ring with no reactant reference.
-    pub fn new(beads: Vec<Array1<f64>>, beta_n: f64) -> Result<Self, SaddleError> {
-        if beads.len() < 4 || !beta_n.is_finite() || beta_n <= 0.0 {
-            return Err(invalid(
-                "at least four beads and a positive beta_N are required",
-            ));
-        }
-        let dimension = beads[0].len();
-        if dimension == 0 {
-            return Err(shape("a bead must have a dimension"));
-        }
-        for bead in &beads {
-            if bead.len() != dimension {
-                return Err(shape("every bead must have one dimension"));
-            }
-            finite_vector("bead", bead)?;
-        }
-        Ok(Self {
+    pub fn new(
+        beads: Vec<Array1<f64>>,
+        energies: Vec<f64>,
+        well_energy: f64,
+        beta_n: f64,
+        hbar: f64,
+    ) -> Result<Self, SaddleError> {
+        let sample = Self {
             beads,
+            energies,
+            well_energy,
             beta_n,
+            hbar,
             reactant: None,
             reactant_hessian: None,
-        })
+        };
+        let dimension = sample.beads.first().map_or(0, Array1::len);
+        displacements(&sample, dimension)?;
+        Ok(sample)
+    }
+
+    /// Refuse a ring that is no orbit of the surface with its bath, because
+    /// its links are too long for the motion ([`require_orbit`]).
+    ///
+    /// An orbit keeps the energy of the system and the bath together, and not
+    /// `V - p^2 / 2` alone, which changes along a good ring by the energy that
+    /// goes into the bath and comes back. That energy is the work of the
+    /// forces `K x` of the kernel along the ring, here at the midpoint of its
+    /// bounds. The work leaves a constant open, so the height that the ring
+    /// climbs is the one of the surface with the bath relaxed at each bead.
+    ///
+    /// The result is the change of the energy over that height. It is close to
+    /// [`RingRate::energy_spread`](crate::RingRate::energy_spread) of the same
+    /// ring with every oscillator of the bath as a coordinate, and falls with
+    /// the square of the time step.
+    pub fn require_orbit(&self, kernel: &BathKernel) -> Result<f64, SaddleError> {
+        let beads = self.beads.len();
+        let blocks = kernel.midpoint();
+        let dimension = require_blocks(&blocks, beads)?;
+        let displacement = displacements(self, dimension)?;
+        let force = gemv(ring_matrix(&blocks, beads)?.view(), displacement.view());
+        let at = |bead: usize| s![bead * dimension..(bead + 1) * dimension];
+        let mut energies = self.energies.clone();
+        let mut work = 0.0;
+        for (bead, energy) in energies.iter_mut().enumerate().skip(1) {
+            let step = &self.beads[bead] - &self.beads[bead - 1];
+            let pull = &force.slice(at(bead)) + &force.slice(at(bead - 1));
+            work += 0.5 * dot(step.view(), pull.view());
+            *energy += work;
+        }
+        let highest =
+            |values: &mut dyn Iterator<Item = f64>| values.fold(f64::NEG_INFINITY, f64::max);
+        // The block at zero frequency takes a frozen bath to a relaxed one. It
+        // is zero when the bath is relaxed already.
+        let climbed = highest(&mut (0..beads).map(|bead| {
+            let moved = displacement.slice(at(bead));
+            self.energies[bead] + 0.5 * dot(moved, gemv(blocks[0].view(), moved).view())
+        }));
+        let open = climbed - highest(&mut energies.iter().copied());
+        for energy in &mut energies {
+            *energy += open;
+        }
+        let twice = 2.0 * self.beta_n * self.hbar;
+        let momenta: Vec<_> = (0..beads)
+            .map(|bead| {
+                (&self.beads[(bead + 1) % beads] - &self.beads[(bead + beads - 1) % beads]) / twice
+            })
+            .collect();
+        require_orbit(&energies, &momenta, self.well_energy)
     }
 }
 
@@ -185,6 +241,8 @@ pub struct KernelSensitivity {
     pub mode_weights: Vec<Array2<f64>>,
     /// Largest `|d ln k|` inside the Loewner box of the kernel.
     pub half_width: f64,
+    /// [`RingSample::require_orbit`] of the ring.
+    pub energy_spread: f64,
     /// Environment action on the lower kernel.
     pub action_lower: f64,
     /// Environment action on the upper kernel.
@@ -407,9 +465,18 @@ fn nuclear_norm(matrix: &Array2<f64>) -> Result<f64, SaddleError> {
 /// Bead displacements from the reactant, or from the origin without one.
 fn displacements(sample: &RingSample, dimension: usize) -> Result<Array1<f64>, SaddleError> {
     let beads = sample.beads.len();
-    if beads < 4 || !sample.beta_n.is_finite() || sample.beta_n <= 0.0 {
+    let positive = |value: f64| value > 0.0 && value.is_finite();
+    if beads < 4 || !positive(sample.beta_n) || !positive(sample.hbar) {
         return Err(invalid(
-            "at least four beads and a positive beta_N are required",
+            "at least four beads and a positive beta_N and hbar are required",
+        ));
+    }
+    if dimension == 0 {
+        return Err(shape("a bead must have a dimension"));
+    }
+    if sample.energies.len() != beads {
+        return Err(shape(
+            "a ring needs the energy of the surface at every bead",
         ));
     }
     if sample.reactant.is_some() != sample.reactant_hessian.is_some() {
@@ -442,6 +509,9 @@ fn displacements(sample: &RingSample, dimension: usize) -> Result<Array1<f64>, S
 }
 
 /// First-order sensitivity of `ln k` to a kernel error inside the bounds.
+///
+/// A ring that is no orbit has no rate, and [`RingSample::require_orbit`]
+/// refuses it here.
 pub fn log_rate_sensitivity(
     sample: &RingSample,
     weights: &RateWeights,
@@ -465,6 +535,7 @@ pub fn log_rate_sensitivity(
     }
     finite_matrix("pseudoinverse", &weights.pseudoinverse)?;
     finite_vector("rate channels", &weights.channels)?;
+    let energy_spread = sample.require_orbit(kernel)?;
     // The action adds -beta_N x x^T / 2 and the gradient (g x^T + x g^T) / 2.
     // Both are the symmetric part of one product.
     let mut left = displacement.mapv(|value| -0.5 * sample.beta_n * value);
@@ -520,6 +591,7 @@ pub fn log_rate_sensitivity(
         ring_weight,
         mode_weights,
         half_width,
+        energy_spread,
         action_lower,
         action_upper,
     })

@@ -1,14 +1,18 @@
 //! Closed forms, refusals and the discretized bath, beside the subspace bounds.
-use ndarray::{Array1, Array2, array};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array};
 use rginstanton::{
     BathKernel, BathModel, BathPotential, CyclicChain, DiscreteOscillators, HarmonicReference,
-    MemoryFriction, ParabolicBarrier, RateWeights, RingSample, bound_kernel, bound_response,
-    coordinate_gradient, coordinate_hessian, crossover_temperature, discretize_drude,
-    explicit_relaxed_kernel, harmonic_well_ratio, influence, log_escape_rate,
+    MemoryFriction, MetastableWell, ParabolicBarrier, PathSurface, PointSurface, RateWeights,
+    ReferenceDiscretization, RigidMotion, RingAction, RingClosure, RingSample, SaddleError,
+    bound_kernel, bound_response, coordinate_gradient, coordinate_hessian, crossover_temperature,
+    discretize_drude, explicit_relaxed_kernel, harmonic_well_ratio, influence, log_escape_rate,
     log_escape_rate_with_kernel, log_rate_sensitivity, matsubara_shifts, mode_weight,
-    oscillator_kernel, project_ring, ring_matrix, wolynes_factor,
+    oscillator_kernel, project_ring, require_orbit, ring_matrix, wolynes_factor,
 };
 use rgmin::small_eigen::symmetric_eigh;
+
+#[path = "common/rings.rs"]
+mod rings;
 
 fn barrier() -> ParabolicBarrier {
     ParabolicBarrier::new(1.0, 1.0, 2.0).unwrap()
@@ -990,6 +994,9 @@ fn the_kernel_frequencies_are_those_of_the_free_ring() {
     }
 }
 
+/// A level surface far above the well, on which any ring keeps its energy.
+const LEVEL: [f64; 1] = [1e9];
+
 /// `ln det` of a positive matrix.
 fn log_det(matrix: &Array2<f64>) -> f64 {
     let n = matrix.nrows();
@@ -1036,7 +1043,8 @@ fn the_sensitivity_is_the_derivative_of_the_logarithm_it_stands_for() {
                 channels[sites * (coordinate + 1) + bead] = gradient[bead * dimension + coordinate];
             }
         }
-        let mut sample = RingSample::new(positions.clone(), beta_n).unwrap();
+        let mut sample =
+            RingSample::new(positions.clone(), LEVEL.repeat(beads), 0.0, beta_n, 1.0).unwrap();
         let mut potential = BathPotential::Relaxed;
         let mut origin = Array1::zeros(dimension);
         if with_reactant {
@@ -1089,7 +1097,8 @@ fn a_reactant_needs_its_position_and_its_hessian() {
     let beads = 4;
     let blocks = vec![array![[1.0]]; beads / 2 + 1];
     let weights = RateWeights::new(Array1::zeros(2 * beads), Array2::eye(beads)).unwrap();
-    let sample = RingSample::new(vec![array![0.5]; beads], 0.2).unwrap();
+    let sample =
+        RingSample::new(vec![array![0.5]; beads], LEVEL.repeat(beads), 0.0, 0.2, 1.0).unwrap();
     let frozen = BathKernel::new(BathPotential::Frozen, blocks.clone(), blocks.clone()).unwrap();
     let relaxed = BathKernel::new(BathPotential::Relaxed, blocks.clone(), blocks).unwrap();
     assert!(log_rate_sensitivity(&sample, &weights, &relaxed).is_ok());
@@ -1100,4 +1109,186 @@ fn a_reactant_needs_its_position_and_its_hessian() {
     let mut hessian_only = sample;
     hessian_only.reactant_hessian = Some(Array2::eye(beads));
     assert!(log_rate_sensitivity(&hessian_only, &weights, &relaxed).is_err());
+}
+
+/// A tilted double well with its well at `x = 0`, and the oscillators of a
+/// Drude bath as coordinates `y`. The potential of the well is the one with the
+/// oscillators relaxed at `x`.
+struct Damped {
+    frequencies: Vec<f64>,
+    couplings: Vec<f64>,
+}
+
+impl Damped {
+    fn new() -> Self {
+        let bath = discretize_drude(1.0, 3.0, 4).unwrap();
+        let couplings = bath.coupling_squared.iter().map(|v| v.sqrt()).collect();
+        Self {
+            frequencies: bath.frequencies,
+            couplings,
+        }
+    }
+
+    /// Energy, slope and curvature of the well alone.
+    fn alone(x: f64) -> [f64; 3] {
+        let q = 1.0 - x;
+        let a = q * q - 1.0;
+        [
+            0.25 * a * a - 0.05 * (q * q * q / 3.0 - q + 2.0 / 3.0),
+            -(q - 0.05) * a,
+            3.0 * q * q - 1.0 - 0.1 * q,
+        ]
+    }
+
+    /// Frequencies and the pull of `x` on each oscillator.
+    fn modes(&self) -> impl Iterator<Item = (f64, f64)> + '_ {
+        self.frequencies
+            .iter()
+            .zip(&self.couplings)
+            .map(|(w, c)| (*w, c / w))
+    }
+}
+
+impl PointSurface for Damped {
+    fn eval(&self, x: ArrayView1<'_, f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let [mut energy, slope, _] = Self::alone(x[0]);
+        let mut gradient = Array1::zeros(x.len());
+        gradient[0] = slope;
+        for (index, (frequency, pull)) in self.modes().enumerate() {
+            let stretch = frequency * x[index + 1] + pull * x[0];
+            energy += 0.5 * stretch * stretch;
+            gradient[0] += pull * stretch;
+            gradient[index + 1] = frequency * stretch;
+        }
+        Ok((energy, gradient))
+    }
+}
+
+impl PathSurface for Damped {
+    fn search_hessians(&self, x: ArrayView2<'_, f64>) -> Result<Vec<Array2<f64>>, SaddleError> {
+        let hessian = |x: f64| {
+            let width = self.frequencies.len() + 1;
+            let mut hessian = Array2::zeros((width, width));
+            hessian[(0, 0)] = Self::alone(x)[2];
+            for (index, (frequency, pull)) in self.modes().enumerate() {
+                hessian[(0, 0)] += pull * pull;
+                hessian[(0, index + 1)] = pull * frequency;
+                hessian[(index + 1, 0)] = pull * frequency;
+                hessian[(index + 1, index + 1)] = frequency * frequency;
+            }
+            hessian
+        };
+        Ok(x.column(0).iter().map(|x| hessian(*x)).collect())
+    }
+}
+
+/// The stationary ring next to a pulse `height exp(-t^2 / 2 width^2)`: what the
+/// check says when every oscillator is a coordinate, when the bath is the
+/// kernel of `potential`, and when its energy is left out.
+fn damped_spreads(
+    nodes: usize,
+    duration: f64,
+    [height, width]: [f64; 2],
+    potential: BathPotential,
+) -> [Result<f64, SaddleError>; 3] {
+    let surface = Damped::new();
+    let count = surface.frequencies.len();
+    let free = Array2::zeros((count + 1, count + 1));
+    let kind = ReferenceDiscretization::default();
+    let closure = RingClosure::Reflected;
+    let ring = RingAction::new(free.view(), kind, duration, nodes, closure).unwrap();
+    let start: Vec<_> = rings::times(&ring)
+        .iter()
+        .map(|t| {
+            let x = height * (-0.5 * (t / width).powi(2)).exp();
+            let mut node = Array1::zeros(count + 1);
+            node[0] = x;
+            for (index, (frequency, pull)) in surface.modes().enumerate() {
+                let slowed = frequency * frequency + 0.5 / (width * width);
+                node[index + 1] = -pull * frequency / slowed * x;
+            }
+            node
+        })
+        .collect();
+    let state = rings::relaxed(&ring, &start, None, &surface);
+    let minimum = rings::stationary(Array1::zeros(count + 1), &surface);
+    let well = MetastableWell::new(minimum, RigidMotion::Held, rings::HBAR).unwrap();
+    let explicit = well.require_orbit(&ring, &state.path, &state.native);
+
+    // The same ring in `x` alone.
+    let whole = ring.ring(&state.path).unwrap();
+    let x: Vec<f64> = whole.iter().map(|node| node[0]).collect();
+    let beads = x.len();
+    let beta_n = ring.step() / rings::HBAR;
+    let squares: Array1<f64> = surface.frequencies.iter().map(|w| w * w).collect();
+    let stiffness = Array2::from_diag(&squares);
+    let coupling = Array2::from_shape_vec((count, 1), surface.couplings.clone()).unwrap();
+    let kernel = bound_kernel(
+        potential,
+        coupling,
+        Array2::eye(count),
+        stiffness,
+        0.9 * surface.frequencies[0].powi(2),
+        &matsubara_shifts(beads, beta_n, rings::HBAR).unwrap(),
+    )
+    .unwrap();
+    // Oscillators that stay at the reactant are stretched at every other `x`.
+    let stretch: f64 = match potential {
+        BathPotential::Frozen => surface.modes().map(|(_, pull)| pull * pull).sum(),
+        _ => 0.0,
+    };
+    let energies: Vec<f64> = x
+        .iter()
+        .map(|x| Damped::alone(*x)[0] + 0.5 * stretch * x * x)
+        .collect();
+    let bottom = Damped::alone(0.0)[0];
+    let positions = x.iter().map(|x| array![*x]).collect();
+    let mut sample =
+        RingSample::new(positions, energies.clone(), bottom, beta_n, rings::HBAR).unwrap();
+    let mut sites = beads;
+    if potential == BathPotential::Frozen {
+        sample.reactant = Some(array![0.0]);
+        sample.reactant_hessian = Some(Array2::eye(beads));
+        sites += 1;
+    }
+    let spread = sample.require_orbit(&kernel);
+    let weights = RateWeights::new(Array1::zeros(2 * sites), Array2::eye(beads)).unwrap();
+    let found = log_rate_sensitivity(&sample, &weights, &kernel);
+    assert_eq!(
+        spread.as_ref().ok(),
+        found.as_ref().ok().map(|found| &found.energy_spread)
+    );
+    let momenta: Vec<_> = (0..beads)
+        .map(|j| array![(x[(j + 1) % beads] - x[(j + beads - 1) % beads]) / (2.0 * ring.step())])
+        .collect();
+    let without = require_orbit(&energies, &momenta, bottom);
+    [explicit, spread, without]
+}
+
+#[test]
+fn a_ring_in_a_bath_is_an_orbit_with_the_energy_of_the_bath() {
+    for potential in [BathPotential::Relaxed, BathPotential::Frozen] {
+        let mut last = f64::INFINITY;
+        for nodes in [32, 64] {
+            let [explicit, spread, without] = damped_spreads(nodes, 24.0, [1.8, 3.0], potential);
+            let (explicit, spread) = (explicit.unwrap(), spread.unwrap());
+            assert!((spread / explicit - 1.0).abs() < 0.2, "{spread} {explicit}");
+            assert!(spread < 0.02 && last / spread > 3.0, "{spread}");
+            // The energy of `x` alone changes by most of the height.
+            let error = without.unwrap_err().to_string();
+            assert!(error.contains("no orbit"), "{potential:?}: {error}");
+            last = spread;
+        }
+    }
+}
+
+#[test]
+fn a_ring_in_a_bath_that_its_mesh_holds_is_refused() {
+    for potential in [BathPotential::Relaxed, BathPotential::Frozen] {
+        let [explicit, spread, _] = damped_spreads(16, 190.0, [1.4, 3.0], potential);
+        for found in [explicit, spread] {
+            let error = found.unwrap_err().to_string();
+            assert!(error.contains("use more links"), "{potential:?}: {error}");
+        }
+    }
 }

@@ -96,7 +96,12 @@ fn ring_bath_kernel() {
             .into_iter()
             .map(|&value| Array1::from_vec(vec![value]))
             .collect(),
+        // The reference has no energies. On a level surface far above the well
+        // the check for an orbit passes any ring.
+        vec![1e9; beads.nrows()],
+        0.0,
         values.number("sensitivity.beta"),
+        1.0,
     )
     .unwrap();
     let weights = RateWeights::new(

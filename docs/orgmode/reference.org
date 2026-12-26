@@ -96,6 +96,7 @@ These entry points are Rust only. [[file:bath.org][A ring coupled to a harmonic 
 | =discretize_drude=, =oscillator_kernel= | Replace a Drude bath by oscillators, and take their kernel. |
 | =matsubara_shifts=, =bound_kernel= | Bound the kernel of a bath at the frequencies of a ring, from products with its stiffness. |
 | =log_rate_sensitivity= | Bound the change of the logarithm of a ring rate inside those bounds. |
+| =RingSample::require_orbit= | Refuse a ring that is no orbit of the surface with its bath. |
 | =influence= | Take a Gaussian bath out of a quadratic action. |
 
 * Rates and their diagnostics
