@@ -135,8 +135,10 @@ pub struct ThermalInstantonStart {
     /// Stored nodes in the coordinates of the stationary points.
     pub nodes: Vec<Array1<f64>>,
     /// How many nodes follow the motion, which is what the default takes. A
-    /// search from a ring with fewer of them may find no orbit. None where up
-    /// to 16 times the usual number do not follow it.
+    /// search from a ring with fewer of them may find no orbit. The rate of
+    /// the orbit can take more, which
+    /// [`MetastableWell::ring_rate`](crate::MetastableWell::ring_rate) tells.
+    /// None where up to 16 times the usual number do not follow the motion.
     pub enough_nodes: Option<usize>,
     /// The largest change of the energy along [`Self::nodes`], over the height
     /// that they climb. A start with more than 0.6 is an error.

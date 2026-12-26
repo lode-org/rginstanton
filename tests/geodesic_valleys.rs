@@ -6,10 +6,14 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array};
 use rginstanton::{
-    MetastableWell, PathSurface, PointSurface, ReferenceDiscretization, RigidMotion, RingAction,
-    RingClosure, RingSearchOptions, SaddleError, StationaryPoint, ThermalInstantonStart,
-    ThermalStartOptions, exact_eigh, optimize_ring, thermal_instanton_start,
+    CyclicChain, MetastableWell, PathSurface, PointSurface, ReferenceDiscretization, RigidMotion,
+    RingAction, RingClosure, RingSearchOptions, SaddleError, StationaryPoint,
+    ThermalInstantonStart, ThermalStartOptions, exact_eigh, optimize_ring, thermal_instanton_start,
 };
+
+#[path = "common/rings.rs"]
+mod rings;
+use rings::planes;
 
 /// Potentials of two coordinates, with `c(s) = s^2 (1 - s) / 2` along a
 /// valley from the minimum at the origin.
@@ -201,10 +205,13 @@ impl Valley {
             .map(|node| self.hessian(node.view()))
             .collect();
         let well = MetastableWell::new(self.ends().0, RigidMotion::Held, 1.0).unwrap();
-        let rate = well
-            .ring_rate(&ring, &state.path, &state.native, &hessians)
+        well.require_orbit(&ring, &state.path, &state.native)
             .unwrap();
-        assert_eq!(rate.inertia.negative, 1);
+        let phase = planes(&RigidMotion::Held, &ring.ring(&state.path).unwrap(), true).unwrap();
+        let links = ring.fluctuation_links(&hessians).unwrap();
+        let chain = CyclicChain::new(&links, None, Some(phase.normals().view())).unwrap();
+        let signs = chain.determinant().inertia;
+        assert_eq!((signs.negative, signs.zero), (1, 0));
         state.evaluation.action
     }
 }
