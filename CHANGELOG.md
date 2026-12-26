@@ -41,6 +41,7 @@ Its version is 0.10.0 and not 0.9.2, because `log_rate` of `RingRate` and `ArcRa
 - `thermal_instanton_start` refuses a `ring_nodes` that is too small to follow the motion, with the number that it takes. By default it takes more nodes in valleys that bend toward a heavy coordinate and where a light coordinate crosses fast.
 - The rules `GaussLegendre` and `GaussJacobi` of `TurningQuadratureRule` take their nodes and weights from the pure-Rust module `rules` of `gauss-jacobi-quad` 0.6.1, which rounds each number once. On two model barriers with 4 to 512 nodes, the actions and periods from them change by at most 1.3e-15, and the Goswami factors by at most 8e-14. The default rule keeps all its digits.
 - Every run-time call of `exp`, `ln`, `exp_m1`, `ln_1p` and `acos` goes to `rgsafemath-core`. Its results have the same bits on every CPU, while those of the system `libm` depend on whether the CPU has fused multiply-add. Results can change in their last digits.
+- Sines and cosines of a multiple of pi come from the half-turn kernels of `rgsafemath-core`, which reduce the angle without rounding: the turning-point quadratures of `goswami` and the cosine series of the start near the crossover temperature.
 - The Euclidean norms of paths and forces come from `rgmin::vecops`, which compensates the rounding of the sum. The four private copies are gone.
 - The feature `gjp-native` no longer does anything. It selected the Fortran library for the same two rules, and it stays so that a build that names it still works.
 

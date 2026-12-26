@@ -14,6 +14,7 @@ use crate::error::SaddleError;
 use crate::lineb::LinebPath;
 use rgsafemath_core::{
     exact_sum_f64, exp_certified, ln_certified, log_add_exp_certified, log_sinh_positive, log1mexp,
+    sincospi_certified, sinpi_certified,
 };
 
 /// Exact two-moment Abel–Dunham sextic perturbation ratio canceling `(17 a_4² + 20 a_6)`:
@@ -166,9 +167,9 @@ pub fn desingularized_turning_quadrature_with_rule(
         TurningQuadratureRule::TrigonometricMidpoint => {
             let dtheta = std::f64::consts::PI / samples as f64;
             for j in 0..samples {
-                let theta = (j as f64 + 0.5) * dtheta;
-                let s = mid - half_span * theta.cos();
-                let ds = half_span * theta.sin() * dtheta;
+                let (sine, cosine) = sincospi_certified((j as f64 + 0.5) / samples as f64);
+                let s = mid - half_span * cosine;
+                let ds = half_span * sine * dtheta;
                 push_sample(s, ds)?;
             }
         }
@@ -181,25 +182,24 @@ pub fn desingularized_turning_quadrature_with_rule(
             let n_panels = samples.div_ceil(MAX_GL_PANEL_ORDER);
             let deg = samples.div_ceil(n_panels).max(4);
             let (nodes, weights) = gauss_legendre_nodes_weights(deg)?;
-            let dtheta = std::f64::consts::PI / n_panels as f64;
-            let th_half = 0.5 * dtheta;
+            let th_half = 0.5 * std::f64::consts::PI / n_panels as f64;
             for panel in 0..n_panels {
-                let th_mid = (panel as f64 + 0.5) * dtheta;
                 for (&xi, &w) in nodes.iter().zip(weights.iter()) {
                     if !(xi.is_finite() && w.is_finite() && xi > -1.0 && xi < 1.0 && w > 0.0) {
                         return Err(SaddleError::Solver(
                             "invalid Gauss-Legendre node or weight inside (-1, 1)".into(),
                         ));
                     }
-                    let theta = th_mid + th_half * xi;
-                    let s = if theta <= std::f64::consts::FRAC_PI_2 {
-                        let sh = (0.5 * theta).sin();
+                    // ϑ in half-turns.
+                    let x = (panel as f64 + 0.5 + 0.5 * xi) / n_panels as f64;
+                    let s = if x <= 0.5 {
+                        let sh = sinpi_certified(0.5 * x);
                         s_left + 2.0 * half_span * sh * sh
                     } else {
-                        let sh = (0.5 * (std::f64::consts::PI - theta)).sin();
+                        let sh = sinpi_certified(0.5 * (1.0 - x));
                         s_right - 2.0 * half_span * sh * sh
                     };
-                    let ds = half_span * theta.sin() * (th_half * w);
+                    let ds = half_span * sinpi_certified(x) * (th_half * w);
                     push_sample(s, ds)?;
                 }
             }

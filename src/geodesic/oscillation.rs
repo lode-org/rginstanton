@@ -14,7 +14,7 @@
 use std::f64::consts::PI;
 
 use ndarray::{Array1, Array2, ArrayView2, s};
-use rgsafemath_core::ln_certified;
+use rgsafemath_core::{cospi_certified, ln_certified, sinpi_certified};
 
 use super::numeric::{dot, norm};
 use crate::error::SaddleError;
@@ -259,7 +259,7 @@ impl Saddle {
     ) -> Result<Balance, SaddleError> {
         let shifts = series.dot(&self.modes.t());
         let points: Vec<_> = (0..TIMES)
-            .map(|j| &self.position + &sum(shifts.view(), phase(j)))
+            .map(|j| &self.position + &sum(shifts.view(), half_periods(j)))
             .collect();
         let found = evaluate_points(surface, &points)?;
         let mut forces = Array2::zeros((TIMES, self.position.len()));
@@ -282,9 +282,9 @@ impl Saddle {
 impl Oscillation {
     /// The point and the energy at this time after the outer turning point.
     pub(super) fn at(&self, time: f64) -> (Array1<f64>, f64) {
-        let phase = 2.0 * PI * time / self.period;
-        let energy = sum(self.energies.view().insert_axis(ndarray::Axis(1)), phase);
-        (&self.position + &sum(self.points.view(), phase), energy[0])
+        let x = 2.0 * time / self.period;
+        let energy = sum(self.energies.view().insert_axis(ndarray::Axis(1)), x);
+        (&self.position + &sum(self.points.view(), x), energy[0])
     }
 
     /// The largest change of `V - p^2 / 2`, over the range of `V`.
@@ -301,7 +301,7 @@ impl Oscillation {
                 Array1::<f64>::zeros(self.position.len()),
                 |sum, (term, row)| {
                     let rate = term as f64 * frequency;
-                    sum - &(&row * (rate * (term as f64 * phase(j)).sin()))
+                    sum - &(&row * (rate * sinpi_certified(term as f64 * half_periods(j))))
                 },
             );
             energy - 0.5 * dot(momentum.view(), momentum.view())
@@ -310,9 +310,9 @@ impl Oscillation {
     }
 }
 
-/// Phase of one of the [`TIMES`].
-fn phase(j: usize) -> f64 {
-    PI * (j as f64 + 0.5) / TIMES as f64
+/// One of the [`TIMES`] in half periods.
+fn half_periods(j: usize) -> f64 {
+    (j as f64 + 0.5) / TIMES as f64
 }
 
 /// The coefficients of the cosine series through values at the [`TIMES`], one
@@ -320,15 +320,17 @@ fn phase(j: usize) -> f64 {
 fn cosines(values: ArrayView2<'_, f64>) -> Array2<f64> {
     Array2::from_shape_fn((TIMES, TIMES), |(term, j)| {
         let weight = if term == 0 { 1.0 } else { 2.0 } / TIMES as f64;
-        weight * (term as f64 * phase(j)).cos()
+        weight * cospi_certified(term as f64 * half_periods(j))
     })
     .dot(&values)
 }
 
-/// A cosine series at one phase.
-fn sum(coefficients: ArrayView2<'_, f64>, phase: f64) -> Array1<f64> {
-    Array1::from_shape_fn(coefficients.nrows(), |term| (term as f64 * phase).cos())
-        .dot(&coefficients)
+/// A cosine series at `x` half periods.
+fn sum(coefficients: ArrayView2<'_, f64>, x: f64) -> Array1<f64> {
+    Array1::from_shape_fn(coefficients.nrows(), |term| {
+        cospi_certified(term as f64 * x)
+    })
+    .dot(&coefficients)
 }
 
 fn size(values: &Array2<f64>) -> f64 {
