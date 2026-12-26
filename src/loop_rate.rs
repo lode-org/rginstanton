@@ -47,6 +47,8 @@ use crate::cyclic_chain::{CyclicChain, CyclicDeterminant, require_normals};
 use crate::error::SaddleError;
 use crate::gaussian_segment::{exact_segment, exceeds, frobenius};
 use crate::harmonic_reference::PotentialEvaluation;
+use crate::orbit_check::{require_corrected_orbit, require_orbit};
+use crate::path_search::blocks;
 use crate::segment_chain::Inertia;
 
 /// One loop of a family, at one value of the coordinates that are kept.
@@ -231,8 +233,9 @@ pub fn log_constrained_weight(
 /// direction on its planes, and the well none. `equivalent` counts the
 /// families that symmetry makes equal to this one.
 ///
-/// Whether the loops are stationary on their planes and the family is
-/// complete cannot be seen from these numbers.
+/// Whether the loops are stationary on their planes, whether they are orbits
+/// ([`require_orbit`]) and whether the family is complete cannot be seen from
+/// these numbers.
 pub fn log_family_rate(
     well: &FamilyLoop,
     family: &[FamilyLoop],
@@ -272,6 +275,9 @@ pub struct ArcRate {
     pub log_determinant_ratio: f64,
     /// Signs of the fluctuations on the phase plane.
     pub inertia: Inertia,
+    /// The change of the energy `V - v^2 / 2` over the nodes, over the height
+    /// that the loop climbs. It vanishes with the square of the time step.
+    pub energy_spread: f64,
 }
 
 impl ArcTailAction {
@@ -375,7 +381,9 @@ impl ArcTailAction {
 
 impl ArcState {
     /// The decay rate of the well through this loop, which must be
-    /// stationary: [`ArcState::residuals`] tells how closely it is.
+    /// stationary: [`ArcState::residuals`] tells how closely it is. A loop
+    /// that is no orbit, because its links are too long for the motion, is
+    /// refused ([`require_orbit`]).
     ///
     /// `hessians` are those of the surface at the nodes, not those that a
     /// search took from a model. Their symmetric parts are used, because a
@@ -429,6 +437,12 @@ impl ArcState {
         if self.force_gradient.is_some() {
             action.correct_velocity(&mut velocity, &hessians, self.arc_duration);
         }
+        let potential: Vec<_> = self.native.iter().map(|at| at.energy).collect();
+        let momenta = blocks(&velocity, self.path.len());
+        let energy_spread = match &self.force_gradient {
+            None => require_orbit(&potential, &momenta, 0.0)?,
+            Some(_) => require_corrected_orbit(&potential, &momenta)?,
+        };
         let normal = match phase {
             Some(phase) => phase.to_owned(),
             None => &velocity / velocity.dot(&velocity).sqrt(),
@@ -456,6 +470,7 @@ impl ArcState {
             phase_speed,
             log_determinant_ratio: own - resting,
             inertia,
+            energy_spread,
         })
     }
 }

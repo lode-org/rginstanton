@@ -77,6 +77,10 @@ Check three fields of =RingRate= before you use its =log_rate=:
 - =phase_residual= vanishes with the square of the time step. A large value asks for more links.
 - =rigid_residual= vanishes with the forces on the ring. When it does not, the surface holds the molecule, or the coordinates are displacements instead of positions.
 
+With too few links a search converges on paths that are no orbit of the surface: each node sits where its neighbours balance the slope. Take the well =(q^2 - 1)^2 / 4 - (q^3 / 3 - q + 2 / 3) / 20= with =hbar = 0.05= at 0.05 of the crossover temperature. On 32 stored nodes a link lasts about as long as the way through the barrier, and three different rings have =ln k= -22.06, -25.02 and -27.08, where the exact value is -26.90. An orbit keeps its energy =V - p^2 / 2=. =ring_rate= and =ArcState::rate= refuse a path on which that energy changes by more than 0.6 of the height that the path climbs (0.8 for an arc with =force_gradient=), with an error that asks for more links. =energy_spread= is this fraction for the paths that pass, and =MetastableWell::require_orbit= is the check alone. =ring_response= gets no energies and does not check: take the rate first.
+
+A ring that passes can still have a mesh error in its rate. It is large where a stiff direction gets stiffer along the path. Double the links and compare.
+
 =ArcState::rate= is the same rate for an arc. Its quadrature decides about the mesh error. For the well of the example at the period 150, with 257 nodes on an arc of 24:
 
 | Arc | Error of =ln k= | Error falls with |
