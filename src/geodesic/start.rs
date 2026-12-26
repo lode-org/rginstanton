@@ -828,7 +828,8 @@ impl Chart {
             self.period,
             self.rounding(),
         )?;
-        let start = self.on_motion(&|time| clock.at(time), options)?;
+        let motion = |time| clock.at(time);
+        let start = self.on_motion(&motion, self.following(&motion)?, options)?;
         let matching = clock.record(&shifted, &geodesic.path, &geodesic.native, self.rounding())?;
         Ok(ThermalInstantonStart {
             matching: Some(matching),
@@ -851,7 +852,7 @@ impl Chart {
         };
         let motion = |time| Ok(motion.at(time));
         match self.following(&motion)? {
-            Some(_) => self.on_motion(&motion, options).map(Some),
+            Some(ring) => self.on_motion(&motion, Some(ring), options).map(Some),
             None => Ok(None),
         }
     }
@@ -875,13 +876,14 @@ impl Chart {
         }
     }
 
-    /// The start with its nodes on `motion`.
+    /// The start with its nodes on `motion`, where `following` is the ring of
+    /// [`Self::following`] on it.
     fn on_motion(
         &self,
         motion: Motion<'_>,
+        following: Option<Ring>,
         options: &ThermalStartOptions,
     ) -> Result<ThermalInstantonStart, SaddleError> {
-        let following = self.following(motion)?;
         let enough_nodes = following.as_ref().map(|(nodes, _)| nodes.len());
         let (nodes, energy_spread) = match (options.ring_nodes, following) {
             (0, Some(ring)) => ring,
