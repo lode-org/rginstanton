@@ -151,7 +151,7 @@ To read an interior image's perpendicular action gradient in force units, take i
 
 L-BFGS accepts the trial step. The nudged force differs from the gradient of the action, so the line search has no action value to accept. =projected_verlet= replaces =method=. Each step is velocity Verlet at =time_step=, with the velocity replaced by =rgmin::quickmin_project= after the kick. Feasible-set retries, force caching and surface-error returns match the FIRE path.
 
-An omitted =image_hessian_step= uses the square root of machine epsilon times the largest absolute mass-weighted coordinate. The two gradients in each Hessian column are separated by twice the displacement, independent of the displaced atom's mass. The direct bead Hessian, used when =interpolated_hessian= is false and the surface has no analytic =hessian_vector=, takes its central-difference step as the cube root of machine epsilon times the Cartesian length of the path.
+An omitted =image_hessian_step= uses the cube root of machine epsilon times the Cartesian length of the path. The two gradients in each Hessian column are separated by twice the displacement, independent of the displaced atom's mass. The direct bead Hessian, used when =interpolated_hessian= is false and the surface has no analytic =hessian_vector=, takes the same default step.
 
 Python also accepts =resolved_fields_json=, =atomic_numbers=, =frozen_atomic_numbers= and =frozen_positions= for the configured solve. Their roles are in [[file:reference.org][the API reference]].
 

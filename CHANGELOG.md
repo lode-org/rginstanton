@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Rates and paths of the fixed-energy route no longer depend on the units of the input. The rate was wrong without an error when the unit of time was long: for an H atom at 119 K and 64 beads, `ln k` was off by 0.02 with time in units of 10 ns and by 3.7 with microseconds. In SI units the band stopped with the error "band image coincides with both neighbours". Atomic units, and eV, angstrom and dalton with fs or ps, gave the right rate and still do.
+
+### Changed
+
+- An omitted `image_hessian_step` is the cube root of machine epsilon times the Cartesian length of the path, the step that the bead Hessian has. It was a mass-weighted length, which changed with the units and with the distance of the molecule from the origin.
+
 ## [0.9.1] - 2026-12-25
 
 ### Fixed
