@@ -40,6 +40,7 @@
 use std::f64::consts::LN_2;
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, s};
+use rgmin::vecops::nrm2;
 use rgsafemath_core::{blue_norm2, ln_certified, log_sinh_positive, log_sum_exp_certified};
 
 use crate::arc_search::ArcState;
@@ -92,7 +93,7 @@ pub(crate) fn orthonormalized(
         for _ in 0..2 {
             unit -= &previous.dot(&previous.t().dot(&unit));
         }
-        let height = unit.dot(&unit).sqrt();
+        let height = nrm2(unit.view());
         // A zero column has no direction: its height is not a number.
         if height.is_nan() || height <= 128.0 * f64::EPSILON * columns as f64 {
             return Err(SaddleError::Singular(j));
@@ -463,7 +464,7 @@ impl ArcState {
         let energy_spread = refuse_wrong_forces(orbit, &self.path, &self.native)?;
         let normal = match phase {
             Some(phase) => phase.to_owned(),
-            None => &velocity / velocity.dot(&velocity).sqrt(),
+            None => &velocity / nrm2(velocity.view()),
         };
         let normal = normal.insert_axis(Axis(1));
         let chain = CyclicChain::new(&evaluation.fluctuation_segments, None, Some(normal.view()))?;

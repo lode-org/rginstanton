@@ -630,7 +630,7 @@ fn segments(q: ArrayView2<'_, f64>) -> Result<(Vec<Array1<f64>>, Array1<f64>), S
     let mut lengths = Array1::zeros(q.nrows() - 1);
     for i in 0..q.nrows() - 1 {
         let displacement = &q.row(i + 1) - &q.row(i);
-        let length = displacement.dot(&displacement).sqrt();
+        let length = norm(displacement.view());
         if !(length.is_finite() && length > 0.0) {
             return Err(SaddleError::Invalid(format!(
                 "LI-NEB segment {i} must have positive finite length"
@@ -1033,7 +1033,7 @@ fn upwind(
             _ => forward + backward,
         }
     };
-    let norm = tangent.dot(&tangent).sqrt();
+    let norm = norm(tangent.view());
     if !(norm.is_finite() && norm > 0.0) {
         return Err(SaddleError::Invalid(
             "LI-NEB tangent has no direction: the neighbouring images coincide".into(),
@@ -1146,7 +1146,7 @@ fn evaluate(
         [(0, 1, config.endpoint_kappa), (last, last - 1, last_kappa)]
     {
         let fq = force_q.row(endpoint).to_owned();
-        let force_norm = fq.dot(&fq).sqrt();
+        let force_norm = norm(fq.view());
         if !(force_norm.is_finite() && force_norm > 0.0) {
             return Err(SaddleError::Invalid(format!(
                 "LI-NEB endpoint {endpoint} needs a nonzero physical force"
@@ -1383,7 +1383,7 @@ fn energy_slice(
         ));
     }
     while energy > target {
-        let slope = force.dot(&force).sqrt();
+        let slope = norm(force.view());
         if slope <= 0.0 || slope.is_nan() {
             return Err(stationary());
         }
@@ -1542,7 +1542,7 @@ pub fn fixed_energy_mep_seed(
     let metric = MassMetric::coordinates(masses, masses.len())?;
     let saddle_q = metric.weight_point(MetricPoint::new(saddle))?;
     let mode_q = metric.weight_tangent(MetricTangent::new(mode))?;
-    let mode_norm = mode_q.dot(&mode_q).sqrt();
+    let mode_norm = norm(mode_q.view());
     if mode_norm <= 0.0 || mode_norm.is_nan() {
         return Err(SaddleError::Invalid(
             "fixed-energy MEP seed mode must be nonzero".into(),
@@ -1575,7 +1575,7 @@ pub fn fixed_energy_mep_seed(
             let level = seed.saddle_energy + fraction * (seed.target_energy - seed.saddle_energy);
             let next = energy_slice(surface, q.view(), &metric, level, spacing, &mut budget)?;
             let step = &next - &branch[slice - 1];
-            let moved = step.dot(&step).sqrt();
+            let moved = norm(step.view());
             if moved > 0.0 {
                 spacing = moved;
             }
@@ -1590,7 +1590,7 @@ pub fn fixed_energy_mep_seed(
     let mut arc = vec![0.0; joined.len()];
     for i in 1..joined.len() {
         let segment = &joined[i] - &joined[i - 1];
-        arc[i] = arc[i - 1] + segment.dot(&segment).sqrt();
+        arc[i] = arc[i - 1] + norm(segment.view());
     }
     let total = *arc
         .last()

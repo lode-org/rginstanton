@@ -44,6 +44,7 @@
 use std::borrow::Cow;
 
 use ndarray::{Array1, Array2, ArrayView2, Axis, concatenate, s};
+use rgmin::vecops::nrm2;
 use rgsafemath_core::ndarray_ext::gemm_dot2_nd;
 use rgsafemath_core::{exact_sum_f64, ln_certified};
 
@@ -755,7 +756,7 @@ pub fn nodal_curvature_influence(
     }
     if out.largest > 0.0 {
         let direction = projector.dot(&vectors.column(selected));
-        let norm = direction.dot(&direction).sqrt();
+        let norm = nrm2(direction.view());
         if norm == 0.0 {
             return Err(SaddleError::Solver(
                 "the unmeasured direction is unresolved".into(),

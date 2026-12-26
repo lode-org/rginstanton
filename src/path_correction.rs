@@ -41,6 +41,7 @@
 //! ```
 
 use ndarray::{Array1, Array2, ArrayView2, Axis, s};
+use rgmin::vecops::nrm2;
 use rgsafemath_core::ndarray_ext::gemm_dot2_nd;
 use rgsafemath_core::{exact_sum_f64, exp_certified, expm1_certified, ln_certified};
 
@@ -526,7 +527,7 @@ impl<'a> HarmonicPathCorrection<'a> {
         if c > 0 {
             normal -= &self.normals.dot(&self.normals.t().dot(&normal));
         }
-        let norm = normal.dot(&normal).sqrt();
+        let norm = nrm2(normal.view());
         if !(norm > 0.0 && norm.is_finite()) {
             return Err(SaddleError::Solver(
                 "the dividing section of the changed loop is unresolved".into(),

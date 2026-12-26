@@ -15,6 +15,7 @@
 //! [`CyclicChain`]: crate::CyclicChain
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
+use rgmin::vecops::nrm2;
 
 use crate::arc_tail::ArcTailEvaluation;
 use crate::cyclic_chain::CyclicChain;
@@ -147,7 +148,7 @@ pub(crate) fn constrained_step(
     if let Some(row) = &duration {
         let cross = sources.column(1);
         along_nodes.scaled_add(change, &cross);
-        nodal_scale = nodal_scale.max(change.abs() * cross.dot(&cross).sqrt());
+        nodal_scale = nodal_scale.max(change.abs() * nrm2(cross));
         let cross_step = cross.dot(&step);
         let hess_change = row.hessian * change;
         let along_duration = cross_step + hess_change + row.gradient;
@@ -169,7 +170,7 @@ pub(crate) fn constrained_step(
     };
     let equation = nodal_error.max(duration_error);
     let defect = normals.t().dot(&step) - correction;
-    let defect = defect.dot(&defect).sqrt();
+    let defect = norm(&defect);
     if exceeds(equation, 1e-8) || exceeds(defect, 1e-10) {
         return Err(SaddleError::Solver(format!(
             "the path step misses its equations by {equation:e} and its constraints by {defect:e}"

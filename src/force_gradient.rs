@@ -28,6 +28,7 @@
 //! [`HarmonicReference`]: crate::HarmonicReference
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
+use rgmin::vecops::nrm2;
 
 use crate::PointSurface;
 use crate::arc_tail::{ArcTailAction, ArcTailEvaluation};
@@ -233,7 +234,7 @@ impl ArcForceGradient {
         let norms: Vec<f64> = self
             .residual_gradients
             .iter()
-            .map(|r| r.dot(r).sqrt())
+            .map(|r| nrm2(r.view()))
             .collect();
         let active: Vec<usize> = (0..q.len()).filter(|&j| norms[j] > 0.0).collect();
         if active.is_empty() {
@@ -267,7 +268,7 @@ impl ArcForceGradient {
                     // The error of a central difference is quadratic in the
                     // step, so a third of the change is what is left.
                     let rest = (fine - coarse) / 3.0;
-                    let force = steps[j] * steps[j] * rest.dot(&rest).sqrt() / 12.0;
+                    let force = steps[j] * steps[j] * nrm2(rest.view()) / 12.0;
                     self.force_error = self.force_error.max(force);
                     self.respond(action, j, &(fine + &rest))?;
                 }

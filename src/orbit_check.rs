@@ -28,6 +28,7 @@
 //! ([`RingRate::log_rate_error`](crate::RingRate::log_rate_error)).
 
 use ndarray::Array1;
+use rgmin::vecops::nrm2;
 
 use crate::error::SaddleError;
 use crate::harmonic_reference::PotentialEvaluation;
@@ -135,7 +136,7 @@ fn wrong_force_scale(path: &[Array1<f64>], native: &[PotentialEvaluation]) -> Op
         for (link, ((from, start), (to, end))) in nodes.iter().zip(&nodes[1..]).enumerate() {
             let step = *to - *from;
             let gained = 0.5 * step.dot(&(&start.gradient + &end.gradient));
-            place.push(place[link] + step.dot(&step).sqrt());
+            place.push(place[link] + nrm2(step.view()));
             work.push(work[link] + gained);
         }
         let energy: Vec<_> = nodes.iter().map(|(_, at)| at.energy).collect();

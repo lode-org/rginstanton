@@ -41,6 +41,7 @@
 use std::f64::consts::PI;
 
 use ndarray::{Array1, Array2, ArrayView1, Axis, stack};
+use rgmin::vecops::nrm2;
 use rgsafemath_core::ln_certified;
 
 use crate::error::SaddleError;
@@ -130,7 +131,7 @@ impl RigidMotion {
         if turns {
             let centre = centre_of_mass(body.view(), &metric, atoms)?;
             // Centring a body rounds it by its distance from the origin.
-            let rounding = 64.0 * f64::EPSILON * body.dot(&body).sqrt();
+            let rounding = 64.0 * f64::EPSILON * nrm2(body.view());
             let rotations = rotations(&center(body.view(), &metric, centre), rounding)?;
             // The orientations of a body are the rotations, those of a line
             // the points of a sphere.
@@ -188,12 +189,12 @@ fn rotations(centred: &Array1<f64>, rounding: f64) -> Result<Vec<[Array1<f64>; 2
         }
     }
     let (_, axes) = exact_eigh(inertia.view())?;
-    let least = rounding.max(ROTATION_TOLERANCE * centred.dot(centred).sqrt());
+    let least = rounding.max(ROTATION_TOLERANCE * nrm2(centred.view()));
     Ok(axes
         .columns()
         .into_iter()
         .map(|axis| [axis.to_owned(), about(axis, centred)])
-        .filter(|[_, turned]| turned.dot(turned).sqrt() > least)
+        .filter(|[_, turned]| nrm2(turned.view()) > least)
         .collect())
 }
 
