@@ -26,6 +26,7 @@ pub mod arc_tail;
 mod band;
 #[cfg(feature = "faer")]
 pub mod bath_reference;
+pub mod bath_response;
 pub mod calibrated_model;
 #[cfg(feature = "capi")]
 pub mod capi;
@@ -37,6 +38,7 @@ pub mod geodesic;
 pub mod goswami;
 pub mod harmonic_reference;
 pub mod harmonic_tail;
+pub mod influence;
 pub mod learned_path;
 pub mod learned_surface;
 pub mod line_neb;
@@ -52,11 +54,13 @@ pub mod rate_response;
 pub mod rigid_motion;
 pub mod ring;
 pub mod ring_amplitude;
+pub mod ring_bath;
 pub mod ring_fluctuations;
 pub mod ring_rate;
 pub mod ring_search;
 pub mod segment_chain;
 mod sparse_hessian;
+pub mod spectral_bath;
 pub mod spectral_determinant;
 pub mod weighted_surface;
 pub use arc_newton::{
@@ -72,6 +76,7 @@ pub use arc_search::{
 pub use arc_tail::{ArcQuadrature, ArcTailAction, ArcTailEvaluation};
 #[cfg(feature = "faer")]
 pub use bath_reference::{bounded_stationary_bath_reference, stationary_bath_reference};
+pub use bath_response::{BathModel, ResponseBounds, bound_response};
 pub use calibrated_model::CalibratedModel;
 pub use cyclic_chain::{
     CurvatureInfluence, CyclicChain, CyclicDeterminant, CyclicSolution, nodal_curvature_influence,
@@ -93,6 +98,7 @@ pub use harmonic_reference::{
     frequency_fitted_kinetic,
 };
 pub use harmonic_tail::{HarmonicTail, HarmonicTurningTail};
+pub use influence::{GaussianInfluence, coordinate_gradient, coordinate_hessian, influence};
 pub use learned_path::{LearnedPathOptions, optimize_learned_arc, optimize_learned_ring};
 pub use learned_surface::{LearnedSurface, NodeUncertainty, SurfaceVariance, most_uncertain_nodes};
 pub use line_neb::*;
@@ -116,10 +122,19 @@ pub use ring::{RingAction, RingClosure, RingEvaluation};
 pub use ring_amplitude::{
     RingAmplitudeOptions, RingAmplitudeSample, RingAmplitudeSearch, optimize_ring_amplitude,
 };
+pub use ring_bath::{
+    BathKernel, BathPotential, KernelSensitivity, RateWeights, RingSample, bound_kernel,
+    log_rate_sensitivity, matsubara_shifts, mode_weight, project_ring, ring_matrix,
+};
 pub use ring_fluctuations::{RingFluctuations, RingShift, RingSpread, UnstableMode};
 pub use ring_rate::{MetastableWell, RingRate, StationaryPoint};
 pub use ring_search::{RingResiduals, RingSearch, RingSearchOptions, RingState, optimize_ring};
 pub use segment_chain::{Inertia, RestrictedDeterminant, SegmentChain};
+pub use spectral_bath::{
+    DiscreteOscillators, MemoryFriction, ParabolicBarrier, crossover_temperature, discretize_drude,
+    explicit_relaxed_kernel, harmonic_well_ratio, log_escape_rate, log_escape_rate_with_kernel,
+    oscillator_kernel, wolynes_factor,
+};
 pub use spectral_determinant::{
     LogDetPlus, SoftModePartition, scaled_bessel_i0, shifted_log_det_plus, soft_mode_partition,
 };
