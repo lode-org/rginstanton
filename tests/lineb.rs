@@ -1315,6 +1315,49 @@ fn multipass_gpridge_oie_active_learning_and_curvature_work_against_libgpridge()
     assert!(trace_vars.iter().all(|&v| v.is_finite() && v >= 0.0));
 }
 
+/// `sech^2(x)` with a constant error in its force.
+struct Tilted(f64);
+
+impl PointSurface for Tilted {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let height = x[0].cosh().powi(-2);
+        let slope = -2.0 * height * x[0].tanh();
+        Ok((height, Array1::from_elem(1, slope + self.0)))
+    }
+}
+
+/// The dynamics follows the forces alone. With an error of one sign it turns
+/// before the end of the path, with one of the other sign it arrives too fast.
+#[test]
+fn errors_of_the_forces_do_not_stop_the_half_period_dynamics() {
+    let turn = 2.0_f64.acosh();
+    let path = |error, stretch: f64| {
+        let images =
+            Array2::from_shape_fn((17, 1), |(i, _)| stretch * turn * (i as f64 / 8.0 - 1.0));
+        let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
+        LinebSession::new(LinebConfig::new(1e-6, 1e-6), masses, images, 0.25)
+            .unwrap()
+            .path(&Tilted(error))
+    };
+    let exact = path(0.0, 1.0).unwrap();
+    for error in [1e-6, 1e-4, 1e-2] {
+        for sign in [1.0, -1.0] {
+            let found = path(sign * error, 1.0).unwrap();
+            assert!((found.action - exact.action).abs() < 1e-6);
+            let change = found.half_period_dynamics - exact.half_period;
+            assert!(change.abs() < 1e-3 + 20.0 * error, "{error}: {change}");
+        }
+    }
+    // Images that begin above the turning point enter with a velocity.
+    for (error, stretch) in [(0.3, 1.0), (-0.3, 1.0), (0.9, 0.99), (-0.9, 0.99)] {
+        let refused = path(error, stretch).unwrap_err().to_string();
+        assert!(
+            refused.contains("not the gradient") || refused.contains("into the barrier"),
+            "{error}: {refused}"
+        );
+    }
+}
+
 /// An Eckart barrier across two harmonic modes, for lengths, masses and
 /// energies in units of its own.
 #[cfg(feature = "lineb-interpolated-hessian")]
