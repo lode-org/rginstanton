@@ -54,6 +54,7 @@ use rgmin::{Control, Method, Oracle, Solver};
 
 use crate::checked;
 use crate::mass_metric::{MassMetric, MetricCovector, MetricPoint, MetricTangent};
+use crate::orbit_check::refuse_wrong_band_forces;
 use crate::reparam::{Reparametrization, reparametrize};
 use crate::{BandSurface, SaddleError};
 
@@ -1728,7 +1729,9 @@ impl LineNebSession {
     /// [`Self::endpoint_violation`] returns the same record, and the
     /// session iteration does not advance. A retry starts at the stored band
     /// with the quick-min velocity reset. [`SaddleError::Invalid`] too when
-    /// an interior image leaves the barrier and stays outside. Also
+    /// an interior image leaves the barrier and stays outside, and when the
+    /// band meets the force tolerance but its forces do not match its
+    /// energies, for example because their units differ. Also
     /// [`SaddleError::Shape`], [`SaddleError::NonFinite`],
     /// [`SaddleError::Solver`], and the errors of [`BandSurface::eval`].
     pub fn step<S: BandSurface>(&mut self, surface: &S) -> Result<LineNebReport, SaddleError> {
@@ -1848,6 +1851,9 @@ impl LineNebSession {
                 placed = settle(q, true)?;
                 converged = active.accepts(&placed.evaluation);
             }
+        }
+        if converged {
+            refuse_wrong_band_forces(&placed.band)?;
         }
         if placed.moved {
             self.solver.forget();

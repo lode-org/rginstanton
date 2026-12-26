@@ -15,6 +15,7 @@ use crate::learned_surface::{
     LearnedSurface, MODEL_TOLERANCE, PointRows, SurfaceVariance, same_point,
 };
 use crate::mass_metric::{MassMetric, MetricCovector};
+use crate::orbit_check::refuse_wrong_band_forces;
 use crate::{BandSurface, SaddleError};
 
 /// Which images of a proposed band are measured.
@@ -413,7 +414,7 @@ where
     fn whole_bands(&mut self, initial: MeasuredBand) -> Result<LearnedBand, SaddleError> {
         let mut state = self.assess(initial)?;
         loop {
-            if let Some(status) = self.verdict(&state) {
+            if let Some(status) = self.verdict(&state)? {
                 return Ok(LearnedBand { state, status });
             }
             self.rounds += 1;
@@ -434,7 +435,7 @@ where
         let mut state = self.assess(initial)?;
         let mut path = state.band.positions.clone();
         loop {
-            if let Some(status) = self.verdict(&state) {
+            if let Some(status) = self.verdict(&state)? {
                 return Ok(LearnedBand { state, status });
             }
             self.rounds += 1;
@@ -537,22 +538,23 @@ where
         self.refusals.clear();
     }
 
-    fn verdict(&self, state: &LearnedBandState) -> Option<LearnedBandStatus> {
+    fn verdict(&self, state: &LearnedBandState) -> Result<Option<LearnedBandStatus>, SaddleError> {
         let forces = &state.evaluation;
         if self.config.accepts(forces)
             && forces.endpoint_energy_error <= self.options.endpoint_energy_tol
         {
-            return Some(if forces.enters_barrier {
+            refuse_wrong_band_forces(&state.band)?;
+            return Ok(Some(if forces.enters_barrier {
                 LearnedBandStatus::Converged
             } else {
                 LearnedBandStatus::OutsideBarrier
-            });
+            }));
         }
         // After the first refusal the model learns what the step has measured.
         if let [_, .., why] = self.refusals.as_slice() {
-            return Some(LearnedBandStatus::Stuck(why.clone()));
+            return Ok(Some(LearnedBandStatus::Stuck(why.clone())));
         }
-        (self.rounds >= self.options.max_rounds).then_some(LearnedBandStatus::RoundLimit)
+        Ok((self.rounds >= self.options.max_rounds).then_some(LearnedBandStatus::RoundLimit))
     }
 
     fn counts(&self) -> LearnedBandCounts {
