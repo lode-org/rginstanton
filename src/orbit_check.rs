@@ -1,0 +1,156 @@
+//! Whether a stationary path of a mesh is an orbit of its surface.
+//!
+//! An orbit in imaginary time keeps the energy `E = V(q) - p^2 / 2`. When the
+//! links of a path last about as long as its motion, the action of the mesh
+//! has stationary paths that do not. Each node lies there where the pull of
+//! its neighbours balances the slope, one or two links jump the barrier, and
+//! the path stays where it is put: there can be several of them, each with its
+//! own action. They converge, and they have one unstable direction like an
+//! instanton, but a rate through them can miss that of the surface by orders
+//! of magnitude. Their energy tells them apart: it changes along the path by
+//! about the height that the path climbs.
+//!
+//! [`require_orbit`] refuses such a path. The rates
+//! [`MetastableWell::ring_rate`](crate::MetastableWell::ring_rate) and
+//! [`ArcState::rate`](crate::ArcState::rate) call it.
+//! [`MetastableWell::require_orbit`](crate::MetastableWell::require_orbit) is
+//! the check for a ring alone.
+//!
+//! It is no measure of the mesh error of a rate. A ring can follow the orbit
+//! closely enough and still have fluctuations that its links resolve badly,
+//! above all when a stiff direction gets stiffer along the path. The error
+//! falls with the square of the time step, and a ring with twice the links
+//! tells how large it is.
+
+use ndarray::Array1;
+
+use crate::error::SaddleError;
+
+/// The largest change of the energy along an orbit, over the height that it
+/// climbs.
+///
+/// On wells of one coordinate, at 0.03 to 0.95 of the crossover temperature
+/// and with 8 to 256 nodes on half a ring, no ring had a value between 0.54
+/// and 0.71. All rings below had a rate within a factor of two of the exact
+/// one.
+const LARGEST_SPREAD: f64 = 0.6;
+
+/// The same for a loop with the force-gradient correction, whose nodes lie
+/// off the orbit by a multiple of the squared time step.
+const LARGEST_CORRECTED_SPREAD: f64 = 0.8;
+
+/// Refuse a path whose energy is not constant.
+///
+/// `potential` and `momenta` belong to the same nodes: the energy of the
+/// surface and the momentum in mass-weighted coordinates, the mean of those
+/// with which the links arrive and leave. `well` is the energy of the well.
+/// The result is the largest change of `V - p^2 / 2` between two nodes, over
+/// the height of the highest node above the well. It falls with the square of
+/// the time step.
+///
+/// The energy is that of all coordinates. A path with a bath that is
+/// integrated out needs the energy of the bath in `potential`.
+///
+/// ```
+/// use ndarray::array;
+/// use rginstanton::require_orbit;
+///
+/// // The bounce `sech^2(t / 2)` of the well `q^2 (1 - q) / 2`.
+/// let bounce = |t: f64| (0.5 * t).cosh().powi(-2);
+/// let times = || (0..40).map(|j| 0.25 * f64::from(j));
+/// let potential: Vec<_> = times().map(|t| 0.5 * bounce(t).powi(2) * (1.0 - bounce(t))).collect();
+/// let momenta: Vec<_> = times().map(|t| array![-bounce(t) * (0.5 * t).tanh()]).collect();
+/// assert!(require_orbit(&potential, &momenta, 0.0)? < 1e-12);
+///
+/// // Two nodes on both sides of a barrier and one on its slope, at rest.
+/// let still = vec![array![0.0]; 3];
+/// assert!(require_orbit(&[0.0, 0.2, 0.01], &still, 0.0).is_err());
+/// # Ok::<(), rginstanton::SaddleError>(())
+/// ```
+pub fn require_orbit(
+    potential: &[f64],
+    momenta: &[Array1<f64>],
+    well: f64,
+) -> Result<f64, SaddleError> {
+    require_spread(potential, momenta, well, LARGEST_SPREAD)
+}
+
+/// [`require_orbit`] for a loop with the force-gradient correction.
+pub(crate) fn require_corrected_orbit(
+    potential: &[f64],
+    momenta: &[Array1<f64>],
+) -> Result<f64, SaddleError> {
+    require_spread(potential, momenta, 0.0, LARGEST_CORRECTED_SPREAD)
+}
+
+fn require_spread(
+    potential: &[f64],
+    momenta: &[Array1<f64>],
+    well: f64,
+    largest: f64,
+) -> Result<f64, SaddleError> {
+    if potential.is_empty() || potential.len() != momenta.len() {
+        return Err(SaddleError::Shape(format!(
+            "{} energies and {} momenta of the nodes of a path",
+            potential.len(),
+            momenta.len()
+        )));
+    }
+    let highest = potential.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let energies = || {
+        potential
+            .iter()
+            .zip(momenta)
+            .map(|(v, p)| v - 0.5 * p.dot(p))
+    };
+    let upper = energies().fold(f64::NEG_INFINITY, f64::max);
+    let lower = energies().fold(f64::INFINITY, f64::min);
+    let (height, change) = (highest - well, upper - lower);
+    if !(height.is_finite() && change.is_finite() && energies().all(f64::is_finite)) {
+        return Err(SaddleError::NonFinite("energy along a path"));
+    }
+    if height <= 0.0 {
+        return Err(SaddleError::Invalid(
+            "a path that does not climb out of its well is no orbit through a barrier".into(),
+        ));
+    }
+    let spread = change / height;
+    if spread > largest {
+        return Err(SaddleError::Invalid(format!(
+            "a path of {} nodes is no orbit of the surface: its energy changes by {:.0} % of the height that it climbs, and an orbit keeps it. The links are too long for the motion; use more links",
+            potential.len(),
+            100.0 * spread
+        )));
+    }
+    Ok(spread)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ndarray::array;
+
+    #[test]
+    fn paths_without_an_energy_are_refused() {
+        let still = [array![0.0], array![0.0]];
+        assert!(require_orbit(&[], &[], 0.0).is_err());
+        assert!(require_orbit(&[1.0], &still, 0.0).is_err());
+        assert!(require_orbit(&[1.0, f64::NAN], &still, 0.0).is_err());
+        assert!(require_orbit(&[1.0, 1.0], &still, f64::NAN).is_err());
+        // Nothing climbs out of a well at the height of the path.
+        assert!(require_orbit(&[1.0, 1.0], &still, 1.0).is_err());
+        assert_eq!(require_orbit(&[1.0, 1.0], &still, 0.0).unwrap(), 0.0);
+    }
+
+    #[test]
+    fn a_loop_with_the_correction_may_lie_further_off() {
+        let still = [array![0.0], array![0.0]];
+        for (low, plain, corrected) in [(0.41, true, true), (0.3, false, true), (0.1, false, false)]
+        {
+            let potential = [1.0, low];
+            assert_eq!(require_orbit(&potential, &still, 0.0).is_ok(), plain);
+            let found = require_corrected_orbit(&potential, &still);
+            assert_eq!(found.is_ok(), corrected);
+        }
+    }
+}

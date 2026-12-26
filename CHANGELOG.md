@@ -13,9 +13,11 @@ This release takes a harmonic bath out of the rate. The new interface is Rust on
 
 - **A harmonic bath on a ring.** `bound_kernel` gives the imaginary-time kernel that a harmonic bath leaves on the coordinates it couples to, at each frequency of the ring. It takes the products of the bath stiffness with an orthonormal basis that contains the coupling. On a complete basis the kernel is exact, and on a smaller one it lies between two bounds. `log_rate_sensitivity` turns that gap into the largest change of the logarithm of a ring rate. `BathModel`, `bound_response`, `ring_matrix`, `project_ring` and `influence` are the parts.
 - The rate over a parabolic barrier that is coupled to a harmonic bath, above the crossover temperature: `log_escape_rate`, `wolynes_factor` and `crossover_temperature`, for the ohmic and the Drude friction of `MemoryFriction`. At and below the crossover they return an error. `log_escape_rate_with_kernel` takes any other bath, and `discretize_drude` gives the oscillators of a Drude bath.
+- `MetastableWell::require_orbit` refuses a ring that is no orbit of the surface, and `require_orbit` does so for the energies and momenta of any path. `RingRate` and `ArcRate` have the field `energy_spread`.
 
 ### Changed
 
+- `MetastableWell::ring_rate` and `ArcState::rate` refuse a path whose energy changes by more than 0.6 of the height that it climbs (0.8 with the force-gradient correction), with an error that asks for more links. With too few links a search converges on paths that the mesh holds and not the surface. On a tilted double well at 0.05 of the crossover temperature, three rings of 32 nodes had the rates `exp(-22.06)`, `exp(-25.02)` and `exp(-27.08)` without an error, where the exact one is `exp(-26.90)`.
 - The rules `GaussLegendre` and `GaussJacobi` of `TurningQuadratureRule` take their nodes and weights from the pure-Rust module `rules` of `gauss-jacobi-quad` 0.6.1, which rounds each number once. On two model barriers with 4 to 512 nodes, the actions and periods from them change by at most 1.3e-15, and the Goswami factors by at most 8e-14. The default rule keeps all its digits.
 - The feature `gjp-native` no longer does anything. It selected the Fortran library for the same two rules, and it stays so that a build that names it still works.
 

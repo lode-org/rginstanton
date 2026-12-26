@@ -75,9 +75,10 @@ use crate::exact_eigh;
 use crate::gaussian_segment::{symmetric_part, symmetrized};
 use crate::harmonic_reference::PotentialEvaluation;
 use crate::loop_rate::{FamilyLoop, log_family_rate};
+use crate::orbit_check::require_orbit;
 use crate::path_search::norm;
 use crate::rigid_motion::{RigidMotion, RigidOrbit};
-use crate::ring::{RingAction, RingEvaluation};
+use crate::ring::{RingAction, RingClosure, RingEvaluation};
 use crate::ring_fluctuations::{HeldLoop, RingFluctuations};
 use crate::segment_chain::{Inertia, require_reduced_planck};
 
@@ -165,6 +166,10 @@ pub struct RingRate {
     pub log_determinant_ratio: f64,
     /// Signs of the fluctuations of the ring across its kept directions.
     pub inertia: Inertia,
+    /// The change of the energy `V - p^2 / 2` along the ring over the height
+    /// that it climbs, which an orbit keeps at zero. It vanishes with the
+    /// square of the time step.
+    pub energy_spread: f64,
     /// Length of the second variation along the phase, as a curvature. It
     /// vanishes with the square of the time step.
     pub phase_residual: f64,
@@ -245,9 +250,11 @@ impl MetastableWell {
     /// The rate through the stationary path `path` of `ring`. `native` and
     /// `hessians` have the surface at [`RingAction::points`].
     ///
-    /// The ring must have one unstable direction. The rate assumes that the
-    /// ring is stationary, which [`RingState::residuals`](crate::RingState)
-    /// tells, and that it does not turn on the whole.
+    /// The ring must have one unstable direction and pass
+    /// [`Self::require_orbit`]: with too few links a search converges on paths
+    /// that are no orbit and have no rate. The rate assumes that the ring is
+    /// stationary, which [`RingState::residuals`](crate::RingState) tells, and
+    /// that it does not turn on the whole.
     pub fn ring_rate(
         &self,
         ring: &RingAction,
@@ -257,7 +264,10 @@ impl MetastableWell {
     ) -> Result<RingRate, SaddleError> {
         let about = RingFluctuations::new(ring, path, hessians, &self.motion)?;
         let moving = &about.held;
-        let phase_speed = phase_speed(&momenta(ring, &about.nodes));
+        let action = ring.evaluate(path, native)?.action;
+        let momenta = momenta(ring, &about.nodes);
+        let energy_spread = self.orbit_spread(ring, native, &momenta)?;
+        let phase_speed = phase_speed(&momenta);
         let resting = self.resting(ring)?;
         let chain = moving.chain()?;
         let still = resting.chain()?;
@@ -274,7 +284,7 @@ impl MetastableWell {
             fluctuations: rest.clone(),
         };
         let family = [FamilyLoop {
-            action: ring.evaluate(path, native)?.action,
+            action,
             weight: own.duration,
             log_jacobian: phase_speed.ln() + moving.orbit.log_volume,
             fluctuations: own.clone(),
@@ -287,9 +297,51 @@ impl MetastableWell {
             phase_speed,
             log_determinant_ratio: moves - rests,
             inertia: own.inertia,
+            energy_spread,
             phase_residual: residual(rigid),
             rigid_residual: (0..rigid).map(residual).fold(0.0, f64::max),
         })
+    }
+
+    /// Refuse a path of `ring` that is no orbit of the surface, because its
+    /// links are too long for the motion ([`orbit_check`](crate::orbit_check)).
+    /// `native` has the surface at [`RingAction::points`]. The result is
+    /// [`RingRate::energy_spread`].
+    ///
+    /// [`Self::ring_rate`] does this itself. [`Self::ring_response`] and
+    /// [`RingFluctuations`] get no energies and cannot.
+    pub fn require_orbit(
+        &self,
+        ring: &RingAction,
+        path: &[Array1<f64>],
+        native: &[PotentialEvaluation],
+    ) -> Result<f64, SaddleError> {
+        if matches!(ring.closure(), RingClosure::Image { .. }) {
+            return Err(SaddleError::Invalid(
+                "a path that ends on an image of its start does not return to its well".into(),
+            ));
+        }
+        ring.evaluate(path, native)?;
+        self.orbit_spread(ring, native, &momenta(ring, &ring.ring(path)?))
+    }
+
+    /// The check for the momenta of [`momenta`].
+    fn orbit_spread(
+        &self,
+        ring: &RingAction,
+        native: &[PotentialEvaluation],
+        momenta: &[[Array1<f64>; 2]],
+    ) -> Result<f64, SaddleError> {
+        let links = momenta.len();
+        // The two halves of a reflected ring have the same nodes.
+        let nodes = 0..ring.nodes();
+        let mean = |j: usize| (&momenta[j][0] + &momenta[(j + links - 1) % links][1]) * 0.5;
+        let potential: Vec<_> = native[nodes.clone()].iter().map(|at| at.energy).collect();
+        require_orbit(
+            &potential,
+            &nodes.map(mean).collect::<Vec<_>>(),
+            self.minimum.energy,
+        )
     }
 
     /// The action of the ring collapsed to the minimum.
@@ -370,7 +422,6 @@ mod tests {
     use super::*;
     use crate::harmonic_reference::ReferenceDiscretization;
     use crate::mass_metric::MassMetric;
-    use crate::ring::RingClosure;
     use ndarray::{Axis, array};
 
     /// Atoms at `x` with a spring of the stiffness `4 + pair` between every
