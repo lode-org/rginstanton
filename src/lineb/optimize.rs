@@ -920,7 +920,7 @@ impl LinebSession {
                 }
                 Ok(_) => {}
                 Err(SaddleError::Stalled(reason)) => {
-                    return Err(SaddleError::Stalled(reason + &self.force_hint()));
+                    return Err(SaddleError::Stalled(reason + &self.force_hint(surface)));
                 }
                 Err(err) => return Err(err),
             }
@@ -928,12 +928,18 @@ impl LinebSession {
     }
 
     /// What to add to the message of a search that failed: empty, unless the
-    /// forces of its first band did not match the energies. A coarse band
-    /// measures the scale roughly, so only a gross mismatch counts.
-    pub(crate) fn force_hint(&self) -> String {
-        match self.first_force_scale {
-            Some(scale) if self.weighted.nrows() > 4 && !(0.5..=2.0).contains(&scale) => {
-                format!("; {}", force_scale::mismatch(scale, "the first band"))
+    /// forces do not match the energies along its last band. The images alone
+    /// measure that roughly, so the surface is asked between them, and only
+    /// when the first band looked wrong.
+    pub(crate) fn force_hint<S: PointSurface>(&self, surface: &S) -> String {
+        if !self.first_force_scale.is_some_and(force_scale::is_wrong) {
+            return String::new();
+        }
+        let scale = path::Curve::with_end_tangents(self.weighted.view(), None)
+            .and_then(|curve| path::force_scale_along(surface, &self.masses, &curve, self.energy));
+        match scale {
+            Ok(Some(scale)) if force_scale::is_wrong(scale) => {
+                format!("; {}", force_scale::mismatch(scale, "the last band"))
             }
             _ => String::new(),
         }
