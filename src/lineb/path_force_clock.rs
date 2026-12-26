@@ -68,7 +68,8 @@ fn refuse_wrong_scale<S: PointSurface>(
 /// [`force_scale::force_scale`] with the work along the spline. The panels of
 /// each chord are halved until the scale has settled inside the limit, or the
 /// budget of panels is spent. `None` is a spline that was still crossing the
-/// limit, or one without a barrier.
+/// limit, one whose panels had only just reached its barrier, or one without a
+/// barrier.
 pub(in crate::lineb) fn force_scale_along<S: PointSurface>(
     surface: &S,
     masses: &Masses,
@@ -97,8 +98,8 @@ pub(in crate::lineb) fn force_scale_along<S: PointSurface>(
         .zip(ends.windows(2))
         .map(|((_, length), end)| 0.5 * length * (end[0].slope + end[1].slope))
         .collect();
-    let mut earlier = f64::NAN;
     let mut scale = f64::NAN;
+    let mut steps = Vec::new();
     // Two successive estimates inside the limit, not one slow step outside it.
     let mut settled = false;
     for halving in 0..FORCE_SCALE_HALVINGS {
@@ -124,12 +125,19 @@ pub(in crate::lineb) fn force_scale_along<S: PointSurface>(
             return Ok(Some(next));
         }
         settled = inside && close;
-        earlier = scale;
+        if halving > 0 {
+            steps.push(next - scale);
+        }
         scale = next;
     }
-    let change = (scale - earlier).abs();
+    let change = steps[steps.len() - 1].abs();
     let margin = (scale - 1.0).abs() - force_scale::LIMIT;
-    if change > 0.25 * margin.abs() {
+    // Until the panels reach a peak narrower than they are, the scale moves one
+    // way by steps that shrink slowly. Two estimates have to follow the turn.
+    let reaching = &steps[..steps.len() - 2];
+    let creeping = reaching.iter().all(|step| step * reaching[0] > 0.0)
+        && 32.0 * reaching[reaching.len() - 1].abs() > reaching[reaching.len() - 4].abs();
+    if creeping || change > 0.25 * margin.abs() {
         return Ok(None);
     }
     Ok(Some(scale))

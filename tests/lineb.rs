@@ -1649,20 +1649,25 @@ fn a_steep_chord_does_not_settle_before_the_panels_reach_it() {
     }
 }
 
-/// `sech^2` with a width of 0.2 on the left and 15 on the right, and an error
-/// of up to 0.01 in its forces that changes from point to point.
-struct Rough(f64);
+/// [`Lopsided`] with an error of up to 0.01 in its forces that changes from
+/// point to point.
+struct Rough(Lopsided);
 
 impl PointSurface for Rough {
     fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
-        let width = if x[0] < 0.0 { 0.2 } else { 15.0 };
+        let Lopsided {
+            factor,
+            left,
+            right,
+        } = self.0;
+        let width = if x[0] < 0.0 { left } else { right };
         let height = (x[0] / width).cosh().powi(-2);
         let slope = -2.0 * height * (x[0] / width).tanh() / width;
         let mut bits = x[0].to_bits().wrapping_add(0x9e37_79b9_7f4a_7c15);
         bits = (bits ^ (bits >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
         bits = (bits ^ (bits >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         let error = 0.02 * ((bits ^ (bits >> 31)) as f64 / u64::MAX as f64 - 0.5);
-        Ok((height, Array1::from_elem(1, self.0 * (slope + error))))
+        Ok((height, Array1::from_elem(1, factor * (slope + error))))
     }
 }
 
@@ -1682,7 +1687,11 @@ fn noisy_forces_on_a_steep_chord_are_judged_once_the_panels_reach_it() {
         let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
         LinebSession::new(config, masses, seed, energy)
             .unwrap()
-            .path(&Rough(factor))
+            .path(&Rough(Lopsided {
+                factor,
+                left: 0.2,
+                right: 15.0,
+            }))
             .map(|path| path.action)
             .map_err(|refused| refused.to_string())
     };
@@ -1765,6 +1774,49 @@ fn an_unresolved_spike_does_not_make_right_forces_wrong() {
         .map_err(|refused| refused.to_string());
     if let Err(refused) = result {
         assert!(!refused.contains("do not match the energies"), "{refused}");
+    }
+}
+
+/// Until the panels reach a side this steep, each halving moves the scale the
+/// same way, and that creep can end far from 1 after 512 panels. One case
+/// reaches the peak one halving before the end, and the last three have an
+/// error in their forces.
+#[test]
+fn a_creeping_scale_does_not_make_right_forces_wrong() {
+    let cases = [
+        (0.003, 0.01, 15.0, 3, false),
+        (0.01, 0.01, 15.0, 3, false),
+        (0.1, 0.01, 15.0, 4, false),
+        (0.005, 0.02, 10.0, 3, false),
+        (0.003, 0.005, 8.0, 3, true),
+        (0.01, 0.01, 15.0, 3, true),
+        (0.005, 0.005, 15.0, 4, true),
+    ];
+    for (energy, left, right, images, rough) in cases {
+        let turn = f64::acosh(1.0 / f64::sqrt(energy));
+        let seed = Array2::from_shape_fn((images, 1), |(i, _)| {
+            -left * turn + (left + right) * turn * i as f64 / (images - 1) as f64
+        });
+        let config = LinebConfig::new(1e-6, 1e-6).with_quadrature_pairs(1);
+        let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
+        let session = LinebSession::new(config, masses, seed, energy).unwrap();
+        let surface = Lopsided {
+            factor: 1.0,
+            left,
+            right,
+        };
+        let result = if rough {
+            session.path(&Rough(surface)).map(|_| ())
+        } else {
+            session.path(&surface).map(|_| ())
+        };
+        if let Err(refused) = result {
+            let refused = refused.to_string();
+            assert!(
+                !refused.contains("do not match the energies"),
+                "{energy}, {left} and {right}, {images} images, {rough}: {refused}"
+            );
+        }
     }
 }
 
