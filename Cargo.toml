@@ -35,7 +35,7 @@ rgpot-core = { version = "3.8", default-features = false, features = ["engine"],
 rgsaddle = { version = "3.2", default-features = false }
 rgmin = "2.2.1"
 ndarray = "0.17"
-rgsafemath-core = { version = "0.12", features = ["ndarray"] }
+rgsafemath-core = { version = "0.14", features = ["ndarray"] }
 gauss-jacobi-quad = { version = "0.6.1", default-features = false, features = ["spectral"] }
 rayon = { version = "1", optional = true }
 faer = { version = "0.24.4", optional = true, default-features = false, features = ["std", "linalg"] }
@@ -69,3 +69,7 @@ required-features = ["capi"]
 [[example]]
 name = "rgpot_surface"
 required-features = ["rgpot"]
+
+# rgsafemath 0.14 is not on crates.io. This revision has its kernels.
+[patch.crates-io]
+rgsafemath-core = { git = "https://github.com/OmniPotentRPC/rgsafemath", rev = "6a33a666623ec74e2bcace8f5ade8d6e053407b9" }
