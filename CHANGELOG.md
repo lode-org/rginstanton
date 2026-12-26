@@ -7,11 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-This release takes a harmonic bath out of the rate. The new interface is Rust only. The C interface and the Python package keep theirs.
+This release takes a harmonic bath out of the rate, in Rust only, and fits each image of a molecule to the one before it by default in Rust and Python.
 
 ### Added
 
-- **A harmonic bath on a ring.** `bound_kernel` gives the imaginary-time kernel that a harmonic bath leaves on the coordinates it couples to, at each frequency of the ring. It takes the products of the bath stiffness with an orthonormal basis that contains the coupling. On a complete basis the kernel is exact, and on a smaller one it lies between two bounds. `log_rate_sensitivity` turns that gap into the largest change of the logarithm of a ring rate, and refuses a ring that is no orbit of the surface with its bath (`RingSample::require_orbit`). `BathModel`, `bound_response`, `ring_matrix`, `project_ring` and `influence` are the parts.
+- A harmonic bath on a ring: `bound_kernel` gives the imaginary-time kernel that a harmonic bath leaves on the coordinates it couples to, at each frequency of the ring. It takes the products of the bath stiffness with an orthonormal basis that contains the coupling. On a complete basis the kernel is exact, and on a smaller one it lies between two bounds. `log_rate_sensitivity` turns that gap into the largest change of the logarithm of a ring rate, and refuses a ring that is no orbit of the surface with its bath (`RingSample::require_orbit`). `BathModel`, `bound_response`, `ring_matrix`, `project_ring` and `influence` are the parts.
 - The rate over a parabolic barrier that is coupled to a harmonic bath, above the crossover temperature: `log_escape_rate`, `wolynes_factor` and `crossover_temperature`, for the ohmic and the Drude friction of `MemoryFriction`. At and below the crossover they return an error. `log_escape_rate_with_kernel` takes any other bath, and `discretize_drude` gives the oscillators of a Drude bath.
 - `MetastableWell::require_orbit` refuses a ring that is no orbit of the surface, and `require_orbit` does so for the energies and momenta of any path. `RingRate` and `ArcRate` have the field `energy_spread`.
 - `ThermalJacobiPeriod::inner_turning_point`, where the motion turns beside the minimum.
@@ -44,7 +44,6 @@ This release takes a harmonic bath out of the rate. The new interface is Rust on
 - A Hessian step that is too short for the coordinates is an error. The displaced images were equal to the image itself, so the Hessians were zero and the rate was wrong without an error: with `image_hessian_step=1e-16` on a barrier 4 bohr from the origin it was too fast by a factor of 3.5 million, and with 1e-15 by a factor of 1.4.
   - The step has to be at least 1e-11 times the largest Cartesian coordinate. From there on the error of `ln k` was below 5e-5 on that barrier, and it grows as the step gets shorter.
   - The check covers `image_hessian_step` in Python, C and INI files, and in Rust `hqtst_rate_interpolated_hessian_with_step`, the other rates with a step, `cartesian_image_hessian`, `ward_cartesian_hessian`, `HessianDifferences` and the `hessian_step` of the ring and arc searches. `curvature_trace_gradients` takes a second difference and needs a step of at least 1e-6 times the largest coordinate.
-
 
 ## [0.9.1] - 2026-12-25
 
