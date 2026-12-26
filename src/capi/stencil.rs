@@ -1,8 +1,9 @@
 use super::status_of;
 use crate::SaddleError;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::{CString, c_char};
 thread_local! {
+    static ENERGY_NOISE: Cell<f64> = const { Cell::new(f64::NAN) };
     static LAST_ERROR: RefCell<CString> = RefCell::new(c_string(""));
 }
 
@@ -26,6 +27,18 @@ pub(super) fn clear_last_error() {
 pub(super) fn fail(err: &SaddleError) -> i32 {
     set_last_error(&err.to_string());
     status_of(err)
+}
+
+pub(super) fn set_energy_noise(noise: Option<f64>) {
+    ENERGY_NOISE.set(noise.unwrap_or(f64::NAN));
+}
+
+/// Standard deviation of the noise in the energies that decided how finely the
+/// last LI-NEB call of this thread measured its half period, or NaN when that
+/// call met none or did not measure a path.
+#[unsafe(no_mangle)]
+pub extern "C" fn rginstanton_lineb_energy_noise() -> f64 {
+    ENERGY_NOISE.get()
 }
 
 #[unsafe(no_mangle)]

@@ -81,6 +81,12 @@ class LinebResult:
         """
 
     @property
+    def energy_noise(self) -> float | None:
+        """
+        Standard deviation of the noise in the energies where it decided how finely half_period was measured, or None.
+        """
+
+    @property
     def modes(self) -> int | None:
         """
         Fluctuation eigenvalues retained after gauge projection, or None without a rate.

@@ -157,6 +157,7 @@ struct LinebResultPy {
   std::int64_t rate_calls = 0;
   std::optional<std::int64_t> negative_modes;
   std::optional<std::int64_t> modes;
+  std::optional<double> energy_noise;
   rginstanton_lineb_counts_t counts{};
 };
 
@@ -317,6 +318,7 @@ LinebResultPy lineb_solve_python(nb::callable fn, Matrix positions, Vector atom_
 #endif
     {status=std::apply(rginstanton_lineb_solve_optimizer,arguments);}
   }
+  const double energy_noise = rginstanton_lineb_energy_noise();
   if (ctx.has_error()) {
     try {
       ctx.rethrow_if_set();
@@ -360,6 +362,7 @@ LinebResultPy lineb_solve_python(nb::callable fn, Matrix positions, Vector atom_
   out.counts = counts;
   if (negative_modes >= 0) out.negative_modes = negative_modes;
   if (modes >= 0) out.modes = modes;
+  if (!std::isnan(energy_noise)) out.energy_noise = energy_noise;
   return out;
 }
 
@@ -433,6 +436,7 @@ LinebResultPy lineb_rate_from_hessians_python(
         supports.data(), h_buf.data(), python_surface, &state, options, &result, &negative_modes,
         &modes);
   }
+  const double energy_noise = rginstanton_lineb_energy_noise();
   if (ctx.has_error()) {
     ctx.rethrow_if_set();
   }
@@ -456,6 +460,7 @@ LinebResultPy lineb_rate_from_hessians_python(
   out.rate_calls = result.rate_calls;
   if (negative_modes >= 0) out.negative_modes = negative_modes;
   if (modes >= 0) out.modes = modes;
+  if (!std::isnan(energy_noise)) out.energy_noise = energy_noise;
   return out;
 }
 
@@ -527,6 +532,8 @@ NB_MODULE(_core, m) {
       }, "Measured return-turn agreement in the surface's units, or None.")
       .def_ro("negative_modes", &LinebResultPy::negative_modes,
               "Number of negative retained fluctuation eigenvalues, or None without a rate.")
+      .def_ro("energy_noise", &LinebResultPy::energy_noise,
+              "Standard deviation of the noise in the energies where it decided how finely half_period was measured, or None.")
       .def_ro("modes", &LinebResultPy::modes,
               "Fluctuation eigenvalues retained after gauge projection, or None without a rate.")
       .def_prop_ro("iterations", [](const LinebResultPy &report) { return report.iterations; },
