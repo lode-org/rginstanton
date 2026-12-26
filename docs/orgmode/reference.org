@@ -81,6 +81,22 @@ These entry points are Rust only. [[file:thermal.org][Instantons at a fixed temp
 =ModelledSurface= pairs a model with the surface, and =WeightedSurface= shows
 a Cartesian surface in mass-weighted coordinates.
 
+* A harmonic bath
+
+These entry points are Rust only. [[file:bath.org][A ring coupled to a harmonic bath]] explains them.
+
+| Rust entry point | Purpose |
+|------------------+---------|
+| =MemoryFriction= | Name the friction of the bath: ohmic, or Drude with a cutoff. |
+| =crossover_temperature= | Find the temperature below which a particle tunnels through the barrier top. |
+| =log_escape_rate=, =wolynes_factor= | Compute the rate over a parabolic barrier above that temperature, or its quantum factor alone. |
+| =log_escape_rate_with_kernel= | Compute the same rate for a kernel of your own. |
+| =harmonic_well_ratio= | Compare the partition function of a damped well with that of a free one. |
+| =discretize_drude=, =oscillator_kernel= | Replace a Drude bath by oscillators, and take their kernel. |
+| =matsubara_shifts=, =bound_kernel= | Bound the kernel of a bath at the frequencies of a ring, from products with its stiffness. |
+| =log_rate_sensitivity= | Bound the change of the logarithm of a ring rate inside those bounds. |
+| =influence= | Take a Gaussian bath out of a quadratic action. |
+
 * Rates and their diagnostics
 
 =hqtst_rate= computes bead curvature directly; =hqtst_rate_interpolated_hessian=

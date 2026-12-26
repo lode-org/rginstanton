@@ -4,6 +4,7 @@
 //! closely each unit agrees with them.
 mod arcs;
 mod bands;
+mod baths;
 mod determinants;
 #[path = "../common/gaussian_process.rs"]
 mod gaussian_process;

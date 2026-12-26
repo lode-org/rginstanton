@@ -1,0 +1,92 @@
+#+TITLE: A ring coupled to a harmonic bath
+#+OPTIONS: toc:nil num:nil ^:{}
+
+A harmonic bath that couples linearly to a few coordinates can be integrated
+out. What it leaves on those coordinates is one matrix for each frequency of the
+imaginary time, the kernel of the influence functional
+@@rst::cite:`caldeiraLeggett1983,hanggi1987,hanggiTalknerBorkovec1990`@@. This
+page covers the rate over a parabolic barrier in such a bath, and the kernel of a
+bath on a ring polymer. Both are Rust only.
+
+* The rate above the crossover
+
+A particle sits in a well of frequency $\omega_0$ behind a parabolic barrier of
+frequency $\omega_b$ and height $V$. The friction of the bath has the Laplace
+transform $\gamma(z)$. At a temperature $T$ above the crossover, the rate is
+
+\[ k = \frac{\omega_0}{2\pi}\,\frac{\mu}{\omega_b}\,\Xi\,e^{-V / k_B T}, \qquad
+\Xi = \prod_{n \ge 1}
+\frac{\nu_n^2 + \omega_0^2 + \nu_n \gamma(\nu_n)}{\nu_n^2 - \omega_b^2 + \nu_n \gamma(\nu_n)}, \qquad
+\nu_n = \frac{2 \pi n k_B T}{\hbar}. \]
+
+The number $\mu$ is the positive root of
+$\mu^2 + \mu \gamma(\mu) = \omega_b^2$. Without $\Xi$ this is the classical rate
+of Kramers, Grote and Hynes. $\Xi$ holds the quantum corrections, and tends to 1
+at high temperature @@rst::cite:`wolynes1981,grabertWeissHanggi1984`@@.
+
+#+begin_src rust
+use rginstanton::{MemoryFriction, ParabolicBarrier, crossover_temperature, log_escape_rate};
+
+let bath = MemoryFriction::Ohmic { friction: 2.0 };
+let barrier = ParabolicBarrier::new(1.0, 1.0, 2.0)?;
+let (hbar, boltzmann) = (1.0, 1.0);
+let crossover = crossover_temperature(bath, 1.0, hbar, boltzmann)?;
+let log_rate = log_escape_rate(bath, barrier, 2.0 * crossover, hbar, boltzmann)?;
+#+end_src
+
+The crossover temperature is $\hbar \mu / 2 \pi k_B$. At and below it the first
+factor of the product is no longer positive, and the functions return an error.
+The path there is an instanton, which
+[[file:thermal.org][Instantons at a fixed temperature]] finds.
+
+For an ohmic bath, $\gamma$ is a constant, and $\Xi$ is a ratio of Gamma
+functions. The product reproduces it to rounding error at any friction.
+
+* A bath of oscillators
+
+=log_escape_rate_with_kernel= takes the kernel $\Gamma(\nu) = \nu \gamma(\nu)$
+as a function, so the bath can be anything that has one. =discretize_drude=
+places oscillators on a Drude bath, and =oscillator_kernel= adds up their
+kernels. With unit frequencies, a height of 2, a friction of 0.8, a cutoff of 2
+and a temperature of 0.35, all in units of $\hbar = k_B = 1$, the logarithm of
+the rate differs from the one of the continuous bath by
+
+| Oscillators | Difference in $\ln k$ |
+|-------------+-----------------------|
+| 8 | 2.0e-6 |
+| 16 | 8.3e-12 |
+| 32 | below 1e-14 |
+
+The oscillators of an ohmic bath reach up to infinite frequency, and the shift of
+the potential that they cause together is infinite. =MemoryFriction::kernel= and
+=harmonic_well_ratio= return an error for it. A negative friction, a cutoff of
+zero and an oscillator of frequency zero are errors as well.
+
+* The kernel on a ring
+
+Let $A$ be the stiffness of the bath, $C$ its coupling to the coordinates of the
+system, and $s = \nu_k^2$ the square of a frequency of the ring from
+=matsubara_shifts=. The kernel depends on where the bath rests when the system
+moves:
+
+- =BathPotential::Frozen= is a bath that stays where the reactant holds it. Its
+  kernel is $-C^T (A + s)^{-1} C$.
+- =BathPotential::Relaxed= is a bath that is relaxed in the potential you
+  already have. Its kernel is $C^T [A^{-1} - (A + s)^{-1}] C$, which is zero for
+  the mean position of the ring. It is computed as
+  $s\, C^T A^{-1} (A + s)^{-1} C$, so a stiff bath keeps its digits.
+
+=bound_kernel= never needs $A$ itself. It takes an orthonormal basis $Q$ that
+contains $C$, the products $A Q$, and a lower bound of the spectrum of $A$. The
+last one has to come from you, because no product with $A$ can prove it.
+
+On a complete basis the kernel is exact. On a smaller one it lies between two
+bounds: the difference from either bound is a matrix whose eigenvalues all have
+one sign. The lower response is the one of $Q^T A Q$. The upper one is the
+response of a larger matrix, whose lowest eigenvalue is the bound that you gave
+@@rst::cite:`golubMeurant1994,golubMeurant2010`@@. The bounds close as the basis
+grows.
+
+=log_rate_sensitivity= takes a stationary ring, the derivatives of its rate and a
+kernel. It returns the largest change of $\ln k$, to first order, for any kernel
+between the two bounds. When it is too large, add vectors to the basis.

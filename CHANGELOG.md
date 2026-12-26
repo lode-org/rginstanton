@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+This release takes a harmonic bath out of the rate. The new interface is Rust only. The C interface and the Python package keep theirs.
+
+### Added
+
+- **A harmonic bath on a ring.** `bound_kernel` gives the imaginary-time kernel that a harmonic bath leaves on the coordinates it couples to, at each frequency of the ring. It takes the products of the bath stiffness with an orthonormal basis that contains the coupling. On a complete basis the kernel is exact, and on a smaller one it lies between two bounds. `log_rate_sensitivity` turns that gap into the largest change of the logarithm of a ring rate. `BathModel`, `bound_response`, `ring_matrix`, `project_ring` and `influence` are the parts.
+- The rate over a parabolic barrier that is coupled to a harmonic bath, above the crossover temperature: `log_escape_rate`, `wolynes_factor` and `crossover_temperature`, for the ohmic and the Drude friction of `MemoryFriction`. At and below the crossover they return an error. `log_escape_rate_with_kernel` takes any other bath, and `discretize_drude` gives the oscillators of a Drude bath.
+
 ### Changed
 
 - The rules `GaussLegendre` and `GaussJacobi` of `TurningQuadratureRule` take their nodes and weights from the pure-Rust module `rules` of `gauss-jacobi-quad` 0.6.1, which rounds each number once. On two model barriers with 4 to 512 nodes, the actions and periods from them change by at most 1.3e-15, and the Goswami factors by at most 8e-14. The default rule keeps all its digits.

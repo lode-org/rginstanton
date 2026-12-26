@@ -36,6 +36,8 @@ for name; do
                HarmonicReference PotentialPath TwistedConstraintNewton" ;;
     geodesics)
         units="ZeroEnergyGeodesic" ;;
+    baths)
+        units= ;;
     gp)
         units=
         for headers in "$source"/subprojects/*/include; do
