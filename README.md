@@ -1,6 +1,6 @@
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/_static/logo-dark.svg">
-  <img alt="rginstanton" src="docs/_static/logo-light.svg" width="288" height="72">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/source/_static/logo-dark.svg">
+  <img alt="rginstanton" src="docs/source/_static/logo-light.svg" width="288" height="72">
 </picture>
 
 # rginstanton
