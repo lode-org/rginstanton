@@ -577,7 +577,9 @@ NB_MODULE(_core, m) {
       "molecular=True aligns each image of the free molecule to the one before it. adjacent_alignment=False aligns every image to the first one, which makes the action too large when the molecule turns far along the band. The default callback receives one image. "
       "With batch_surface=True, surface(x) receives (rows, 3N) and returns (rows,) energies "
       "and (rows, 3N) gradients in input order. Call counts count geometries. "
-      "beads=0 skips the rate and leaves log_rate_over_reactant as NaN. A calculator exception "
+      "beads=0 skips the rate and leaves log_rate_over_reactant as NaN. "
+      "image_hessian_step=None takes the cube root of machine epsilon times the Cartesian length of the path. "
+      "A step below 1e-11 times the largest Cartesian coordinate raises RuntimeError. A calculator exception "
       "propagates. An unconverged search raises with the C status.");
 
   m.def(

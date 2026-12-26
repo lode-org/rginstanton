@@ -289,8 +289,10 @@ typedef struct {
 } rginstanton_lineb_rate_diagnostics_t;
 
 /** Counted solve with selectable image-Hessian interpolation. A null step
- * uses the native displacement. Optional diagnostic and orbit output buffers
- * add no energy or gradient requests. */
+ * uses the cube root of machine epsilon times the Cartesian length of the
+ * path. A step below 1e-11 times the largest Cartesian coordinate of an image
+ * returns RGINSTANTON_INVALID_PARAMETER. Optional diagnostic and orbit output
+ * buffers add no energy or gradient requests. */
 rginstanton_status_t rginstanton_lineb_solve_counted_rate(const rginstanton_lineb_config_t *cfg,
                                        int64_t n_images, int64_t n_atoms,
                                        const double *positions,
