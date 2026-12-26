@@ -30,6 +30,7 @@
 //! either fixed `κ` or fixed `κ |f|` according to the endpoint restraint.
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
+pub(crate) use rgmin::vecops::nrm2 as l2;
 
 use super::align::{self, Placement};
 use super::force_scale::force_scale;
@@ -340,10 +341,6 @@ fn rotate_into(force: &mut Array1<f64>, placement: &Placement) {
         }
     }
     *force = rotated;
-}
-
-pub(crate) fn l2(v: ArrayView1<f64>) -> f64 {
-    v.dot(&v).sqrt()
 }
 
 /// Flat mass-weighted coordinates, image by image.

@@ -6,6 +6,7 @@
 //! [`optimize_ring`](crate::optimize_ring) are such searches.
 
 use ndarray::{Array1, Array2, ArrayView2, s};
+use rgmin::vecops::nrm2;
 
 use crate::PointSurface;
 use crate::checked;
@@ -316,7 +317,7 @@ pub(crate) fn blocks(q: &Array1<f64>, nodes: usize) -> Vec<Array1<f64>> {
 }
 
 pub(crate) fn norm(v: &Array1<f64>) -> f64 {
-    v.dot(v).sqrt()
+    nrm2(v.view())
 }
 
 pub(crate) fn largest_norm<'a>(points: impl IntoIterator<Item = &'a Array1<f64>>) -> f64 {

@@ -5,17 +5,9 @@
 //! short beside a long one, and a plain sum of squares then overflows or
 //! loses the short link.
 
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
-use rgmin::vecops::{self, gemm, gemv};
+use ndarray::{Array1, Array2, ArrayView1, Axis};
+pub(super) use rgmin::vecops::{dot, gemm as mm, gemv as mv, nrm2 as norm};
 use rgsafemath_core::{blue_norm2, two_prod_fma};
-
-pub(super) fn dot(x: ArrayView1<'_, f64>, y: ArrayView1<'_, f64>) -> f64 {
-    vecops::dot(x, y)
-}
-
-pub(super) fn norm(x: ArrayView1<'_, f64>) -> f64 {
-    vecops::nrm2(x)
-}
 
 pub(super) fn stable_norm(x: ArrayView1<'_, f64>) -> f64 {
     match x.as_slice() {
@@ -36,18 +28,10 @@ pub(super) fn stacked_norm(rows: &[Array1<f64>]) -> f64 {
     blue_norm2(&entries)
 }
 
-pub(super) fn mv(matrix: ArrayView2<'_, f64>, vector: ArrayView1<'_, f64>) -> Array1<f64> {
-    gemv(matrix, vector)
-}
-
-pub(super) fn mm(left: ArrayView2<'_, f64>, right: ArrayView2<'_, f64>) -> Array2<f64> {
-    gemm(left, right)
-}
-
 pub(super) fn outer(column: ArrayView1<'_, f64>, row: ArrayView1<'_, f64>) -> Array2<f64> {
     let column = column.insert_axis(Axis(1));
     let row = row.insert_axis(Axis(0));
-    gemm(column, row)
+    mm(column, row)
 }
 
 pub(super) fn eye(dimension: usize) -> Array2<f64> {

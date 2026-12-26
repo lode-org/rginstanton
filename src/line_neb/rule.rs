@@ -1,6 +1,7 @@
 //! Which forces move the images of a fixed-energy band.
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
+pub(super) use rgmin::vecops::nrm2 as norm;
 
 use super::{LineNebConfig, MeasuredBand, evaluate, improved_tangent, max_abs, segments, upwind};
 use crate::SaddleError;
@@ -188,10 +189,6 @@ fn bisector(left: &Array1<f64>, right: &Array1<f64>) -> Result<Array1<f64>, Sadd
         ));
     }
     Ok(sum / length)
-}
-
-pub(super) fn norm(vector: ArrayView1<'_, f64>) -> f64 {
-    vector.dot(&vector).sqrt()
 }
 
 /// Unit tangents of a path from essentially nonoscillatory interpolation.
