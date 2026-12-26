@@ -935,8 +935,8 @@ impl LinebSession {
 
     /// What to add to the message of a search that failed: empty, unless the
     /// forces do not match the energies along its last band. The images alone
-    /// measure that roughly, so the surface is asked between them, and only
-    /// when the first band looked wrong.
+    /// measure that roughly, so the surface is asked between them only when
+    /// the first band looked wrong.
     pub(crate) fn force_hint<S: PointSurface>(&self, surface: &S) -> String {
         if !self.first_force_scale.is_some_and(force_scale::is_wrong) {
             return String::new();

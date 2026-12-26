@@ -413,7 +413,7 @@ def test_forces_that_do_not_match_the_energies_are_named(factor: float) -> None:
 
 @pytest.mark.parametrize(("factor", "blamed"), [(1.0, False), (-1.0, True), (27.2114, True)])
 def test_a_stopped_search_blames_only_wrong_forces(factor: float, blamed: bool) -> None:
-    """The images alone give right forces a scale of 0.3 on this barrier."""
+    """The images alone give right forces a scale of about 0.3 on this barrier."""
     energy = 0.003
     turn = math.acosh(1.0 / math.sqrt(energy))
 
