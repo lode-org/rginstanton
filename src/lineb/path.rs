@@ -855,11 +855,11 @@ fn simpson_s<S: PointSurface>(
 /// The step doubles when that discrepancy is smaller by `2⁵`, the order
 /// of the local Runge–Kutta error, and halves otherwise.
 ///
-/// The dynamics sees only forces, so its energy drifts by the accepted
-/// discrepancies. Into an end knot barely above `E` that drift can turn
-/// the particle short of the knot. A turn within the summed allowance of
-/// the accepted steps closes the gap `r` at the turning-point time
-/// `√(2r/|a|)`.
+/// The dynamics sees only forces. An error of the forces, like that of the
+/// integration, shifts the turning point, so the particle turns short of the
+/// end or arrives there with velocity to spare. The time to its own rest is
+/// first order in that error, while the time to the end alone goes with its
+/// square root.
 pub(super) fn dynamics<S: PointSurface>(
     surface: &S,
     masses: &Masses,
@@ -874,6 +874,7 @@ pub(super) fn dynamics<S: PointSurface>(
     // or the half period drifts off the quadrature.
     let panels = (2 * pairs) as f64;
     let tolerance = spacing / panels.powi(4);
+    let rest = spacing / panels.powi(2);
     let started = sample(surface, masses, curve, energy, 0.0)?;
     let mut velocity = started.sigma / started.speed;
     let accel0 = acceleration(surface, masses, curve, 0.0, velocity)?;
@@ -884,19 +885,15 @@ pub(super) fn dynamics<S: PointSurface>(
     }
     let driving = accel0.abs().max(velocity * velocity / spacing);
     let mut dt = (2.0 * spacing / driving).sqrt() / (2 * pairs) as f64;
+    let end = |lambda| sample(surface, masses, curve, energy, lambda);
     let mut lambda = 0.0;
     let mut time = 0.0;
-    let mut accepted = 0.0;
+    // Largest kinetic energy so far, which is the height of the barrier.
+    let mut peak = 0.5 * velocity * velocity;
     while lambda < length {
         let remaining = length - lambda;
-        if remaining <= tolerance || remaining.is_nan() {
-            // The last gap is inside one accepted step. On the way into a
-            // turning point, v = √(2 |∂V/∂λ| · remaining), so the gap
-            // takes twice remaining/v.
-            if velocity > 0.0 {
-                time += 2.0 * remaining / velocity;
-            }
-            break;
+        if remaining <= tolerance {
+            return Ok(time + time_to_rest(&end(length)?, velocity, peak)?);
         }
         if dt <= 0.0 || dt.is_nan() {
             return Err(SaddleError::Stalled(format!(
@@ -914,8 +911,12 @@ pub(super) fn dynamics<S: PointSurface>(
         let forward = advanced > 0.0 && half_velocity > 0.0;
         if discrepancy <= tolerance && forward {
             if half_lambda >= length {
-                time += dt * remaining / advanced;
-                lambda = length;
+                let mean = (half_velocity - velocity) / dt;
+                let arrival = (velocity * velocity + 2.0 * mean * remaining)
+                    .max(0.0)
+                    .sqrt();
+                time += 2.0 * remaining / (velocity + arrival);
+                return Ok(time + time_to_rest(&end(length)?, arrival, peak)?);
             } else {
                 let advanced_to = half_lambda;
                 if advanced_to <= lambda || advanced_to.is_nan() {
@@ -926,20 +927,18 @@ pub(super) fn dynamics<S: PointSurface>(
                 lambda = advanced_to;
                 velocity = half_velocity;
                 time += dt;
-                accepted += 1.0;
+                peak = peak.max(0.5 * velocity * velocity);
                 if discrepancy * 32.0 <= tolerance || discrepancy.is_nan() {
                     dt *= 2.0;
                 }
             }
-        } else if half_velocity <= 0.0 && remaining <= (accepted + 1.0) * tolerance {
-            let accel = acceleration(surface, masses, curve, lambda, velocity)?;
-            if accel >= 0.0 || accel.is_nan() {
-                return Err(SaddleError::Invalid(
-                    "the path turns back before its end without a turning point".into(),
-                ));
-            }
-            time += (2.0 * remaining / -accel).sqrt();
-            break;
+        } else if half_velocity <= 0.0
+            && velocity * velocity * dt <= 2.0 * rest * (velocity - half_velocity)
+        {
+            // The deceleration is constant over what is left up to the turn.
+            let turn = end(lambda)?;
+            refuse_wrong_forces(&turn, turn.gap, peak)?;
+            return Ok(time + time_to_rest(&end(length)?, velocity, peak)?);
         } else {
             dt *= 0.5;
         }
@@ -948,6 +947,33 @@ pub(super) fn dynamics<S: PointSurface>(
         }
     }
     Ok(time)
+}
+
+/// Largest energy, relative to the height of the barrier, by which the forces
+/// may miss the energies along the path.
+const FORCE_DRIFT: f64 = 0.5;
+
+/// Time from `velocity` at the end of the path to rest, less that of a particle
+/// with the energy of the surface there.
+fn time_to_rest(end: &Sample, velocity: f64, peak: f64) -> Result<f64, SaddleError> {
+    let momentum = velocity * end.speed;
+    refuse_wrong_forces(end, 0.5 * momentum * momentum - end.gap, peak)?;
+    let deceleration = -end.slope / end.speed;
+    if deceleration > 0.0 {
+        Ok((momentum - end.sigma) / deceleration)
+    } else {
+        Ok(0.0)
+    }
+}
+
+fn refuse_wrong_forces(at: &Sample, drift: f64, peak: f64) -> Result<(), SaddleError> {
+    if peak > 0.0 && drift <= FORCE_DRIFT * peak {
+        return Ok(());
+    }
+    Err(SaddleError::Invalid(format!(
+        "the forces are not the gradient of the energy: their work along the path up to parameter {} misses the energy there by {drift:.2e}, with a barrier {peak:.2e} above the tunneling energy",
+        at.lambda
+    )))
 }
 
 fn rk4<S: PointSurface>(
