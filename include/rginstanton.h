@@ -124,7 +124,9 @@ rginstanton_status_t rginstanton_lineb_config_default(double opt_tol, double per
  * masses: molecular 0 expands each mass to the three Cartesian
  * coordinates without rigid alignment; molecular 1 aligns every image
  * of the molecule to the first by a quaternion fit; molecular 2 aligns
- * each image to its neighbour. beads 0 returns the path only and writes NaN into
+ * each image to its neighbour. With 1 and 2 a surface whose energy changes
+ * when the whole molecule moves or turns is RGINSTANTON_INVALID_PARAMETER;
+ * use 0 there. beads 0 returns the path only and writes NaN into
  * log_rate_over_reactant; beads must be 0 or at least 2. An unconverged
  * path returns RGINSTANTON_STALLED after writing the last images into
  * optimized_positions. Reuses the host surface callback through

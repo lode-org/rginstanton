@@ -1316,3 +1316,88 @@ fn multipass_gpridge_oie_active_learning_and_curvature_work_against_libgpridge()
     assert_eq!(trace_vars.len(), n_images);
     assert!(trace_vars.iter().all(|&v| v.is_finite() && v >= 0.0));
 }
+
+/// Two atoms at a distance of 2 whose bond stretches by `s`, the coordinate of
+/// a barrier. `field` holds the first atom at the origin of a fixed surface.
+struct Stretch {
+    field: f64,
+    noise: f64,
+    calls: std::sync::atomic::AtomicU64,
+}
+
+impl Stretch {
+    fn new(field: f64, noise: f64) -> Self {
+        Self {
+            field,
+            noise,
+            calls: Default::default(),
+        }
+    }
+
+    fn seed() -> Array2<f64> {
+        let turn = 2.0_f64.acosh();
+        Array2::from_shape_fn((9, 6), |(i, k)| match k {
+            3 => 2.0 + 0.9 * turn * (i as f64 / 4.0 - 1.0),
+            _ => 0.0,
+        })
+    }
+}
+
+impl PointSurface for Stretch {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let d: Vec<f64> = (0..3).map(|k| x[3 + k] - x[k]).collect();
+        let bond = d.iter().map(|v| v * v).sum::<f64>().sqrt();
+        let height = 1.0 / (bond - 2.0).cosh();
+        let slope = -2.0 * height * height * (bond - 2.0).tanh();
+        let held: f64 = (0..3).map(|k| x[k] * x[k]).sum();
+        let call = self
+            .calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let gradient = Array1::from_shape_fn(6, |i| {
+            let pair = slope * d[i % 3] / bond;
+            let error = self.noise * ((7 * call + 1) as f64 * (i + 1) as f64).sin();
+            error
+                + if i < 3 {
+                    self.field * x[i] - pair
+                } else {
+                    pair
+                }
+        });
+        Ok((height * height + 0.5 * self.field * held, gradient))
+    }
+}
+
+/// The alignment of a molecule drops the net force and torque, which are real
+/// on a surface that is fixed in space, also when they vanish on the seed.
+#[test]
+fn a_molecule_on_a_fixed_surface_is_refused() {
+    let config = || LinebConfig::new(1e-2, 1e-2).with_endpoint_convergence(true);
+    let free = Masses::molecule(&[4.0, 1.0]).unwrap();
+    for masses in [free.clone(), free.with_adjacent_alignment(true)] {
+        let session =
+            |masses: Masses| LinebSession::new(config(), masses, Stretch::seed(), 0.25).unwrap();
+        for field in [0.1, 1.0] {
+            let surface = Stretch::new(field, 0.0);
+            for error in [
+                session(masses.clone()).step(&surface).unwrap_err(),
+                session(masses.clone()).path(&surface).unwrap_err(),
+            ] {
+                let text = error.to_string();
+                assert!(text.contains("molecular=False"), "{text}");
+            }
+        }
+        let run = |noise| {
+            let surface = Stretch::new(0.0, noise);
+            let mut session = session(masses.clone());
+            let report = session.run(&surface, 2000).unwrap();
+            assert_eq!(report.status, LinebStatus::Converged);
+            report.action
+        };
+        // The net forces are errors here, a hundredth of the largest force.
+        assert!((run(0.005) - run(0.0)).abs() < 0.02);
+        // Coordinates without alignment take the fixed surface.
+        let coordinates =
+            Masses::coordinates(Array1::from(vec![4.0, 4.0, 4.0, 1.0, 1.0, 1.0]).view()).unwrap();
+        assert!(session(coordinates).step(&Stretch::new(1.0, 0.0)).is_ok());
+    }
+}

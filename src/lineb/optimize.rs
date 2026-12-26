@@ -14,6 +14,7 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use rgmin::{Accept, Control, FireVariant, Method, Oracle, Solver, quickmin_project};
 
 use super::action;
+use super::align;
 use super::mass::Masses;
 use super::path;
 use crate::band::check_force_driven;
@@ -582,10 +583,11 @@ impl LinebSession {
 
     /// `w` from [`LinebConfig::turning_width`] and the highest image's
     /// height above the energy. Every interior image must be at
-    /// `V ≥ E + w`.
+    /// `V ≥ E + w`. For a molecule this is also where a surface that is fixed
+    /// in space is refused, before the first alignment.
     fn turning_width<S: PointSurface>(&self, surface: &S) -> Result<f64, SaddleError> {
         let n = self.weighted.nrows();
-        let mut top = f64::NEG_INFINITY;
+        let (mut top, mut highest) = (f64::NEG_INFINITY, 0);
         let mut lowest_interior = f64::INFINITY;
         for (i, row) in self.weighted.rows().into_iter().enumerate() {
             let x = self.masses.to_cartesian(row)?;
@@ -593,7 +595,9 @@ impl LinebSession {
             if !potential.is_finite() {
                 return Err(SaddleError::NonFinite("tunneling image"));
             }
-            top = top.max(potential);
+            if potential > top {
+                (top, highest) = (potential, i);
+            }
             if i > 0 && i + 1 < n {
                 lowest_interior = lowest_interior.min(potential);
             }
@@ -604,6 +608,13 @@ impl LinebSession {
                 "every interior tunneling image must start at V >= E + {width}"
             )));
         }
+        align::refuse_fixed_surface(
+            surface,
+            &self.masses,
+            self.weighted.row(highest),
+            top,
+            top - self.energy,
+        )?;
         Ok(width)
     }
 
@@ -1282,11 +1293,23 @@ impl LinebSession {
             };
 
         let measured = acquire_batch(&mut cache, &start, &mut counts.training_evaluations)?;
-        let top = measured
-            .iter()
-            .map(|v| v.0)
-            .fold(f64::NEG_INFINITY, f64::max);
+        let (highest, top) = measured.iter().map(|v| v.0).enumerate().fold(
+            (0, f64::NEG_INFINITY),
+            |best, (i, v)| {
+                if v > best.1 { (i, v) } else { best }
+            },
+        );
         let width = self.config.turning_width * (top - self.energy);
+        align::refuse_fixed_surface(
+            &crate::lineb::Counted {
+                surface,
+                calls: &self.evaluations,
+            },
+            &self.masses,
+            self.weighted.row(highest),
+            top,
+            top - self.energy,
+        )?;
         let assess = |weighted: &Array2<f64>,
                       samples|
          -> Result<Option<(f64, action::Assembly)>, SaddleError> {

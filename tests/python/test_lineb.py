@@ -162,6 +162,37 @@ def test_lineb_solve_rejects_shape_mismatches() -> None:
         )
 
 
+@pytest.mark.parametrize("adjacent", [False, True])
+def test_molecule_on_a_fixed_surface_is_refused(adjacent: bool) -> None:
+    def surface(x: np.ndarray, field: float) -> tuple[np.ndarray, np.ndarray]:
+        first, second = x.reshape(2, 3)
+        bond = np.linalg.norm(second - first)
+        height = 1 / np.cosh(bond - 2) ** 2
+        pull = -2 * height * np.tanh(bond - 2) * (second - first) / bond
+        energy = height + field * (first**2).sum() / 2
+        return np.array([energy]), np.concatenate([field * first - pull, pull]).reshape(1, 6)
+
+    positions = np.zeros((9, 6))
+    positions[:, 3] = 2 + 0.9 * np.linspace(-np.arccosh(2), np.arccosh(2), 9)
+    masses = np.array([4.0, 1.0])
+
+    def solve(field: float, **options) -> LinebResult:
+        return lineb_solve(
+            lambda x: surface(x, field), positions, masses, 0.25, 1e-2, 1e-2,
+            endpoint_convergence=True, **options,
+        )
+
+    aligned = dict(molecular=True, adjacent_alignment=adjacent)
+    assert solve(0.0, **aligned).action > 0
+    assert solve(1.0, molecular=False).action > 0
+    with pytest.raises(RuntimeError, match="molecular=False"):
+        solve(1.0, **aligned)
+    with pytest.raises(RuntimeError, match="molecular=False"):
+        lineb_rate_from_hessians(
+            lambda x: surface(x, 1.0), positions, masses, 0.25, 8, np.zeros((9, 6, 6)), **aligned
+        )
+
+
 def test_lineb_fixed_endpoint_coefficient() -> None:
     positions, energy, _ = eckart_seed()
     result = lineb_solve(eckart, positions, np.ones(1), energy, 0.5, 0.5, endpoint_kappa=0.2)

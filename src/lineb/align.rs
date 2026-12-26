@@ -10,9 +10,11 @@
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use rgmin::{RigidMode, RigidRequest, RigidWorkspace};
 
+use super::mass::Masses;
 use crate::error::SaddleError;
 use crate::kabsch::kabsch_rotation;
 use crate::mass_metric::MassMetric;
+use crate::minmode::PointSurface;
 use crate::rigid_motion::{center, centre_of_mass, check_atom_masses};
 
 /// Rigid placement that takes one image onto the reference orientation.
@@ -114,6 +116,74 @@ pub(crate) fn restore_force(
         }
     }
     *force = rotated;
+    Ok(())
+}
+
+/// Change of the energy of a moved copy, relative to the height of the barrier
+/// above the tunneling energy, from which a surface is fixed in space.
+const FREE_ENERGY_CHANGE: f64 = 0.02;
+
+/// Refuses a surface that is fixed in space for a molecule.
+///
+/// The alignment moves and turns every image and drops the net force and
+/// torque, which is right only if the energy does not depend on the place and
+/// the orientation of the molecule. Two copies of one image show whether it
+/// does. The energies are compared, and not the net forces, because the errors
+/// of a net force do not cancel, and because the net force can vanish on a
+/// fixed surface as well.
+///
+/// `image` is mass-weighted and has the energy `energy`, `height` above the
+/// tunneling energy. A band below that energy is refused elsewhere.
+pub(crate) fn refuse_fixed_surface<S: PointSurface>(
+    surface: &S,
+    masses: &Masses,
+    image: ArrayView1<f64>,
+    energy: f64,
+    height: f64,
+) -> Result<(), SaddleError> {
+    let Some(atoms) = masses.atoms.filter(|_| height > 0.0) else {
+        return Ok(());
+    };
+    let x = masses.to_cartesian(image)?;
+    let com = centre_of_mass(image, masses.metric(), atoms)?;
+    let radius = (0..atoms)
+        .map(|atom| {
+            (0..3)
+                .map(|k| (x[3 * atom + k] - com[k]).powi(2))
+                .sum::<f64>()
+        })
+        .fold(0.0, f64::max)
+        .sqrt();
+    // A shift by the size of the molecule and a turn by about 57 degrees, both
+    // along no axis of symmetry, then both reversed.
+    let axis = [2.0 / 7.0, 3.0 / 7.0, 6.0 / 7.0];
+    let mut copies = Array2::zeros((2, x.len()));
+    for (side, sign) in [1.0_f64, -1.0].into_iter().enumerate() {
+        let (sin, cos) = sign.sin_cos();
+        for atom in 0..atoms {
+            let r = [0, 1, 2].map(|k| x[3 * atom + k] - com[k]);
+            let along: f64 = (0..3).map(|k| axis[k] * r[k]).sum();
+            for k in 0..3 {
+                let (i, j) = ((k + 1) % 3, (k + 2) % 3);
+                let turned = r[k] * cos
+                    + (axis[i] * r[j] - axis[j] * r[i]) * sin
+                    + axis[k] * along * (1.0 - cos);
+                copies[(side, 3 * atom + k)] = com[k] + turned + sign * radius * axis[i];
+            }
+        }
+    }
+    let moved = surface.eval_batch(copies.view())?;
+    if moved.len() != 2 || moved.iter().any(|(v, _)| !v.is_finite()) {
+        return Err(SaddleError::NonFinite("moved copy of a molecule"));
+    }
+    let change = moved
+        .iter()
+        .fold(0.0_f64, |change, (v, _)| change.max((v - energy).abs()));
+    if change > FREE_ENERGY_CHANGE * height {
+        return Err(SaddleError::Invalid(format!(
+            "the energy changes by {change:.2e} when the whole molecule moves and turns, so the surface is fixed in space and must not be aligned: set molecular=False (molecular 0 in C, Masses::coordinates in Rust)"
+        )));
+    }
     Ok(())
 }
 

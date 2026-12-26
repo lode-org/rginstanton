@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A molecule on a surface that is fixed in space is an error when the images are aligned (`molecular=True` in Python and INI files, `molecular` 1 or 2 in C, `Masses::molecule` in Rust). The alignment moved the images to other places of the surface and dropped the net force and torque, so the path and the rate were wrong without an error. A diatomic that hops over a ridge had the action 2.36 instead of 19.12, and an atom that moves between two atoms held in place had 73.1 instead of 7.44.
+  - Set `molecular=False` (`molecular` 0, `Masses::coordinates`) on such a surface.
+  - Two more evaluations at the start of each run compare the energy of the highest image with that of two moved and turned copies. A change above 2 % of the height of that image above the tunneling energy is refused. Weaker surfaces pass; they changed the action by less than 1 % in the case tested.
+  - Forces with errors do not trigger it.
+
 ## [0.9.1] - 2026-12-25
 
 ### Fixed

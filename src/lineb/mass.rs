@@ -39,7 +39,9 @@ impl Masses {
     }
 
     /// One positive finite mass per atom, expanded to three coordinates,
-    /// with quaternion alignment.
+    /// with quaternion alignment. The surface must be that of a free molecule:
+    /// one that is fixed in space is an error when the session first evaluates
+    /// it, and needs [`Self::coordinates`].
     pub fn molecule(atom_mass: &[f64]) -> Result<Self, SaddleError> {
         if atom_mass.len() < 2 {
             return Err(SaddleError::Invalid(

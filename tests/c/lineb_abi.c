@@ -31,6 +31,30 @@ static rginstanton_status_t surface(void *user, rginstanton_surface_request_t *r
   return RGINSTANTON_OK;
 }
 
+/* A bond that stretches over a barrier, with its first atom held at the origin. */
+static rginstanton_status_t held_pair(void *user, rginstanton_surface_request_t *req) {
+  (void)user;
+  const int64_t rows =
+      (req->flags & RGINSTANTON_REQ_ONE_IMAGE) ? 1 : req->n_images;
+  for (int64_t r = 0; r < rows; ++r) {
+    const double *p = req->positions + 6 * r;
+    double *g = req->gradients + 6 * r;
+    double bond = 0., held = 0.;
+    for (int k = 0; k < 3; ++k) {
+      bond += (p[3 + k] - p[k]) * (p[3 + k] - p[k]);
+      held += 0.5 * p[k] * p[k];
+    }
+    bond = sqrt(bond);
+    const double s = 1. / cosh(bond - 2.);
+    req->energies[r] = s * s + held;
+    for (int k = 0; k < 3; ++k) {
+      g[3 + k] = -2. * s * s * tanh(bond - 2.) * (p[3 + k] - p[k]) / bond;
+      g[k] = p[k] - g[3 + k];
+    }
+  }
+  return RGINSTANTON_OK;
+}
+
 static int fail(const char *msg, rginstanton_status_t st) {
   fprintf(stderr, "%s (%s)\n", msg, rginstanton_status_name(st));
   return 1;
@@ -346,6 +370,19 @@ int main(void) {
           RGINSTANTON_LINEB_LINEAR_SEED | RGINSTANTON_LINEB_PROJECTED_VERLET,
           NULL, NULL, NULL, NULL, NULL, NULL, NULL, &opt) != RGINSTANTON_INVALID_PARAMETER) {
     return fail("conflicting projected_verlet and lbfgs", RGINSTANTON_INVALID_PARAMETER);
+  }
+
+  double pair[N_IMAGES * 6] = {0}, pair_out[N_IMAGES * 6];
+  const double pair_masses[2] = {4., 1.};
+  for (int i = 0; i < N_IMAGES; ++i)
+    pair[6 * i + 3] = 2. + 0.9 * acosh(2.) * (2. * i / (N_IMAGES - 1) - 1.);
+  for (int32_t molecular = 1; molecular <= 2; ++molecular) {
+    const rginstanton_status_t aligned = rginstanton_lineb_solve(
+        &cfg, N_IMAGES, 2, pair, pair_masses, molecular, 0.25, 200, 0,
+        held_pair, NULL, pair_out, &result);
+    if (aligned != RGINSTANTON_INVALID_PARAMETER || isfinite(result.action) ||
+        !strstr(rginstanton_last_error(), "molecular 0 in C"))
+      return fail("aligned molecule on a fixed surface", aligned);
   }
 
   printf("RGINSTANTON_LINEB_ABI_OK action=%.6g iter=%lld\n", action, iterations);
