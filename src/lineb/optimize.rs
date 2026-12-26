@@ -23,6 +23,10 @@ use crate::checked;
 use crate::error::SaddleError;
 use crate::minmode::PointSurface;
 
+/// Largest [`LinebConfig::quadrature_pairs`]. The error of the period goes as
+/// the fourth power of the panel width and reaches rounding long before that.
+pub const MAX_QUADRATURE_PAIRS: usize = 1 << 12;
+
 /// Controls for a fixed-energy optimal tunneling path.
 ///
 /// The spring `k` and the endpoint scale are the values of appendix A
@@ -95,7 +99,8 @@ pub struct LinebConfig {
     pub linear_replica_clock: bool,
     /// Propagate the signed inverted-potential force interpolated from the images.
     pub interpolated_force_clock: bool,
-    /// Simpson pairs on each chord when the period is integrated.
+    /// Simpson pairs on each chord when the period is integrated, from 1 to
+    /// [`MAX_QUADRATURE_PAIRS`].
     pub quadrature_pairs: usize,
     /// Fixed-time-step projected velocity Verlet instead of [`Self::method`].
     ///
@@ -232,10 +237,11 @@ impl LinebConfig {
                 "hbar and the Boltzmann constant must be finite and positive".into(),
             ));
         }
-        if self.quadrature_pairs < 1 {
-            return Err(SaddleError::Invalid(
-                "the period quadrature needs at least one Simpson pair per chord".into(),
-            ));
+        if !(1..=MAX_QUADRATURE_PAIRS).contains(&self.quadrature_pairs) {
+            return Err(SaddleError::Invalid(format!(
+                "the period quadrature needs from 1 to {MAX_QUADRATURE_PAIRS} Simpson pairs per chord, received {}",
+                self.quadrature_pairs
+            )));
         }
         check_force_driven(&self.method)?;
         if matches!(self.method, Method::Lbfgs { memory: 0, .. }) {
