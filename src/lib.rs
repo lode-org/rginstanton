@@ -45,6 +45,7 @@ pub mod loop_rate;
 pub mod mass_metric;
 pub mod midpoint_action;
 pub mod modelled_surface;
+pub mod orbit_check;
 pub mod path_correction;
 pub mod path_search;
 pub mod rate_response;
@@ -103,6 +104,7 @@ pub use loop_rate::{
 pub use mass_metric::{MassMetric, MetricCovector, MetricPoint, MetricTangent};
 pub use midpoint_action::midpoint_taylor_action;
 pub use modelled_surface::ModelledSurface;
+pub use orbit_check::require_orbit;
 pub use path_correction::{HarmonicLoop, HarmonicPathCorrection, PointCurvature};
 pub use path_search::{PathConstraints, PathSearchCounts, PathSearchStatus, PathSurface};
 pub use rate_response::{RateResponse, curvature_trace_gradients};

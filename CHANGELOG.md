@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `MetastableWell::require_orbit` refuses a ring that is no orbit of the surface, and `require_orbit` does so for the energies and momenta of any path. `RingRate` and `ArcRate` have the field `energy_spread`.
+
+### Changed
+
+- An omitted `image_hessian_step` is the cube root of machine epsilon times the Cartesian length of the path, the step that the bead Hessian has. It was a mass-weighted length, which changed with the units and with the distance of the molecule from the origin.
+- `MetastableWell::ring_rate` and `ArcState::rate` refuse a path whose energy changes by more than 0.6 of the height that it climbs (0.8 with the force-gradient correction), with an error that asks for more links. With too few links a search converges on paths that the mesh holds and not the surface. On a tilted double well at 0.05 of the crossover temperature, three rings of 32 nodes had the rates `exp(-22.06)`, `exp(-25.02)` and `exp(-27.08)` without an error, where the exact one is `exp(-26.90)`.
+
 ### Fixed
 
 - Every search refuses an array of the wrong size from a surface or a model, with `SaddleError::Shape` and a message such as `surface energies of a band: expected 5 values, received 4`. `LineNebSession::step` panicked on too few energies and dropped the last ones of too many. `FixedEnergyTrajectory::from_images` spread a gradient of one column over all coordinates.
@@ -15,10 +24,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - It affects C calls with `molecular` 1 or 2 and Python calls with `molecular=True`, for a band that this library did not align. Calls with one mass per coordinate and the rates of `lineb_solve` are right. The Rust functions ask for Hessians on the axes of `path.cartesian` and are right with those.
   - To avoid it in these releases, align the images first and compute the Hessians at the aligned images. The positions that `lineb_solve` returns are aligned. Your own alignment has to be the mass-weighted fit of each image to the first one, or to the one before it with `molecular` 2 or `adjacent_alignment=True`.
 - Rates and paths of the fixed-energy route no longer depend on the units of the input. The rate was wrong without an error when the unit of time was long: for an H atom at 119 K and 64 beads, `ln k` was off by 0.02 with time in units of 10 ns and by 3.7 with microseconds. In SI units the band stopped with the error "band image coincides with both neighbours". Atomic units, and eV, angstrom and dalton with fs or ps, gave the right rate and still do.
-
-### Changed
-
-- An omitted `image_hessian_step` is the cube root of machine epsilon times the Cartesian length of the path, the step that the bead Hessian has. It was a mass-weighted length, which changed with the units and with the distance of the molecule from the origin.
 
 ## [0.9.1] - 2026-12-25
 

@@ -237,7 +237,9 @@ impl MetastableWell {
     /// them from its gradients.
     ///
     /// The ring must be stationary with one unstable direction, and must not
-    /// turn on the whole, as for the rate itself.
+    /// turn on the whole, as for the rate itself. This gets no energies and
+    /// cannot tell whether the ring is an orbit: take its rate first, or call
+    /// [`MetastableWell::require_orbit`].
     pub fn ring_response<F>(
         &self,
         ring: &RingAction,
