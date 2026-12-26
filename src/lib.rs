@@ -29,6 +29,7 @@ pub mod bath_reference;
 pub mod calibrated_model;
 #[cfg(feature = "capi")]
 pub mod capi;
+mod checked;
 pub mod cyclic_chain;
 pub mod force_gradient;
 pub mod gaussian_segment;

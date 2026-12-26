@@ -18,6 +18,7 @@
 use ndarray::{Array1, Array2, ArrayView1};
 
 use super::mass::Masses;
+use crate::checked;
 use crate::error::SaddleError;
 use crate::minmode::PointSurface;
 
@@ -627,7 +628,7 @@ pub fn ward_cartesian_hessian_with_symmetry<S: PointSurface>(
     let grad_view = match gradient {
         Some(g) => g,
         None => {
-            let (_, g) = surface.eval(cartesian)?;
+            let (_, g) = checked::eval(surface, cartesian)?;
             owned_grad = g;
             owned_grad.view()
         }
@@ -656,12 +657,7 @@ pub fn ward_cartesian_hessian_with_symmetry<S: PointSurface>(
         }
     }
 
-    let samples = surface.eval_batch(displacements.view())?;
-    if samples.len() != total_points || samples.iter().any(|(_, g)| g.len() != dof) {
-        return Err(SaddleError::Shape(
-            "Ward Hessian gradient batch dimensions differ from displacements".into(),
-        ));
-    }
+    let samples = checked::eval_batch(surface, displacements.view())?;
 
     let mut hvps = Array2::<f64>::zeros((n_int, dof));
     for j in 0..n_int {
@@ -705,12 +701,7 @@ pub(crate) fn full_stencil_cartesian_hessian<S: PointSurface>(
             displacements[(base + 1, column)] -= step * radius;
         }
     }
-    let samples = surface.eval_batch(displacements.view())?;
-    if samples.len() != total_points || samples.iter().any(|(_, g)| g.len() != dof) {
-        return Err(SaddleError::Shape(
-            "image Hessian gradient batch dimensions differ from the displacements".into(),
-        ));
-    }
+    let samples = checked::eval_batch(surface, displacements.view())?;
     let mut hessian = Array2::<f64>::zeros((dof, dof));
     for column in 0..dof {
         for (ri, &(_, weight)) in rw.iter().enumerate() {

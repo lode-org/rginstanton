@@ -17,6 +17,7 @@ use super::action;
 use super::mass::Masses;
 use super::path;
 use crate::band::check_force_driven;
+use crate::checked;
 use crate::error::SaddleError;
 use crate::minmode::PointSurface;
 
@@ -589,7 +590,7 @@ impl LinebSession {
         let mut lowest_interior = f64::INFINITY;
         for (i, row) in self.weighted.rows().into_iter().enumerate() {
             let x = self.masses.to_cartesian(row)?;
-            let (potential, _) = surface.eval(x.view())?;
+            let (potential, _) = checked::eval(surface, x.view())?;
             if !potential.is_finite() {
                 return Err(SaddleError::NonFinite("tunneling image"));
             }
@@ -998,7 +999,7 @@ impl LinebSession {
         let last = weighted.nrows() - 1;
         let tangent = |end: usize, neighbour: usize| -> Result<Vec<f64>, SaddleError> {
             let x = self.masses.to_cartesian(weighted.row(end))?;
-            let (_, gradient) = surface.eval(x.view())?;
+            let (_, gradient) = checked::eval(surface, x.view())?;
             let force = self.masses.weighted_force(gradient.view())?;
             let norm = action::l2(force.view());
             if !(norm.is_finite() && norm > 0.0) {
@@ -1252,12 +1253,7 @@ impl LinebSession {
                         for (dst, &src) in missing_idx.iter().enumerate() {
                             batch.row_mut(dst).assign(&points.row(src));
                         }
-                        let obs = surface.eval_batch(batch.view())?;
-                        if obs.len() != missing_idx.len() {
-                            return Err(SaddleError::Shape(
-                                "physical surface returned wrong batch count".into(),
-                            ));
-                        }
+                        let obs = checked::eval_batch(surface, batch.view())?;
                         self.evaluations
                             .fetch_add(missing_idx.len(), Ordering::Relaxed);
                         *completed += missing_idx.len() as i64;
@@ -1267,7 +1263,7 @@ impl LinebSession {
                     } else {
                         for (src, key) in missing_idx.into_iter().zip(missing_keys) {
                             self.evaluations.fetch_add(1, Ordering::Relaxed);
-                            let val = surface.eval(points.row(src))?;
+                            let val = checked::eval(surface, points.row(src))?;
                             *completed += 1;
                             cache.insert(key, val);
                         }

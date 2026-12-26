@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Every search refuses an array of the wrong size from a surface or a model, with `SaddleError::Shape` and a message such as `surface energies of a band: expected 5 values, received 4`. `LineNebSession::step` panicked on too few energies and dropped the last ones of too many. `FixedEnergyTrajectory::from_images` spread a gradient of one column over all coordinates.
+
 ## [0.9.1] - 2026-12-25
 
 ### Fixed

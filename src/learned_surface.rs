@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
+use crate::checked;
 use crate::error::SaddleError;
 use crate::{BandSurface, PointSurface};
 
@@ -72,7 +73,7 @@ pub(crate) fn require_covariance(
     let order = points * (1 + d);
     if covariance.dim() != (order, order) {
         return Err(SaddleError::Shape(format!(
-            "a covariance of {} by {} for the energies and gradients of {points} points in {d} coordinates",
+            "covariance of the energies and gradients at {points} points in {d} coordinates: expected {order} by {order} values, received {} by {}",
             covariance.nrows(),
             covariance.ncols()
         )));
@@ -235,18 +236,8 @@ impl<S: PointSurface + ?Sized> BandSurface for PointRows<'_, S> {
         energies: &mut Array1<f64>,
         gradients: &mut Array2<f64>,
     ) -> Result<(), SaddleError> {
-        let values = self.surface.eval_batch(positions)?;
+        let values = checked::eval_batch(self.surface, positions)?;
         self.rows.fetch_add(positions.nrows(), Ordering::Relaxed);
-        if values.len() != positions.nrows()
-            || values.iter().any(|(_, g)| g.len() != positions.ncols())
-        {
-            return Err(SaddleError::Shape(format!(
-                "a model returns {} values for {} points of {} coordinates",
-                values.len(),
-                positions.nrows(),
-                positions.ncols()
-            )));
-        }
         for (row, (energy, gradient)) in values.into_iter().enumerate() {
             energies[row] = energy;
             gradients.row_mut(row).assign(&gradient);

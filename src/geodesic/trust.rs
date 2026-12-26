@@ -7,6 +7,7 @@
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
 use super::numeric::norm;
+use crate::checked;
 use crate::error::SaddleError;
 use crate::path_search::PathSurface;
 use rgsaddle::PointSurface;
@@ -73,7 +74,7 @@ impl<S> GeodesicProposal<S> {
 
 impl<S: PointSurface> PointSurface for GeodesicProposal<S> {
     fn eval(&self, point: ArrayView1<'_, f64>) -> Result<(f64, Array1<f64>), SaddleError> {
-        self.surface.eval(point)
+        checked::eval(&self.surface, point)
     }
 
     fn eval_batch(
@@ -81,7 +82,7 @@ impl<S: PointSurface> PointSurface for GeodesicProposal<S> {
         points: ArrayView2<'_, f64>,
     ) -> Result<Vec<(f64, Array1<f64>)>, SaddleError> {
         self.check(points)?;
-        self.surface.eval_batch(points)
+        checked::eval_batch(&self.surface, points)
     }
 }
 
@@ -91,6 +92,6 @@ impl<S: PathSurface> PathSurface for GeodesicProposal<S> {
         points: ArrayView2<'_, f64>,
     ) -> Result<Vec<Array2<f64>>, SaddleError> {
         self.check(points)?;
-        self.surface.search_hessians(points)
+        checked::search_hessians(&self.surface, points)
     }
 }
