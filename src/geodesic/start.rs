@@ -672,7 +672,7 @@ impl Chart {
             let slope = plane.dot(&(&gradient + &hessian.dot(&ahead)));
             let down = quadratic_step(plane.dot(&hessian).dot(&plane).view(), &slope, 0, step)?;
             let next = &(&at + &ahead) + &plane.dot(&down);
-            let (energy, slope) = surface.eval(next.view())?;
+            let (energy, slope) = checked::eval(surface, next.view())?;
             let moved = &next - &at;
             secant(&mut hessian, &moved, &(&slope - &gradient));
             let after_a_rise = std::mem::replace(&mut rose, energy > height);

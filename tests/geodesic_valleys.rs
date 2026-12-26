@@ -4,7 +4,7 @@
 use std::f64::consts::PI;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array, s};
 use rginstanton::{
     MetastableWell, PathSurface, PointSurface, PotentialEvaluation, ReferenceDiscretization,
     RigidMotion, RingAction, RingClosure, RingSearchOptions, SaddleError, StationaryPoint,
@@ -251,6 +251,46 @@ impl PathSurface for Valley {
     fn search_hessians(&self, q: ArrayView2<'_, f64>) -> Result<Vec<Array2<f64>>, SaddleError> {
         self.hessians.fetch_add(q.nrows(), Relaxed);
         Ok(q.rows().into_iter().map(|row| self.hessian(row)).collect())
+    }
+}
+
+/// A valley whose gradient has one component for its two coordinates.
+struct Short(Valley);
+
+impl PointSurface for Short {
+    fn eval(&self, q: ArrayView1<'_, f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let (energy, gradient) = self.0.eval(q)?;
+        Ok((energy, gradient.slice(s![..1]).to_owned()))
+    }
+}
+
+impl PathSurface for Short {
+    fn search_hessians(&self, q: ArrayView2<'_, f64>) -> Result<Vec<Array2<f64>>, SaddleError> {
+        self.0.search_hessians(q)
+    }
+}
+
+/// Without and with a held coordinate.
+#[test]
+fn a_gradient_of_the_wrong_size_is_refused() {
+    let shape = Shape::Straight {
+        stiffness: 0.5,
+        degrees: 10.0,
+    };
+    for mass in [1.0, 1836.0] {
+        let valley = Valley::new(shape, mass);
+        let (minimum, saddle) = valley.ends();
+        let period = 5.0 * crossover(&saddle);
+        let options = ThermalStartOptions::default();
+        let free = thermal_instanton_start(&minimum, &saddle, period, 1.0, &valley, &options)
+            .unwrap()
+            .basis
+            .ncols();
+        assert_eq!(free, if mass > 1.0 { 1 } else { 2 });
+        let refused =
+            thermal_instanton_start(&minimum, &saddle, period, 1.0, &Short(valley), &options)
+                .unwrap_err();
+        assert!(matches!(refused, SaddleError::Shape(_)), "{refused}");
     }
 }
 
