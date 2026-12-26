@@ -1315,6 +1315,138 @@ fn multipass_gpridge_oie_active_learning_and_curvature_work_against_libgpridge()
     assert!(trace_vars.iter().all(|&v| v.is_finite() && v >= 0.0));
 }
 
+/// `sech^2(x)` with a constant error in its force.
+struct Tilted(f64);
+
+impl PointSurface for Tilted {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let height = x[0].cosh().powi(-2);
+        let slope = -2.0 * height * x[0].tanh();
+        Ok((height, Array1::from_elem(1, slope + self.0)))
+    }
+}
+
+/// The dynamics follows the forces alone. With an error of one sign it turns
+/// before the end of the path, with one of the other sign it arrives too fast.
+#[test]
+fn errors_of_the_forces_do_not_stop_the_half_period_dynamics() {
+    let turn = 2.0_f64.acosh();
+    let path = |error, stretch: f64| {
+        let images =
+            Array2::from_shape_fn((17, 1), |(i, _)| stretch * turn * (i as f64 / 8.0 - 1.0));
+        let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
+        LinebSession::new(LinebConfig::new(1e-6, 1e-6), masses, images, 0.25)
+            .unwrap()
+            .path(&Tilted(error))
+    };
+    let exact = path(0.0, 1.0).unwrap();
+    for error in [1e-6, 1e-4, 1e-2] {
+        for sign in [1.0, -1.0] {
+            let found = path(sign * error, 1.0).unwrap();
+            assert!((found.action - exact.action).abs() < 1e-6);
+            let change = found.half_period_dynamics - exact.half_period;
+            assert!(change.abs() < 1e-3 + 20.0 * error, "{error}: {change}");
+        }
+    }
+    // Images that begin above the turning point enter with a velocity.
+    for (error, stretch) in [(0.3, 1.0), (-0.3, 1.0), (0.9, 0.99), (-0.9, 0.99)] {
+        let refused = path(error, stretch).unwrap_err().to_string();
+        assert!(
+            refused.contains("not the gradient") || refused.contains("into the barrier"),
+            "{error}: {refused}"
+        );
+    }
+}
+
+/// Two humps of `sech^2(2 (x ± 1))` of the height 0.75, with a constant error
+/// in their force. At `E = 0.05` the dip between them is 0.056 above `E`.
+struct Humps(f64);
+
+impl PointSurface for Humps {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let hump = |centre: f64| (2.0 * (x[0] - centre)).cosh().powi(-2);
+        let slope = |centre: f64| -4.0 * hump(centre) * (2.0 * (x[0] - centre)).tanh();
+        let energy = 0.75 * (hump(-1.0) + hump(1.0));
+        Ok((
+            energy,
+            Array1::from_elem(1, 0.75 * (slope(-1.0) + slope(1.0)) + self.0),
+        ))
+    }
+}
+
+/// A motion that turns back at the dip has crossed half the path, and its time
+/// is half the half period.
+#[test]
+fn a_half_period_dynamics_that_turns_back_inside_the_path_is_an_error() {
+    let path = |error| {
+        let images = Array2::from_shape_fn((33, 1), |(i, _)| 4.0 * i as f64 / 32.0 - 2.0);
+        let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
+        LinebSession::new(LinebConfig::new(1e-6, 1e-6), masses, images, 0.05)
+            .unwrap()
+            .path(&Humps(error))
+    };
+    let exact = path(0.0).unwrap();
+    assert!((exact.half_period_dynamics / exact.half_period - 1.0).abs() < 1e-3);
+    let refused = path(-0.05).unwrap_err().to_string();
+    assert!(refused.contains("turns back"), "{refused}");
+}
+
+/// `sech^2(θ)` of the angle `θ = atan2(x, y)`, with `error` added to `dV/dθ`.
+struct Bent(f64);
+
+impl PointSurface for Bent {
+    fn eval(&self, q: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let angle = q[0].atan2(q[1]);
+        let height = angle.cosh().powi(-2);
+        let along = -2.0 * height * angle.tanh() + self.0;
+        let radius = q[0] * q[0] + q[1] * q[1];
+        let gradient = Array1::from_vec(vec![along * q[1] / radius, -along * q[0] / radius]);
+        Ok((height, gradient))
+    }
+}
+
+/// On three images of a circle the spline moves at 0.79 of its parameter at the
+/// top of the barrier. Measured in that parameter the barrier looked 1.6 times
+/// as high, and a work of the forces off by 0.66 on a barrier of 1.09 passed.
+#[test]
+fn the_force_drift_of_the_half_period_dynamics_is_measured_in_energy() {
+    let path = |error| {
+        let turn = 2.0_f64.acosh();
+        let images = ndarray::array![
+            [-turn.sin(), turn.cos()],
+            [0.0, 1.0],
+            [turn.sin(), turn.cos()]
+        ];
+        let masses = Masses::coordinates(Array1::ones(2).view()).unwrap();
+        let config = LinebConfig::new(1e-6, 1e-6);
+        LinebSession::new(config, masses, images, 0.25)
+            .unwrap()
+            .path(&Bent(error))
+    };
+    let exact = path(0.0).unwrap();
+    assert!((exact.half_period_dynamics / exact.half_period - 1.0).abs() < 1e-3);
+    let refused = path(0.25).unwrap_err().to_string();
+    assert!(refused.contains("not the gradient"), "{refused}");
+}
+
+/// Images that end 0.6 above `E` enter and leave with a velocity, so forces
+/// that do too little work arrive with too little energy instead of turning.
+#[test]
+fn forces_that_do_too_little_work_are_an_error_of_the_half_period_dynamics() {
+    let path = |error| {
+        let images = Array2::from_shape_fn((17, 1), |(i, _)| 0.4135 * (i as f64 / 8.0 - 1.0));
+        let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
+        LinebSession::new(LinebConfig::new(1e-6, 1e-6), masses, images, 0.25)
+            .unwrap()
+            .path(&Tilted(error))
+    };
+    assert!(path(-0.2).is_ok());
+    for error in [-0.5, -0.7] {
+        let refused = path(error).unwrap_err().to_string();
+        assert!(refused.contains("not the gradient"), "{error}: {refused}");
+    }
+}
+
 /// An Eckart barrier across two harmonic modes, for lengths, masses and
 /// energies in units of its own.
 #[cfg(feature = "lineb-interpolated-hessian")]
@@ -1365,6 +1497,52 @@ fn rates_do_not_depend_on_the_unit_of_time() {
             assert!(error < 1e-6, "unit {unit}: {} {}", rate.0, expected.0);
         }
     }
+}
+
+/// `sech^2(x)` with its forces multiplied by a factor and off by a constant.
+struct Scaled(f64, f64);
+
+impl PointSurface for Scaled {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let height = x[0].cosh().powi(-2);
+        let slope = -2.0 * height * x[0].tanh();
+        Ok((height, Array1::from_elem(1, self.0 * slope + self.1)))
+    }
+}
+
+/// The factors are the wrong sign and the units eV/angstrom, eV/bohr,
+/// hartree/angstrom and the reverse of the last two. None of them moves the
+/// action much, and all of them give a wrong rate.
+#[test]
+fn forces_in_wrong_units_are_an_error() {
+    let turn = 2.0_f64.acosh();
+    let path = |clock, images: usize, factor, offset| {
+        let seed = Array2::from_shape_fn((images, 1), |(i, _)| {
+            turn * (2.0 * i as f64 / (images - 1) as f64 - 1.0)
+        });
+        let config = LinebConfig::new(1e-6, 1e-6).with_interpolated_force_clock(clock);
+        let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
+        LinebSession::new(config, masses, seed, 0.25)
+            .unwrap()
+            .path(&Scaled(factor, offset))
+    };
+    for clock in [false, true] {
+        for factor in [-1.0, 51.422, 27.211, 1.8897, 0.52918, 0.036749] {
+            for images in [5, 17] {
+                let refused = path(clock, images, factor, 0.0).unwrap_err().to_string();
+                assert!(
+                    refused.contains("do not match the energies"),
+                    "{factor}: {refused}"
+                );
+            }
+        }
+        for images in [3, 4, 5, 17] {
+            assert!(path(clock, images, 1.0, 0.0).is_ok(), "{images} images");
+        }
+        assert!(path(clock, 17, 0.9, 0.0).is_ok());
+    }
+    // A constant error does work, but it is no factor.
+    assert!(path(true, 17, 1.0, 0.1).is_ok());
 }
 
 /// A difference of gradients over a step that the coordinates cannot resolve

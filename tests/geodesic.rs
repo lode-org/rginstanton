@@ -595,7 +595,7 @@ fn reflected_ring_from_the_start_uses_the_crate_closure() {
         10.0 * std::f64::consts::PI,
         1.0,
         &ShiftedCubic { origin: 0.0 },
-        &ThermalStartOptions::default().with_ring_nodes(8),
+        &ThermalStartOptions::default().with_ring_nodes(32),
     )
     .unwrap();
     assert_eq!(start.closure, RingClosure::Reflected);

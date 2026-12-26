@@ -174,17 +174,17 @@ fn crossover(saddle: &StationaryPoint) -> f64 {
 /// Calls and Hessians of the start, then calls, Hessians and steps of the
 /// search from it and from the pulse.
 const TABLE: [[usize; 8]; 6] = [
-    [273, 34, 96, 64, 2, 192, 160, 5],
-    [273, 34, 128, 96, 3, 224, 192, 6],
-    [295, 51, 96, 64, 2, 160, 128, 4],
-    [292, 51, 128, 96, 3, 160, 128, 4],
-    [330, 51, 96, 64, 2, 224, 192, 6],
-    [327, 51, 128, 96, 3, 224, 192, 6],
+    [37, 0, 96, 64, 2, 192, 160, 5],
+    [37, 0, 128, 96, 3, 224, 192, 6],
+    [163, 0, 96, 64, 2, 160, 128, 4],
+    [160, 0, 128, 96, 3, 160, 128, 4],
+    [183, 0, 96, 64, 2, 224, 192, 6],
+    [180, 0, 128, 96, 3, 224, 192, 6],
 ];
 
-/// A crossing of the fixed-energy path is a root to the last digit, and the
-/// rounding of another processor changes how many calls it takes. The counts
-/// here differ by less than this.
+/// The turning points are roots to the last digit, and the rounding of another
+/// processor changes how many calls they take. The counts here differ by less
+/// than this.
 const ROUNDING: usize = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
     1
 } else {

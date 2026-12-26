@@ -550,7 +550,7 @@ fn rates_of_a_bounce() {
         let velocity = velocity.unwrap();
         unit.check(&key("velocity"), &velocity);
         let mean = normal.dot(&velocity).abs();
-        let log_rate = rate.log_rate + (mean / rate.phase_speed).ln();
+        let log_rate = rate.mesh_log_rate + (mean / rate.phase_speed).ln();
         unit.logarithm(&key("log_rate"), log_rate);
     }
 }

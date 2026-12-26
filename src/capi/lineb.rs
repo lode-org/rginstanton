@@ -1456,7 +1456,7 @@ unsafe fn solve_inner(
     };
     if report.status != LinebStatus::Converged {
         set_last_error(&format!(
-            "LI-NEB exhausted {} iterations: nudged force {} (tolerance {}), perpendicular force {} (tolerance {})",
+            "LI-NEB exhausted {} iterations: nudged force {} (tolerance {}), perpendicular force {} (tolerance {}){}",
             report.iteration,
             if endpoint_convergence {
                 report.endpoint_max
@@ -1465,7 +1465,8 @@ unsafe fn solve_inner(
             },
             cfg.opt_tol,
             report.perp_max,
-            cfg.perp_tol
+            cfg.perp_tol,
+            session.force_hint()
         ));
         return RGINSTANTON_STALLED;
     }

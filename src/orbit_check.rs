@@ -18,9 +18,9 @@
 //!
 //! It is no measure of the mesh error of a rate. A ring can follow the orbit
 //! closely enough and still have fluctuations that its links resolve badly,
-//! above all when a stiff direction gets stiffer along the path. The error
-//! falls with the square of the time step, and a ring with twice the links
-//! tells how large it is.
+//! above all when a stiff direction gets stiffer along the path. The rates
+//! take that error out and estimate what is left
+//! ([`RingRate::log_rate_error`](crate::RingRate::log_rate_error)).
 
 use ndarray::Array1;
 
@@ -33,7 +33,7 @@ use crate::error::SaddleError;
 /// and with 8 to 256 nodes on half a ring, no ring had a value between 0.54
 /// and 0.71. All rings below had a rate within a factor of two of the exact
 /// one.
-const LARGEST_SPREAD: f64 = 0.6;
+pub(crate) const LARGEST_SPREAD: f64 = 0.6;
 
 /// The same for a loop with the force-gradient correction, whose nodes lie
 /// off the orbit by a multiple of the squared time step.
@@ -83,11 +83,12 @@ pub(crate) fn require_corrected_orbit(
     require_spread(potential, momenta, 0.0, LARGEST_CORRECTED_SPREAD)
 }
 
-fn require_spread(
+/// The largest change of the energy along a path, over the height that it
+/// climbs.
+pub(crate) fn energy_spread(
     potential: &[f64],
     momenta: &[Array1<f64>],
     well: f64,
-    largest: f64,
 ) -> Result<f64, SaddleError> {
     if potential.is_empty() || potential.len() != momenta.len() {
         return Err(SaddleError::Shape(format!(
@@ -114,7 +115,16 @@ fn require_spread(
             "a path that does not climb out of its well is no orbit through a barrier".into(),
         ));
     }
-    let spread = change / height;
+    Ok(change / height)
+}
+
+fn require_spread(
+    potential: &[f64],
+    momenta: &[Array1<f64>],
+    well: f64,
+    largest: f64,
+) -> Result<f64, SaddleError> {
+    let spread = energy_spread(potential, momenta, well)?;
     if spread > largest {
         return Err(SaddleError::Invalid(format!(
             "a path of {} nodes is no orbit of the surface: its energy changes by {:.0} % of the height that it climbs, and an orbit keeps it. The links are too long for the motion; use more links",

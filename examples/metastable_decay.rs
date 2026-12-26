@@ -67,9 +67,10 @@ fn main() -> Result<(), SaddleError> {
     let well = MetastableWell::new(minimum, RigidMotion::Held, hbar)?;
     let rate = well.ring_rate(&ring, &state.path, &state.native, &hessians(&state.path))?;
     println!(
-        "ring: action {:.6}, ln k {:.4}, {} evaluations in {} batches, {} Hessians",
+        "ring: action {:.6}, ln k {:.4} +- {:.4}, {} evaluations in {} batches, {} Hessians",
         state.evaluation.action,
         rate.log_rate,
+        rate.log_rate_error,
         state.counts.evaluations,
         state.counts.batches,
         state.counts.search_hessians,
@@ -96,9 +97,10 @@ fn main() -> Result<(), SaddleError> {
     let state = found.state;
     let rate = state.rate(&action, &hessians(&state.path), None, None)?;
     println!(
-        "arc:  action {:.6}, ln k {:.4}, {} evaluations in {} batches, {} Hessians",
+        "arc:  action {:.6}, ln k {:.4} +- {:.4}, {} evaluations in {} batches, {} Hessians",
         state.evaluation.action,
         rate.log_rate,
+        rate.log_rate_error,
         state.counts.evaluations,
         state.counts.batches,
         state.counts.search_hessians,

@@ -226,6 +226,12 @@ impl Tail {
         &self.center + &self.modes.vectors.dot(&modal)
     }
 
+    /// The point at `tau` and its energy.
+    fn place(&self, tau: f64) -> (Array1<f64>, f64) {
+        let kinetic = 0.5 * (2.0 * self.log_momentum(tau, true).0).exp();
+        (self.position(tau), self.floor + kinetic)
+    }
+
     /// `r` and its derivative with respect to the time on the curve.
     fn excess(&self, tau: f64) -> (f64, f64) {
         let (distance, rate) = self.distance(tau);
@@ -427,13 +433,13 @@ impl Tail {
         time: f64,
         total: f64,
         rule: &Rule,
-    ) -> Result<Array1<f64>, SaddleError> {
+    ) -> Result<(Array1<f64>, f64), SaddleError> {
         let left = table.time * (1.0 - (time / total).clamp(0.0, 1.0));
         let last = table.rows[table.rows.len() - 1];
         if left >= last.2 {
             let below = (last.0 + (left - last.2) / table.rate).min(table.angle);
             let tau = self.descend(last.1, table.log_scale, table.angle - below, true)?;
-            return Ok(self.position(tau));
+            return Ok(self.place(tau));
         }
         let row = table
             .rows
@@ -458,7 +464,7 @@ impl Tail {
             }
         }
         let theta = table.angle - start - below;
-        Ok(self.position(self.descend(tau, table.log_scale, theta, true)?))
+        Ok(self.place(self.descend(tau, table.log_scale, theta, true)?))
     }
 }
 
@@ -908,8 +914,9 @@ impl Clock {
         Ok(())
     }
 
-    /// Position at `time` after the outer turning point, up to half a period.
-    pub(super) fn at(&self, time: f64) -> Result<Array1<f64>, SaddleError> {
+    /// Position at `time` after the outer turning point, up to half a period,
+    /// and the energy of the surface there.
+    pub(super) fn at(&self, time: f64) -> Result<(Array1<f64>, f64), SaddleError> {
         let motion = &self.motion;
         let mut left = time.max(0.0);
         if let Outer::Minimum(tail) = &self.outer {
@@ -950,7 +957,7 @@ impl Clock {
         span: f64,
         left: f64,
         turns: bool,
-    ) -> Result<Array1<f64>, SaddleError> {
+    ) -> Result<(Array1<f64>, f64), SaddleError> {
         let energy = self.motion.energy;
         let place = |fraction: f64| {
             if turns {
@@ -996,7 +1003,7 @@ impl Clock {
             })?
         };
         let x = place(fraction).ok_or_else(lost)?;
-        Ok(self.curves[link.curve].at(x).0)
+        Ok((self.curves[link.curve].at(x).0, link.energy(x).0))
     }
 
     /// The record of this motion. The surface is read at the outer turning
@@ -1010,7 +1017,7 @@ impl Clock {
     ) -> Result<ThermalJacobiPeriod, SaddleError> {
         let motion = &self.motion;
         let energy = motion.energy;
-        let mut turning = self.at(0.0)?;
+        let mut turning = self.at(0.0)?.0;
         let mut error = f64::INFINITY;
         for _ in 0..6 {
             let value = evaluate_points(surface, std::slice::from_ref(&turning))?.remove(0);
@@ -1048,7 +1055,7 @@ impl Clock {
             outer_turning_displacement: norm((&turning - &path[path.len() - 1]).view()),
             cut_momentum_residual: norm(momentum_gap.view()),
             tail_momentum: harmonic.momentum,
-            inner_turning_point: self.at(0.5 * self.period)?,
+            inner_turning_point: self.at(0.5 * self.period)?.0,
             outer_turning_point: turning,
         })
     }

@@ -399,6 +399,18 @@ def test_rgmin_force_driven_methods_converge_to_common_action(method, extra):
     assert res.temperature == pytest.approx(ref.temperature, rel=1e-3)
 
 
+@pytest.mark.parametrize("factor", [-1.0, 27.2114, 1.889726, 0.529177])
+def test_forces_that_do_not_match_the_energies_are_named(factor: float) -> None:
+    positions, energy, tol = eckart_seed()
+
+    def scaled(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        value, gradient = eckart(x)
+        return value, factor * gradient
+
+    with pytest.raises(RuntimeError, match="forces do not match the energies"):
+        lineb_solve(scaled, positions, np.array([1.0]), energy, tol, tol, max_steps=500)
+
+
 def test_rgmin_method_validation_errors():
     positions, energy, tol = eckart_seed()
     with pytest.raises(ValueError, match="unknown LI-NEB method"):

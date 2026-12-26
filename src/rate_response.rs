@@ -226,6 +226,10 @@ pub fn curvature_trace_gradients<S: PointSurface + ?Sized>(
 impl MetastableWell {
     /// How [`Self::ring_rate`] answers a change of the surface.
     ///
+    /// The derivatives are those of
+    /// [`RingRate::mesh_log_rate`](crate::RingRate::mesh_log_rate), the rate of
+    /// the links alone.
+    ///
     /// `hessians` are those of the surface at
     /// [`RingAction::points`](crate::RingAction::points).
     /// `trace_gradients(points, weights)` returns the gradients of

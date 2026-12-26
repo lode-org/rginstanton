@@ -15,6 +15,7 @@ use rgmin::{Accept, Control, FireVariant, Method, Oracle, Solver, quickmin_proje
 
 use super::action;
 use super::align;
+use super::force_scale;
 use super::mass::Masses;
 use super::path;
 use crate::band::check_force_driven;
@@ -436,6 +437,8 @@ pub struct LinebSession {
     /// Assembly at [`Self::weighted`], when the last step ended on a
     /// point it had evaluated.
     held: Option<action::Assembly>,
+    /// The force scale of the band after the first step.
+    first_force_scale: Option<f64>,
     /// Velocity for [`LinebConfig::projected_verlet`]. Unused otherwise.
     velocity: Array1<f64>,
     evaluations: AtomicUsize,
@@ -566,6 +569,7 @@ impl LinebSession {
             cap_held: false,
             width: None,
             held: None,
+            first_force_scale: None,
             velocity,
             evaluations: AtomicUsize::new(0),
             seed_evaluations: 0,
@@ -855,6 +859,7 @@ impl LinebSession {
         self.weighted = action::unpack(x, n, dof);
         self.iteration += 1;
         self.held = Some(assembly.clone());
+        self.first_force_scale = self.first_force_scale.or(assembly.force_scale);
         let tested_force = if config.endpoint_convergence {
             assembly.endpoint_max
         } else {
@@ -912,11 +917,32 @@ impl LinebSession {
                 });
             }
         }
-        let mut report = self.step(surface)?;
-        while report.status == LinebStatus::Running && self.iteration < max_steps {
-            report = self.step(surface)?;
+        loop {
+            match self.step(surface) {
+                Ok(report)
+                    if report.status == LinebStatus::Converged || self.iteration >= max_steps =>
+                {
+                    return Ok(report);
+                }
+                Ok(_) => {}
+                Err(SaddleError::Stalled(reason)) => {
+                    return Err(SaddleError::Stalled(reason + &self.force_hint()));
+                }
+                Err(err) => return Err(err),
+            }
         }
-        Ok(report)
+    }
+
+    /// What to add to the message of a search that failed: empty, unless the
+    /// forces of its first band did not match the energies. A coarse band
+    /// measures the scale roughly, so only a gross mismatch counts.
+    pub(crate) fn force_hint(&self) -> String {
+        match self.first_force_scale {
+            Some(scale) if self.weighted.nrows() > 4 && !(0.5..=2.0).contains(&scale) => {
+                format!("; {}", force_scale::mismatch(scale, "the first band"))
+            }
+            _ => String::new(),
+        }
     }
 
     /// Cartesian image centers with both near-turning endpoints refined to the

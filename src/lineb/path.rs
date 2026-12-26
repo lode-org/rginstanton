@@ -421,7 +421,7 @@ fn eval_endpoint<S: PointSurface>(
 }
 
 /// Spline action, quadrature half-period, the replica imaginary-time table and
-/// the shape of the barrier.
+/// the shape of the barrier. Forces that do not match the energies are an error.
 pub(super) fn quadrature<S: PointSurface>(
     surface: &S,
     masses: &Masses,
@@ -443,6 +443,7 @@ pub(super) fn quadrature<S: PointSurface>(
         points: Mutex::new(Vec::new()),
         energy,
     };
+    let _ = force_integrator::action_nodes(&recorder, masses, curve, energy, pairs);
     let _ = integrate(
         &Level {
             surface: &recorder,
@@ -453,7 +454,8 @@ pub(super) fn quadrature<S: PointSurface>(
         pairs,
     );
     let measured = Measured::new(surface, recorder.points.into_inner().unwrap_or_default())?;
-    integrate(
+    let (action, shape) = action_only(&measured, masses, curve, energy, pairs)?;
+    let (half, table) = integrate(
         &Level {
             surface: &measured,
             masses,
@@ -461,7 +463,8 @@ pub(super) fn quadrature<S: PointSurface>(
             energy,
         },
         pairs,
-    )
+    )?;
+    Ok((action, half, table, shape))
 }
 
 fn geometry_key(x: ArrayView1<f64>) -> Vec<u64> {
@@ -536,16 +539,14 @@ impl<S: PointSurface> PointSurface for Measured<'_, S> {
     }
 }
 
-/// Action, half period, the `(λ, t)` time table and the shape from one pass of
-/// samples. Interior chords use Simpson's duration and split it between
-/// adjacent samples in proportion to their trapezoidal durations.
+/// Half period and the `(λ, t)` time table. Interior chords use Simpson's
+/// duration and split it between adjacent samples in proportion to their
+/// trapezoidal durations.
 fn integrate<S: PointSurface>(
     level: &Level<'_, S>,
     pairs: usize,
-) -> Result<(f64, f64, TimeTable, Option<Shape>), SaddleError> {
-    let mut action = 0.0;
+) -> Result<(f64, TimeTable), SaddleError> {
     let mut half = 0.0;
-    let mut nodes = Vec::new();
     let mut table = vec![TimeKnot {
         lambda: 0.,
         time: 0.,
@@ -558,7 +559,6 @@ fn integrate<S: PointSurface>(
         let (left, right) = (knots[j], knots[j + 1]);
         if j == 0 || j + 1 == last {
             let chord = EndChord::new(left, right, j == 0)?;
-            action += end_action(level, chord, pairs, &mut nodes)?;
             let samples = end_clock(level, chord, pairs)?;
             let gained = samples.last().map(|knot| knot.time).ok_or_else(|| {
                 SaddleError::Invalid("the end chord produced no period samples".into())
@@ -570,14 +570,10 @@ fn integrate<S: PointSurface>(
             clock += gained;
             half += gained;
         } else {
-            let (segment_action, segment_half) = open_integral(
-                level, left, right, pairs, &mut table, &mut clock, &mut nodes,
-            )?;
-            action += segment_action;
-            half += segment_half;
+            half += open_duration(level, left, right, pairs, &mut table, &mut clock)?;
         }
     }
-    if !(action.is_finite() && half.is_finite() && half > 0.0) {
+    if !(half.is_finite() && half > 0.0) {
         return Err(SaddleError::NonFinite("tunneling period"));
     }
     // A Hermite interval is monotone when both endpoint slopes lie in
@@ -596,29 +592,25 @@ fn integrate<S: PointSurface>(
         last.velocity = 0.;
     }
     Ok((
-        action,
         half,
         TimeTable {
             knots: table,
             linear: false,
             end_tangents: None,
         },
-        Shape::new(level.curve, nodes),
     ))
 }
 
-fn open_integral<S: PointSurface>(
+fn open_duration<S: PointSurface>(
     level: &Level<'_, S>,
     left: f64,
     right: f64,
     pairs: usize,
     table: &mut Vec<TimeKnot>,
     clock: &mut f64,
-    nodes: &mut Vec<Node>,
-) -> Result<(f64, f64), SaddleError> {
+) -> Result<f64, SaddleError> {
     let intervals = 2 * pairs;
     let h = (right - left) / intervals as f64;
-    let mut action = 0.0;
     let mut half = 0.0;
     let mut rates = [0.0; 3];
     for i in 0..=intervals {
@@ -631,9 +623,7 @@ fn open_integral<S: PointSurface>(
             ));
         }
         let rate = sample.speed / sample.sigma;
-        action += weight * sample.sigma * sample.speed;
         half += weight * rate;
-        nodes.push(Node::interior(&sample, weight * h / 3.0));
         if i == 0 {
             rates[0] = rate;
         } else if i % 2 == 1 {
@@ -657,7 +647,7 @@ fn open_integral<S: PointSurface>(
             rates[0] = c;
         }
     }
-    Ok((action * h / 3.0, half * h / 3.0))
+    Ok(half * h / 3.0)
 }
 
 /// The fixed-energy problem on one spline.
@@ -855,11 +845,13 @@ fn simpson_s<S: PointSurface>(
 /// The step doubles when that discrepancy is smaller by `2⁵`, the order
 /// of the local Runge–Kutta error, and halves otherwise.
 ///
-/// The dynamics sees only forces, so its energy drifts by the accepted
-/// discrepancies. Into an end knot barely above `E` that drift can turn
-/// the particle short of the knot. A turn within the summed allowance of
-/// the accepted steps closes the gap `r` at the turning-point time
-/// `√(2r/|a|)`.
+/// The dynamics sees only forces. An error of the forces, like that of the
+/// integration, shifts the turning point, so the particle turns short of the
+/// end or arrives there with velocity to spare. The time to its own rest is
+/// first order in that error, while the time to the end alone goes with its
+/// square root. Forces whose work misses the energy by more than
+/// `FORCE_DRIFT` of the largest kinetic energy, or that turn the particle
+/// back before the last chord, are an error.
 pub(super) fn dynamics<S: PointSurface>(
     surface: &S,
     masses: &Masses,
@@ -874,6 +866,7 @@ pub(super) fn dynamics<S: PointSurface>(
     // or the half period drifts off the quadrature.
     let panels = (2 * pairs) as f64;
     let tolerance = spacing / panels.powi(4);
+    let rest = spacing / panels.powi(2);
     let started = sample(surface, masses, curve, energy, 0.0)?;
     let mut velocity = started.sigma / started.speed;
     let accel0 = acceleration(surface, masses, curve, 0.0, velocity)?;
@@ -884,19 +877,19 @@ pub(super) fn dynamics<S: PointSurface>(
     }
     let driving = accel0.abs().max(velocity * velocity / spacing);
     let mut dt = (2.0 * spacing / driving).sqrt() / (2 * pairs) as f64;
+    let end = |lambda| sample(surface, masses, curve, energy, lambda);
+    // `velocity` is `dλ/dt`, and the chord parameter is no arc length.
+    let kinetic =
+        |lambda, velocity: f64| 0.5 * (velocity * l2(curve.tangent(lambda).view())).powi(2);
+    let last_chord = curve.knots[curve.knots.len() - 2];
     let mut lambda = 0.0;
     let mut time = 0.0;
-    let mut accepted = 0.0;
+    // Largest kinetic energy so far, which is the height of the barrier.
+    let mut peak = kinetic(0.0, velocity);
     while lambda < length {
         let remaining = length - lambda;
-        if remaining <= tolerance || remaining.is_nan() {
-            // The last gap is inside one accepted step. On the way into a
-            // turning point, v = √(2 |∂V/∂λ| · remaining), so the gap
-            // takes twice remaining/v.
-            if velocity > 0.0 {
-                time += 2.0 * remaining / velocity;
-            }
-            break;
+        if remaining <= tolerance {
+            return Ok(time + arrive(&end(length)?, velocity, peak)?);
         }
         if dt <= 0.0 || dt.is_nan() {
             return Err(SaddleError::Stalled(format!(
@@ -914,8 +907,12 @@ pub(super) fn dynamics<S: PointSurface>(
         let forward = advanced > 0.0 && half_velocity > 0.0;
         if discrepancy <= tolerance && forward {
             if half_lambda >= length {
-                time += dt * remaining / advanced;
-                lambda = length;
+                let mean = (half_velocity - velocity) / dt;
+                let arrival = (velocity * velocity + 2.0 * mean * remaining)
+                    .max(0.0)
+                    .sqrt();
+                time += 2.0 * remaining / (velocity + arrival);
+                return Ok(time + arrive(&end(length)?, arrival, peak)?);
             } else {
                 let advanced_to = half_lambda;
                 if advanced_to <= lambda || advanced_to.is_nan() {
@@ -926,20 +923,26 @@ pub(super) fn dynamics<S: PointSurface>(
                 lambda = advanced_to;
                 velocity = half_velocity;
                 time += dt;
-                accepted += 1.0;
+                peak = peak.max(kinetic(lambda, velocity));
                 if discrepancy * 32.0 <= tolerance || discrepancy.is_nan() {
                     dt *= 2.0;
                 }
             }
-        } else if half_velocity <= 0.0 && remaining <= (accepted + 1.0) * tolerance {
-            let accel = acceleration(surface, masses, curve, lambda, velocity)?;
-            if accel >= 0.0 || accel.is_nan() {
-                return Err(SaddleError::Invalid(
-                    "the path turns back before its end without a turning point".into(),
-                ));
+        } else if half_velocity <= 0.0
+            && velocity * velocity * dt <= 2.0 * rest * (velocity - half_velocity)
+        {
+            // The time to the end takes the deceleration as constant. The band
+            // resolves that over its last chord, not across a hump further in.
+            if lambda < last_chord {
+                return Err(SaddleError::Invalid(format!(
+                    "the forces are not the gradient of the energy: the motion under them turns back at parameter {lambda} of {length}, before the last chord of the path"
+                )));
             }
-            time += (2.0 * remaining / -accel).sqrt();
-            break;
+            let turn = end(lambda)?;
+            refuse_wrong_forces(&turn, kinetic(lambda, velocity) - turn.gap, peak)?;
+            let stop = velocity * dt / (velocity - half_velocity);
+            let end = end(length)?;
+            return Ok(time + stop - time_to_rest(&end, end.sigma));
         } else {
             dt *= 0.5;
         }
@@ -948,6 +951,41 @@ pub(super) fn dynamics<S: PointSurface>(
         }
     }
     Ok(time)
+}
+
+/// Largest energy, relative to the height of the barrier, by which the forces
+/// may miss the energies along the path.
+const FORCE_DRIFT: f64 = 0.5;
+
+/// Time from `velocity` at the end of the path to rest, less that of a particle
+/// with the energy of the surface there.
+fn arrive(end: &Sample, velocity: f64, peak: f64) -> Result<f64, SaddleError> {
+    let momentum = velocity * end.speed;
+    refuse_wrong_forces(end, 0.5 * momentum * momentum - end.gap, peak)?;
+    Ok(time_to_rest(end, momentum) - time_to_rest(end, end.sigma))
+}
+
+/// Time from `momentum` at the end of the path to rest, at the deceleration
+/// there. A particle that turns before the end and one that arrives are both
+/// measured against the rest of a particle with the energy of the surface, so
+/// the half period is continuous where one case becomes the other.
+fn time_to_rest(end: &Sample, momentum: f64) -> f64 {
+    let deceleration = -end.slope / end.speed;
+    if deceleration > 0.0 {
+        momentum / deceleration
+    } else {
+        0.0
+    }
+}
+
+fn refuse_wrong_forces(at: &Sample, drift: f64, peak: f64) -> Result<(), SaddleError> {
+    if peak > 0.0 && drift.abs() <= FORCE_DRIFT * peak {
+        return Ok(());
+    }
+    Err(SaddleError::Invalid(format!(
+        "the forces are not the gradient of the energy: their work along the path up to parameter {} misses the energy there by {drift:.2e}, with a barrier {peak:.2e} above the tunneling energy",
+        at.lambda
+    )))
 }
 
 fn rk4<S: PointSurface>(

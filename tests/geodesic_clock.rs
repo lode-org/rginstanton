@@ -240,9 +240,11 @@ fn the_ring_has_more_nodes_at_a_lower_temperature() {
             &ThermalStartOptions::default().with_ring_nodes(nodes),
         )
     };
-    assert_eq!(build(2).unwrap().nodes.len(), 2);
-    assert_eq!(build(32).unwrap().nodes.len(), 32);
-    assert!(matches!(build(1), Err(SaddleError::Invalid(_))));
+    let half = build(64).unwrap();
+    assert_eq!((half.nodes.len(), half.enough_nodes), (64, Some(128)));
+    for few in [1, 2, 32] {
+        assert!(matches!(build(few), Err(SaddleError::Invalid(_))));
+    }
 }
 
 /// The cubic well along `a` and `2 b^2` across it, where the axes are turned by
