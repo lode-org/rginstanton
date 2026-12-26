@@ -617,11 +617,10 @@ pub fn ward_cartesian_hessian_with_symmetry<S: PointSurface>(
     stencil: WardStencil,
     include_rotations: bool,
 ) -> Result<WardHessian, SaddleError> {
-    if !step.is_finite() || step <= 0.0 || cartesian.is_empty() {
-        return Err(SaddleError::Invalid(
-            "a nonempty geometry and positive finite displacement are required".into(),
-        ));
+    if cartesian.is_empty() {
+        return Err(SaddleError::Invalid("a nonempty image is required".into()));
     }
+    crate::path_search::check_difference(cartesian.iter(), step, 1)?;
     let dof = cartesian.len();
     let owned_grad: Array1<f64>;
     let grad_view = match gradient {
@@ -688,11 +687,10 @@ pub(crate) fn full_stencil_cartesian_hessian<S: PointSurface>(
     step: f64,
     stencil: WardStencil,
 ) -> Result<Array2<f64>, SaddleError> {
-    if !step.is_finite() || step <= 0.0 || cartesian.is_empty() {
-        return Err(SaddleError::Invalid(
-            "a nonempty image and positive finite displacement are required".into(),
-        ));
+    if cartesian.is_empty() {
+        return Err(SaddleError::Invalid("a nonempty image is required".into()));
     }
+    crate::path_search::check_difference(cartesian.iter(), step, 1)?;
     let dof = cartesian.len();
     let rw = stencil.radii_and_weights();
     let n_radii = rw.len();

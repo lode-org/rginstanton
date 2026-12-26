@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A Hessian step that is too short for the coordinates is an error. The displaced images were equal to the image itself, so the Hessians were zero and the rate was wrong without an error: with `image_hessian_step=1e-16` on a barrier 4 bohr from the origin it was too fast by a factor of 3.5 million, and with 1e-15 by a factor of 1.4.
+  - The step has to be at least 1e-11 times the largest Cartesian coordinate. From there on the error of `ln k` was below 5e-5 on that barrier, and it grows as the step gets shorter.
+  - The check covers `image_hessian_step` in Python, C and INI files, and in Rust `hqtst_rate_interpolated_hessian_with_step`, the other rates with a step, `cartesian_image_hessian`, `ward_cartesian_hessian`, `HessianDifferences` and the `hessian_step` of the ring and arc searches. `curvature_trace_gradients` takes a second difference and needs a step of at least 1e-6 times the largest coordinate.
+
 ## [0.9.1] - 2026-12-25
 
 ### Fixed

@@ -275,6 +275,27 @@ def test_interpolated_hessian_orbit_reuses_each_measured_replica(beads):
     np.testing.assert_array_equal(result.orbit.gradients,np.concatenate([g for _,g in observed[-beads:]]))
 
 
+def test_hessian_step_lost_in_rounding_is_an_error():
+    positions, energy, tol = eckart_seed(5)
+    positions[:, 0] += 4
+
+    def surface(x):
+        value, grad = eckart(x - np.array([4.0, 0.0, 0.0]))
+        grad[:, 1:] = 2 * x[:, 1:]
+        return value + (x[:, 1:] ** 2).sum(), grad
+
+    def rate(step):
+        return lineb_solve(
+            surface, positions, np.ones(1), energy, tol, tol, max_steps=500, beads=16,
+            interpolated_hessian=True, image_hessian_step=step,
+        ).log_rate_over_reactant
+
+    assert rate(1e-10) == pytest.approx(rate(1e-4), abs=1e-3)
+    for step in (1e-11, 1e-15, 1e-16):
+        with pytest.raises(RuntimeError, match=f"the step {step:.0e} "):
+            rate(step)
+
+
 @pytest.mark.parametrize(
     ("result", "message"),
     [

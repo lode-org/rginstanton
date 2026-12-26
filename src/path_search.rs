@@ -361,6 +361,34 @@ pub(crate) fn evaluate_points<S: PointSurface + ?Sized>(
         .collect())
 }
 
+/// Refuses a step that is too short for a central difference of a gradient
+/// between points with these coordinates.
+///
+/// Rounding moves a displaced point by `ε |q|`, which is an error of `ε |q| / h`
+/// in a first difference and of `ε |q|^2 / h^2` in a second one, relative to a
+/// curvature that changes over the length `|q|`. The shortest steps allowed,
+/// `1e-11 |q|` and `1e-6 |q|` for the largest coordinate `|q|`, keep the
+/// errors near 2e-5 and 2e-4.
+pub(crate) fn check_difference<'a>(
+    coordinates: impl IntoIterator<Item = &'a f64>,
+    step: f64,
+    order: u32,
+) -> Result<(), SaddleError> {
+    if !(step > 0.0 && step.is_finite()) {
+        return Err(SaddleError::Invalid(format!(
+            "the step {step:e} of a Hessian difference must be positive and finite"
+        )));
+    }
+    let largest = coordinates.into_iter().fold(0.0_f64, |a, q| a.max(q.abs()));
+    let shortest = largest * if order == 1 { 1e-11 } else { 1e-6 };
+    if step < shortest {
+        return Err(SaddleError::Invalid(format!(
+            "the step {step:e} of a Hessian difference is lost in rounding: coordinates up to {largest:.3e} need at least {shortest:.1e}"
+        )));
+    }
+    Ok(())
+}
+
 /// `H(q_j) v_j` of the surface itself at every point: its own products when
 /// it has them, else central differences of its gradients in one batch, with
 /// the longest displacement `step`.
@@ -384,6 +412,7 @@ pub(crate) fn hessian_products<S: PointSurface + ?Sized>(
             if longest == 0.0 {
                 return Ok(directions.to_vec());
             }
+            check_difference(points.iter().flatten(), step, 1)?;
             let scale = step / longest;
             let probes: Vec<_> = points
                 .iter()

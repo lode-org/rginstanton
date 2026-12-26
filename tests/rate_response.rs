@@ -427,7 +427,7 @@ fn a_trace_of_a_quartic_has_its_closed_gradient() {
     assert!(ask(&[Array2::eye(3), Array2::eye(2)], 1e-2).is_err());
     let skew = array![[1.0, 0.5, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     assert!(ask(&[Array2::eye(3), skew], 1e-2).is_err());
-    for step in [0.0, -1e-3, f64::NAN, f64::INFINITY] {
+    for step in [0.0, -1e-3, 1e-7, 1e-17, f64::NAN, f64::INFINITY] {
         assert!(ask(&weights, step).is_err());
     }
 }
