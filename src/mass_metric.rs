@@ -35,7 +35,7 @@
 //! # Ok::<(), SaddleError>(())
 //! ```
 
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
+use ndarray::{Array, Array1, Array2, ArrayView1, ArrayView2, Dimension};
 
 use crate::error::SaddleError;
 
@@ -497,18 +497,17 @@ impl MassMetric {
                 "mass metric vector length must match the masses".into(),
             ));
         }
-        match &self.scale {
-            Scale::Identity { .. } => Ok(src.to_owned()),
-            Scale::Diagonal { sqrt_mass, .. } => {
-                let mut out = Array1::zeros(src.len());
-                for index in 0..src.len() {
-                    let weight = sqrt_mass[index];
-                    out[index] = match op {
-                        MapOp::Multiply => src[index] * weight,
-                        MapOp::Divide => src[index] / weight,
-                    };
-                }
-                Ok(out)
+        let mut out = src.to_owned();
+        self.apply(&mut out, op);
+        Ok(out)
+    }
+
+    /// Scale the coordinates of `out`, which run along its last axis.
+    fn apply<D: Dimension>(&self, out: &mut Array<f64, D>, op: MapOp) {
+        if let Scale::Diagonal { sqrt_mass, .. } = &self.scale {
+            match op {
+                MapOp::Multiply => *out *= sqrt_mass,
+                MapOp::Divide => *out /= sqrt_mass,
             }
         }
     }
@@ -525,46 +524,10 @@ impl MassMetric {
             ));
         }
         let mut out = rows.to_owned();
-        match &self.scale {
-            Scale::Identity { .. } => {
-                if negate {
-                    out.mapv_inplace(|value| -value);
-                }
-            }
-            Scale::Diagonal { sqrt_mass, .. } => {
-                let width = out.ncols();
-                match (op, negate) {
-                    (MapOp::Multiply, false) => {
-                        for mut row in out.rows_mut() {
-                            for index in 0..width {
-                                row[index] *= sqrt_mass[index];
-                            }
-                        }
-                    }
-                    (MapOp::Divide, false) => {
-                        for mut row in out.rows_mut() {
-                            for index in 0..width {
-                                row[index] /= sqrt_mass[index];
-                            }
-                        }
-                    }
-                    (MapOp::Divide, true) => {
-                        for mut row in out.rows_mut() {
-                            for index in 0..width {
-                                row[index] = -row[index] / sqrt_mass[index];
-                            }
-                        }
-                    }
-                    (MapOp::Multiply, true) => {
-                        for mut row in out.rows_mut() {
-                            for index in 0..width {
-                                row[index] = -row[index] * sqrt_mass[index];
-                            }
-                        }
-                    }
-                }
-            }
+        if negate {
+            out.mapv_inplace(|value| -value);
         }
+        self.apply(&mut out, op);
         Ok(out)
     }
 }

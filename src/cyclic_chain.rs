@@ -42,6 +42,7 @@
 //! ```
 
 use std::borrow::Cow;
+use std::f64::consts::SQRT_2;
 
 use ndarray::{Array1, Array2, ArrayView2, Axis, concatenate, s};
 use rgmin::vecops::nrm2;
@@ -363,7 +364,8 @@ impl<'a> CyclicChain<'a> {
         };
         // The links have the unit of an inverse time and the constraints have
         // none, so the constraints take a power-of-two factor that balances the
-        // border against the interior chain's response to them.
+        // border against the interior chain's response to them. The exponent of
+        // the balancing number gives the power.
         let end = |link: &GaussianSegment| {
             magnitude(&link.a)
                 .max(magnitude(&link.l))
@@ -392,8 +394,13 @@ impl<'a> CyclicChain<'a> {
                 raw_scale = raw_scale.min(cap / cross);
             }
         }
-        let scale = raw_scale.log2().round().exp2();
-        if !(scale.is_finite() && scale > 0.0) {
+        let below = f64::from_bits(raw_scale.to_bits() & (0x7ff << 52));
+        let scale = if raw_scale >= SQRT_2 * below {
+            2.0 * below
+        } else {
+            below
+        };
+        if !(raw_scale > 0.0 && scale.is_finite() && scale > 0.0) {
             return Err(SaddleError::Invalid(
                 "closed-chain links must be finite and not zero".into(),
             ));
