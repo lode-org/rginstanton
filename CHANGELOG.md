@@ -44,6 +44,9 @@ Its version is 0.10.0 and not 0.9.2, because `log_rate` of `RingRate` and `ArcRa
 - Every run-time call of `exp`, `ln`, `exp_m1`, `ln_1p` and `acos` goes to `rgsafemath-core`. Its results have the same bits on every CPU, while those of the system `libm` depend on whether the CPU has fused multiply-add. Results can change in their last digits. The power-of-two scale of a closed chain comes from the exponent of a number and needs no logarithm.
 - Sines and cosines of a multiple of pi come from the half-turn kernels of `rgsafemath-core`, which reduce the angle without rounding: the turning-point quadratures of `goswami` and the cosine series of the start near the crossover temperature.
 - The Euclidean norms of paths and forces come from `rgmin::vecops`, which compensates the rounding of the sum. The four private copies are gone.
+- The distance and the speed along the tail of a geodesic come from one set of exponentials, and the logarithms of the amplitudes are taken once. With the exponentials and logarithms above, the test programs of the geodesic clock and of `thermal_instanton_start` run 2.9 and 1.7 times faster, and the one of the geodesics through valleys 1.4 times.
+- The correctly rounded sums of the turning-point quadratures and of the ring and arc rates add up on the stack and no longer in big integers on the heap. They keep every bit. With the sines and cosines above, the example `goswami_dynamic` takes 1.4 s in place of 4.5 s.
+- One evaluation of a LI-NEB band allocates no vectors for its images. A band of 34 images takes 2.9 to 3.2 times less time with 2 coordinates, 1.6 to 2.2 times with 12, and 1.1 to 1.2 times with 60. Forces and tangents keep their bits.
 - The feature `gjp-native` no longer does anything. It selected the Fortran library for the same two rules, and it stays so that a build that names it still works.
 
 ### Fixed
