@@ -69,16 +69,21 @@ use rgmin::krylov::{Fgmres, fgmres};
 use crate::arc_newton::constrained_step;
 use crate::cyclic_chain::{CyclicChain, apply_links};
 use crate::error::SaddleError;
+use crate::exact_eigh;
 use crate::gaussian_segment::GaussianSegment;
 use crate::harmonic_reference::PotentialEvaluation;
 use crate::path_search::{
     ActionError, PathConstraints, PathSearchCounts, PathSearchStatus, PathSurface, Stepper,
     TrustRegion, blocks, evaluate_points, flat, hessian_products, hessians_at, largest_norm, norm,
 };
-use crate::ring::{RingAction, RingEvaluation};
+use crate::ring::{RingAction, RingClosure, RingEvaluation};
 
 /// Hessian-vector products a refined step may take.
 const REFINEMENT_PRODUCTS: usize = 24;
+
+/// Longest link, in units of `1 / omega` of the fastest vibration along the
+/// path, that is not blamed for a search that stalls.
+const LONGEST_LINK: f64 = 1.0;
 
 /// Tolerances, step limits and variants of [`optimize_ring`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -405,6 +410,61 @@ impl<'a, S: PathSurface + ?Sized> Search<'a, S> {
         state
     }
 
+    /// Why the search ends at `state`, where the step has the `error` of a ring
+    /// with an almost free direction. The path can move along it and keep its
+    /// force, as it does when its turn has left the end of half a ring.
+    fn stall(
+        &self,
+        state: &RingState,
+        hessians: &[Array2<f64>],
+        error: &SaddleError,
+    ) -> Result<String, SaddleError> {
+        let nodes = self.action.nodes();
+        let mut stiffest = 0.0_f64;
+        for hessian in hessians {
+            stiffest = stiffest.max(exact_eigh(hessian.view())?.0.fold(0.0, |a, v| a.max(*v)));
+        }
+        let length = self.action.step() * stiffest.sqrt();
+        let cause = if length > LONGEST_LINK {
+            format!(
+                "The links are too long for the motion: each lasts {length:.1} times 1/omega of the fastest vibration along the path; use more than {nodes} nodes"
+            )
+        } else if let Some(turn) = self.inner_turn(&state.path) {
+            format!(
+                "The path turns back at node {turn} of {nodes}, and a reflected ring turns at its ends only; start from a path that turns there"
+            )
+        } else {
+            "Start from a path closer to the orbit, or hold this direction with a constraint".into()
+        };
+        Ok(format!(
+            "{error}. The search stopped with a force of {:.1e}. {cause}",
+            state.residuals.force
+        ))
+    }
+
+    /// The node between the ends of a reflected ring at which its path turns
+    /// back.
+    fn inner_turn(&self, path: &[Array1<f64>]) -> Option<usize> {
+        if self.action.closure() != &RingClosure::Reflected {
+            return None;
+        }
+        let links: Vec<_> = path.windows(2).map(|ends| &ends[1] - &ends[0]).collect();
+        // Nodes at rest in the well turn back by rounding, and a turn halfway
+        // between two nodes leaves a link without a length.
+        let still = 1e-3 * largest_norm(&links);
+        let moving: Vec<_> = links
+            .iter()
+            .enumerate()
+            .filter(|(_, link)| norm(link) > still)
+            .collect();
+        moving
+            .windows(2)
+            .map(|pair| (pair[1].0, pair[0].1.dot(pair[1].1)))
+            .filter(|(_, along)| *along < 0.0)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(node, _)| node)
+    }
+
     /// The step to the zero of the gradient for the Hessians of the surface,
     /// to a tenth of the gradient or until the products are used up. `chain`
     /// holds the search Hessians.
@@ -461,23 +521,25 @@ impl<S: PathSurface + ?Sized> Stepper for Search<'_, S> {
         }
         let points = self.action.points(&state.path)?;
         self.counts.search_hessians += points.len();
-        let links = self
-            .action
-            .stored_links(&hessians_at(self.surface, &points)?)?;
+        let hessians = hessians_at(self.surface, &points)?;
+        let links = self.action.stored_links(&hessians)?;
         let planes = self.constraints.planes();
-        let solved = CyclicChain::new(&links, self.action.twist(), planes).and_then(|chain| {
-            let step = constrained_step(
-                &chain,
-                &state.evaluation.gradient,
-                None,
-                self.constraints.normals().view(),
-                self.constraints.defect(&state.path).view(),
-            )?;
-            Ok((chain, step.displacement))
-        });
-        let (chain, mut step) = match solved {
-            Ok(solved) => solved,
+        let chain = match CyclicChain::new(&links, self.action.twist(), planes) {
+            Ok(chain) => chain,
             Err(error) => return Ok(Err(PathSearchStatus::Unresolved(error.to_string()))),
+        };
+        let mut step = match constrained_step(
+            &chain,
+            &state.evaluation.gradient,
+            None,
+            self.constraints.normals().view(),
+            self.constraints.defect(&state.path).view(),
+        ) {
+            Ok(step) => step.displacement,
+            Err(error) => {
+                let reason = self.stall(state, &hessians, &error)?;
+                return Ok(Err(PathSearchStatus::Unresolved(reason)));
+            }
         };
         let current = self.merit(state);
         if let Some(fraction) = options.refine_above {
@@ -863,6 +925,55 @@ mod tests {
         assert!(still.converged());
         assert_eq!(still.state.counts.steps, 0);
         assert_eq!(still.state.evaluation.action, 0.0);
+    }
+
+    /// Why the search ends from a bounce around `centre`, on half a ring, of
+    /// the height at which one direction gets free.
+    fn reason(nodes: usize, centre: f64) -> String {
+        let surface = Valley::new(cubic);
+        let action = ring(
+            Some(ReferenceDiscretization::default()),
+            nodes,
+            RingClosure::Reflected,
+        );
+        let path = |height: f64| -> Vec<_> {
+            (0..nodes)
+                .map(|j| (j as f64 + 0.5) * action.step() - centre)
+                .map(|t| array![height * (0.5 * t).cosh().powi(-2), 0.0])
+                .collect()
+        };
+        let unstable = |height: f64| {
+            let hessians = hessians_at(&surface, &path(height)).unwrap();
+            let links = action.stored_links(&hessians).unwrap();
+            let chain = CyclicChain::new(&links, None, None).unwrap();
+            chain.determinant().inertia.negative > 0
+        };
+        let (mut low, mut high) = (0.0, 1.0);
+        for _ in 0..60 {
+            let middle = 0.5 * (low + high);
+            *(if unstable(middle) {
+                &mut high
+            } else {
+                &mut low
+            }) = middle;
+        }
+        let found = optimize_ring(&action, &path(high), None, &surface, &tight(), |_| ()).unwrap();
+        assert_eq!(found.state.counts.steps, 0);
+        match found.status {
+            PathSearchStatus::Unresolved(reason) => reason,
+            status => panic!("{status:?}"),
+        }
+    }
+
+    #[test]
+    fn a_ring_with_a_free_direction_names_the_cause() {
+        let long = reason(20, 0.0);
+        assert!(long.contains("each lasts 1.5 times 1/omega"), "{long}");
+        assert!(long.contains("use more than 20 nodes"), "{long}");
+        let turned = reason(60, 0.25 * PERIOD);
+        assert!(turned.contains("turns back at node 30 of 60"), "{turned}");
+        let far = reason(60, 0.0);
+        assert!(far.contains("Start from a path closer"), "{far}");
     }
 
     #[test]
