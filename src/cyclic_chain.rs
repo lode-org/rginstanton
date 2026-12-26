@@ -14,7 +14,9 @@
 //! open chain does not know them and is held at the node of the border alone,
 //! so this is the node that such a direction moves most. An instanton that is
 //! opened in its well instead has a pivot as small as the tail of its velocity
-//! there, and the border loses as many digits.
+//! there, and the border loses as many digits. The bounce passes its fastest place
+//! on both sides of its turn, and the chain that opens behind the turn comes
+//! back to it with a pivot as small. The loop is then opened on the other side.
 //!
 //! By Haynsworth's additivity (Linear Algebra Appl. 1, 73 (1968),
 //! doi:10.1016/0024-3795(68)90050-5) the inertia of the loop is that of the
@@ -214,27 +216,50 @@ pub(crate) fn require_normals(
     Ok(normals.to_owned())
 }
 
-/// The node at which a loop with these constraints is opened.
+/// Pivot of an open chain, as a share of its terms, that costs the border no
+/// more than half of its digits.
+const CLEAR_PIVOT: f64 = 1e-6;
+
+/// The nodes at which a loop with these constraints can be opened, the better
+/// one first.
 ///
-/// It is the one where the shortest part of a constrained direction, over all
-/// their combinations, is longest. A single node of `d` coordinates holds no
+/// The first is the one where the shortest part of a constrained direction, over
+/// all their combinations, is longest. A single node of `d` coordinates holds no
 /// more than `d` directions, and the first node stays unless another one gains
-/// a factor of two in the square.
-fn opening(normals: ArrayView2<'_, f64>, d: usize) -> Result<usize, SaddleError> {
+/// a factor of two in the square. The second is the longest one beyond the hill
+/// that the first is on.
+fn openings(normals: ArrayView2<'_, f64>, d: usize) -> Result<Vec<usize>, SaddleError> {
     let k = normals.ncols();
     if k == 0 {
-        return Ok(0);
+        return Ok(vec![0]);
     }
-    let (mut first, mut hold) = (0, 0.0);
-    for (j, block) in normals.axis_chunks_iter(Axis(0), d).enumerate() {
-        let own = exact_eigh(block.t().dot(&block).view())?.0[k.saturating_sub(d)];
-        if j == 0 {
-            hold = 2.0 * own + 64.0 * f64::EPSILON;
-        } else if own > hold {
+    let mut held = Vec::with_capacity(normals.nrows() / d);
+    for block in normals.axis_chunks_iter(Axis(0), d) {
+        held.push(exact_eigh(block.t().dot(&block).view())?.0[k.saturating_sub(d)]);
+    }
+    let (mut first, mut hold) = (0, 2.0 * held[0] + 64.0 * f64::EPSILON);
+    for (j, &own) in held.iter().enumerate().skip(1) {
+        if own > hold {
             (first, hold) = (j, own);
         }
     }
-    Ok(first)
+    let nodes = held.len();
+    let mut top = first;
+    while let Some(next) = [(top + 1) % nodes, (top + nodes - 1) % nodes]
+        .into_iter()
+        .find(|&next| held[next] > held[top])
+    {
+        top = next;
+    }
+    let at = |step: usize| (top + step) % nodes;
+    let falling = |step: &usize| held[at(*step)] < held[at(*step - 1)];
+    let rising = |step: &usize| held[at(*step)] < held[at(*step + 1)];
+    let after = (1..nodes).take_while(falling).count();
+    let before = (1..nodes).rev().take_while(rising).count();
+    let second = (after + 1..nodes - before)
+        .map(at)
+        .max_by(|&i, &j| held[i].total_cmp(&held[j]));
+    Ok(std::iter::once(first).chain(second).collect())
 }
 
 /// The links of a loop from the node `first` to its image.
@@ -264,6 +289,37 @@ fn links_from<'a>(
         .cloned()
         .chain(before.iter().map(image))
         .collect()
+}
+
+/// The first of `nodes` whose open chain has no pivot close to zero, or the one
+/// with the largest smallest pivot, and that chain.
+fn opened(
+    segments: &[GaussianSegment],
+    twist: Option<&Array2<f64>>,
+    nodes: &[usize],
+) -> Result<(usize, SegmentChain), SaddleError> {
+    let mut best: Option<(usize, SegmentChain)> = None;
+    let mut refused = None;
+    for &first in nodes {
+        match SegmentChain::new(&links_from(segments, first, twist)) {
+            Ok(open) => {
+                let clear = open.smallest_pivot() > CLEAR_PIVOT;
+                if best
+                    .as_ref()
+                    .is_none_or(|(_, other)| open.smallest_pivot() > other.smallest_pivot())
+                {
+                    best = Some((first, open));
+                }
+                if clear {
+                    break;
+                }
+            }
+            Err(error) => refused = refused.or(Some(error)),
+        }
+    }
+    best.ok_or_else(|| {
+        refused.unwrap_or_else(|| SaddleError::Invalid("a loop needs a node to open it".into()))
+    })
 }
 
 /// `turn` on the rows of every node.
@@ -325,10 +381,9 @@ impl<'a> CyclicChain<'a> {
             .transpose()?;
         let normals = require_normals(normals, total)?;
         let k = normals.ncols();
-        let first = opening(normals.view(), d)?;
+        let (first, open) = opened(segments, twist.as_ref(), &openings(normals.view(), d)?)?;
         let links = links_from(segments, first, twist.as_ref());
         let held = rows_from(normals.view(), first * d, twist.as_ref());
-        let open = SegmentChain::new(&links)?;
         let interior = open.interior_dimension();
         let turned = |block: &Array2<f64>| match &twist {
             Some(t) => gemm_dot2_nd(block.view(), t.view()),
@@ -1005,6 +1060,59 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A bounce passes its fastest place twice, once on each side of the turn. A
+    /// chain that opens behind the turn comes back to it with the velocity as its
+    /// solution, and that is zero there.
+    #[test]
+    fn a_long_bounce_opens_on_either_side_of_its_turn() {
+        let (count, step) = (216, 0.2);
+        let rest = count / 2;
+        // The velocity of the cubic well's bounce, `j` nodes after its turn, less
+        // that of the next bounce.
+        let velocity = |j: usize| {
+            let speed = |j: usize| {
+                let half = 0.5 * step * j as f64;
+                half.sinh() * half.cosh().powi(-3)
+            };
+            if j == 0 {
+                0.0
+            } else {
+                speed(j) - speed(count - j)
+            }
+        };
+        // The curvature for which that velocity is a zero mode of the loop.
+        let diagonal = |j: usize| match j {
+            0 => (2.0 - 2.0 * step * step) / step,
+            _ if j == rest => (2.0 + step * step) / step,
+            _ => (velocity(j - 1) + velocity((j + 1) % count)) / (velocity(j) * step),
+        };
+        let mut found = Vec::new();
+        for start in 0..count {
+            let node = |j: usize| (j + start) % count;
+            let segments: Vec<_> = (0..count)
+                .map(|j| GaussianSegment {
+                    a: array![[0.5 * diagonal(node(j))]],
+                    l: array![[1.0 / step]],
+                    log_det_l: -step.ln(),
+                    duration: step,
+                    minimum_caustic_distance: f64::INFINITY,
+                    right_a: Some(array![[0.5 * diagonal(node(j + 1))]]),
+                })
+                .collect();
+            let phase = Array2::from_shape_fn((count, 1), |(j, _)| velocity(node(j)));
+            let phase = &phase / frobenius(phase.view());
+            let chain = CyclicChain::new(&segments, None, Some(phase.view())).unwrap();
+            assert!(chain.open.smallest_pivot() > CLEAR_PIVOT, "{start}");
+            let determinant = chain.determinant();
+            assert_eq!(determinant.inertia.negative, 1, "{start}");
+            found.push(determinant.log_abs_det.unwrap());
+        }
+        assert!(
+            found.iter().all(|&v| close(v, found[0], 1e-10)),
+            "{found:?}"
+        );
     }
 
     /// A quarter of the period of an unstable link leaves no diagonal block.
