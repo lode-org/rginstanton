@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 This release takes a harmonic bath out of the rate, in Rust only, and fits each image of a molecule to the one before it by default in Rust and Python.
 
+Its version is 0.10.0 and not 0.9.2, because `log_rate` of `RingRate` and `ArcRate` changes its meaning. A caller that wants the old number reads `mesh_log_rate`.
+
 ### Added
 
 - A harmonic bath on a ring: `bound_kernel` gives the imaginary-time kernel that a harmonic bath leaves on the coordinates it couples to, at each frequency of the ring. It takes the products of the bath stiffness with an orthonormal basis that contains the coupling. On a complete basis the kernel is exact, and on a smaller one it lies between two bounds. `log_rate_sensitivity` turns that gap into the largest change of the logarithm of a ring rate, and refuses a ring that is no orbit of the surface with its bath (`RingSample::require_orbit`). `BathModel`, `bound_response`, `ring_matrix`, `project_ring` and `influence` are the parts.
