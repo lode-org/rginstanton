@@ -1035,16 +1035,18 @@ impl LinebSession {
     /// Spline action, both half periods and both temperatures of the
     /// current images.
     pub fn path<S: PointSurface>(&self, surface: &S) -> Result<LinebPath, SaddleError> {
-        self.measured_path(surface, |counted, curve, active| {
-            let period = match active {
-                Some(period) => period,
-                None => path::dynamics(
+        self.measured_path(surface, |counted, curve, half_period, from_forces| {
+            let period = if from_forces {
+                half_period
+            } else {
+                path::dynamics(
                     counted,
                     &self.masses,
                     curve,
                     self.energy,
                     self.config.quadrature_pairs,
-                )?,
+                    half_period,
+                )?
             };
             Ok((
                 period,
@@ -1060,7 +1062,7 @@ impl LinebSession {
         &self,
         surface: &S,
     ) -> Result<LinebPath<()>, SaddleError> {
-        self.measured_path(surface, |_, _, _| Ok(((), ())))
+        self.measured_path(surface, |_, _, _, _| Ok(((), ())))
     }
 
     /// Unit mass-weighted gradient directions at the two end images,
@@ -1103,7 +1105,8 @@ impl LinebSession {
         dynamics_clock: impl FnOnce(
             &crate::lineb::Counted<'_, S>,
             &path::Curve,
-            Option<f64>,
+            f64,
+            bool,
         ) -> Result<(D, D), SaddleError>,
     ) -> Result<LinebPath<D>, SaddleError> {
         let measure_calls = AtomicUsize::new(0);
@@ -1141,7 +1144,7 @@ impl LinebSession {
         let mut time_table = time_table;
         time_table.end_tangents = end_tangents;
         let (half_period_dynamics, temperature_dynamics) =
-            dynamics_clock(&dynamics, &curve, turning.map(|_| half_period))?;
+            dynamics_clock(&dynamics, &curve, half_period, turning.is_some())?;
         Ok(LinebPath {
             cartesian: self.cartesian_images(&weighted)?,
             energy: self.energy,
