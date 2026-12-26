@@ -23,6 +23,8 @@ use crate::lineb::action::l2;
 pub(super) struct Node {
     lambda: f64,
     speed: f64,
+    /// The share of `λ`.
+    share: f64,
     duration: f64,
     gap: f64,
     /// `∂V/∂s`.
@@ -32,7 +34,7 @@ pub(super) struct Node {
 impl Node {
     /// A node of an interior chord, with weight `weight` in `λ`.
     pub(super) fn interior(sample: &Sample, weight: f64) -> Self {
-        Self::with_duration(sample, weight * sample.speed / sample.sigma)
+        Self::new(sample, weight, weight * sample.speed / sample.sigma)
     }
 
     /// A node of an end chord, with weight `weight` in `u`.
@@ -53,13 +55,23 @@ impl Node {
             // then returns `None`. The action alone does not need the rate.
             end_rate(sample, u, from_start).unwrap_or(f64::NAN)
         };
-        Self::with_duration(sample, weight * rate)
+        Self::new(sample, weight * 2.0 * u, weight * rate)
     }
 
-    fn with_duration(sample: &Sample, duration: f64) -> Self {
+    pub(super) fn gap(&self) -> f64 {
+        self.gap
+    }
+
+    /// Its share of the work of the forces, `∫ (∂V/∂λ) dλ`.
+    pub(super) fn work(&self) -> f64 {
+        self.share * self.slope * self.speed
+    }
+
+    fn new(sample: &Sample, share: f64, duration: f64) -> Self {
         Self {
             lambda: sample.lambda,
             speed: sample.speed,
+            share,
             duration,
             gap: sample.gap,
             slope: sample.slope / sample.speed,
@@ -75,8 +87,8 @@ pub(crate) struct Shape {
 }
 
 impl Shape {
-    pub(super) fn new(curve: &Curve, mut nodes: Vec<Node>) -> Option<Self> {
-        nodes.sort_by(|a, b| a.lambda.total_cmp(&b.lambda));
+    /// `nodes` are in the order of the path.
+    pub(super) fn new(curve: &Curve, nodes: &[Node]) -> Option<Self> {
         let speed = |lambda| l2(curve.tangent(lambda).view());
         let mut arc = Vec::with_capacity(nodes.len());
         let mut length = 0.0;

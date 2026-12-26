@@ -1367,6 +1367,52 @@ fn rates_do_not_depend_on_the_unit_of_time() {
     }
 }
 
+/// `sech^2(x)` with its forces multiplied by a factor and off by a constant.
+struct Scaled(f64, f64);
+
+impl PointSurface for Scaled {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let height = x[0].cosh().powi(-2);
+        let slope = -2.0 * height * x[0].tanh();
+        Ok((height, Array1::from_elem(1, self.0 * slope + self.1)))
+    }
+}
+
+/// The factors are the wrong sign and the units eV/angstrom, eV/bohr,
+/// hartree/angstrom and the reverse of the last two. None of them moves the
+/// action much, and all of them give a wrong rate.
+#[test]
+fn forces_in_wrong_units_are_an_error() {
+    let turn = 2.0_f64.acosh();
+    let path = |clock, images: usize, factor, offset| {
+        let seed = Array2::from_shape_fn((images, 1), |(i, _)| {
+            turn * (2.0 * i as f64 / (images - 1) as f64 - 1.0)
+        });
+        let config = LinebConfig::new(1e-6, 1e-6).with_interpolated_force_clock(clock);
+        let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
+        LinebSession::new(config, masses, seed, 0.25)
+            .unwrap()
+            .path(&Scaled(factor, offset))
+    };
+    for clock in [false, true] {
+        for factor in [-1.0, 51.422, 27.211, 1.8897, 0.52918, 0.036749] {
+            for images in [5, 17] {
+                let refused = path(clock, images, factor, 0.0).unwrap_err().to_string();
+                assert!(
+                    refused.contains("do not match the energies"),
+                    "{factor}: {refused}"
+                );
+            }
+        }
+        for images in [3, 4, 5, 17] {
+            assert!(path(clock, images, 1.0, 0.0).is_ok(), "{images} images");
+        }
+        assert!(path(clock, 17, 0.9, 0.0).is_ok());
+    }
+    // A constant error does work, but it is no factor.
+    assert!(path(true, 17, 1.0, 0.1).is_ok());
+}
+
 /// A difference of gradients over a step that the coordinates cannot resolve
 /// is zero, or noise.
 #[cfg(feature = "lineb-interpolated-hessian")]

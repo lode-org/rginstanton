@@ -265,6 +265,8 @@ An unconverged search returns ~RGINSTANTON_STALLED~ in C and raises that status 
 
 The band needs at least three images and one mass per coordinate. =Masses::molecule= needs at least two atoms. =beads= is 0 for the path, or at least 2 for the rate. =turning_width= lies strictly between zero and one. =spring=, =time_step=, =hbar= and =boltzmann= are finite and positive. =opt_tol=, =perp_tol= and =max_move= are finite and non-negative. A vanishing endpoint force has no equipotential direction, and the step returns that error.
 
+The error =the forces do not match the energies= gives the work of the forces along the path over the change of the energy. Callbacks return the gradient in the units of the energies and positions, and the ratio is then 1. It is 27.2 for a gradient in eV with energies in hartree, 1.89 for one per angstrom with positions in bohr, 0.53 for the reverse, and -1 for forces in place of the gradient. A ratio off by more than 0.2 ends the run, because the rate would be wrong. Errors of a few 1e-4 hartree/bohr in the forces pass.
+
 If the return turn misses the opposite image, report =max_cartesian_displacement= and the missed-arc fraction, then repeat at the same =E= with more images. More replicas on a fixed path leave that Verlet turn where it is. If =rate_over_reactant= overflows, keep =log_rate_over_reactant=.
 
 * Next

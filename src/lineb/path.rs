@@ -421,7 +421,7 @@ fn eval_endpoint<S: PointSurface>(
 }
 
 /// Spline action, quadrature half-period, the replica imaginary-time table and
-/// the shape of the barrier.
+/// the shape of the barrier. Forces that do not match the energies are an error.
 pub(super) fn quadrature<S: PointSurface>(
     surface: &S,
     masses: &Masses,
@@ -443,6 +443,7 @@ pub(super) fn quadrature<S: PointSurface>(
         points: Mutex::new(Vec::new()),
         energy,
     };
+    let _ = force_integrator::action_nodes(&recorder, masses, curve, energy, pairs);
     let _ = integrate(
         &Level {
             surface: &recorder,
@@ -453,7 +454,8 @@ pub(super) fn quadrature<S: PointSurface>(
         pairs,
     );
     let measured = Measured::new(surface, recorder.points.into_inner().unwrap_or_default())?;
-    integrate(
+    let (action, shape) = action_only(&measured, masses, curve, energy, pairs)?;
+    let (half, table) = integrate(
         &Level {
             surface: &measured,
             masses,
@@ -461,7 +463,8 @@ pub(super) fn quadrature<S: PointSurface>(
             energy,
         },
         pairs,
-    )
+    )?;
+    Ok((action, half, table, shape))
 }
 
 fn geometry_key(x: ArrayView1<f64>) -> Vec<u64> {
@@ -536,16 +539,14 @@ impl<S: PointSurface> PointSurface for Measured<'_, S> {
     }
 }
 
-/// Action, half period, the `(λ, t)` time table and the shape from one pass of
-/// samples. Interior chords use Simpson's duration and split it between
-/// adjacent samples in proportion to their trapezoidal durations.
+/// Half period and the `(λ, t)` time table. Interior chords use Simpson's
+/// duration and split it between adjacent samples in proportion to their
+/// trapezoidal durations.
 fn integrate<S: PointSurface>(
     level: &Level<'_, S>,
     pairs: usize,
-) -> Result<(f64, f64, TimeTable, Option<Shape>), SaddleError> {
-    let mut action = 0.0;
+) -> Result<(f64, TimeTable), SaddleError> {
     let mut half = 0.0;
-    let mut nodes = Vec::new();
     let mut table = vec![TimeKnot {
         lambda: 0.,
         time: 0.,
@@ -558,7 +559,6 @@ fn integrate<S: PointSurface>(
         let (left, right) = (knots[j], knots[j + 1]);
         if j == 0 || j + 1 == last {
             let chord = EndChord::new(left, right, j == 0)?;
-            action += end_action(level, chord, pairs, &mut nodes)?;
             let samples = end_clock(level, chord, pairs)?;
             let gained = samples.last().map(|knot| knot.time).ok_or_else(|| {
                 SaddleError::Invalid("the end chord produced no period samples".into())
@@ -570,14 +570,10 @@ fn integrate<S: PointSurface>(
             clock += gained;
             half += gained;
         } else {
-            let (segment_action, segment_half) = open_integral(
-                level, left, right, pairs, &mut table, &mut clock, &mut nodes,
-            )?;
-            action += segment_action;
-            half += segment_half;
+            half += open_duration(level, left, right, pairs, &mut table, &mut clock)?;
         }
     }
-    if !(action.is_finite() && half.is_finite() && half > 0.0) {
+    if !(half.is_finite() && half > 0.0) {
         return Err(SaddleError::NonFinite("tunneling period"));
     }
     // A Hermite interval is monotone when both endpoint slopes lie in
@@ -596,29 +592,25 @@ fn integrate<S: PointSurface>(
         last.velocity = 0.;
     }
     Ok((
-        action,
         half,
         TimeTable {
             knots: table,
             linear: false,
             end_tangents: None,
         },
-        Shape::new(level.curve, nodes),
     ))
 }
 
-fn open_integral<S: PointSurface>(
+fn open_duration<S: PointSurface>(
     level: &Level<'_, S>,
     left: f64,
     right: f64,
     pairs: usize,
     table: &mut Vec<TimeKnot>,
     clock: &mut f64,
-    nodes: &mut Vec<Node>,
-) -> Result<(f64, f64), SaddleError> {
+) -> Result<f64, SaddleError> {
     let intervals = 2 * pairs;
     let h = (right - left) / intervals as f64;
-    let mut action = 0.0;
     let mut half = 0.0;
     let mut rates = [0.0; 3];
     for i in 0..=intervals {
@@ -631,9 +623,7 @@ fn open_integral<S: PointSurface>(
             ));
         }
         let rate = sample.speed / sample.sigma;
-        action += weight * sample.sigma * sample.speed;
         half += weight * rate;
-        nodes.push(Node::interior(&sample, weight * h / 3.0));
         if i == 0 {
             rates[0] = rate;
         } else if i % 2 == 1 {
@@ -657,7 +647,7 @@ fn open_integral<S: PointSurface>(
             rates[0] = c;
         }
     }
-    Ok((action * h / 3.0, half * h / 3.0))
+    Ok(half * h / 3.0)
 }
 
 /// The fixed-energy problem on one spline.

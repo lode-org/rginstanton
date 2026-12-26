@@ -1,11 +1,10 @@
 //! One-dimensional velocity Verlet on the cubic signed image force.
 
 use super::*;
-use crate::lineb::LinebTurning;
+use crate::lineb::{LinebTurning, force_scale};
 
-/// Integrate the action and the shape on the same Simpson grid as the
-/// quadrature clock.
-/// The force-interpolated period needs no adaptive endpoint time integral.
+/// Integrate the action and the shape on the Simpson grid of both clocks, and
+/// refuse forces that do not match the energies there.
 pub(in crate::lineb) fn action_only<S: PointSurface>(
     surface: &S,
     masses: &Masses,
@@ -13,6 +12,56 @@ pub(in crate::lineb) fn action_only<S: PointSurface>(
     energy: f64,
     pairs: usize,
 ) -> Result<(f64, Option<Shape>), SaddleError> {
+    let (action, nodes) = action_nodes(surface, masses, curve, energy, pairs)?;
+    refuse_wrong_scale(curve, &nodes, 2 * pairs)?;
+    Ok((action, Shape::new(curve, &nodes)))
+}
+
+/// The work of the forces comes from the Simpson nodes of the action. The
+/// trapezoidal rule on the same nodes shows how well they resolve it, so a band
+/// that is too coarse to tell passes.
+fn refuse_wrong_scale(curve: &Curve, nodes: &[Node], intervals: usize) -> Result<(), SaddleError> {
+    let mut heights = vec![nodes[0].gap()];
+    let mut works = [vec![0.0], vec![0.0]];
+    for chord in nodes.chunks(intervals + 1) {
+        heights.push(chord[intervals].gap());
+        let mut gained = [0.0; 2];
+        for (i, node) in chord.iter().enumerate() {
+            let end = i == 0 || i == intervals;
+            gained[0] += node.work();
+            gained[1] += node.work() * if end { 1.5 } else { 3.0 } / simpson_weight(i, intervals);
+        }
+        for (work, gained) in works.iter_mut().zip(gained) {
+            work.push(work[work.len() - 1] + gained);
+        }
+    }
+    // One Simpson pair for each chord resolves only a gross mismatch.
+    let limit = if intervals > 2 {
+        force_scale::LIMIT
+    } else {
+        1.0
+    };
+    let [simpson, trapezoid] =
+        works.map(|work| force_scale::force_scale(&curve.knots, &heights, &work));
+    if let (Some(scale), Some(rough)) = (simpson, trapezoid)
+        && (scale - 1.0).abs() > limit + 3.0 * (scale - rough).abs()
+    {
+        return Err(SaddleError::Invalid(force_scale::mismatch(
+            scale, "the path",
+        )));
+    }
+    Ok(())
+}
+
+/// The action and its Simpson nodes, `2 pairs + 1` for each chord, in the order
+/// of the path.
+pub(super) fn action_nodes<S: PointSurface>(
+    surface: &S,
+    masses: &Masses,
+    curve: &Curve,
+    energy: f64,
+    pairs: usize,
+) -> Result<(f64, Vec<Node>), SaddleError> {
     let level = Level {
         surface,
         masses,
@@ -24,7 +73,12 @@ pub(in crate::lineb) fn action_only<S: PointSurface>(
     for (j, bounds) in curve.knots.windows(2).enumerate() {
         let (a, b) = (bounds[0], bounds[1]);
         if j == 0 || j + 2 == curve.knots.len() {
+            let start = nodes.len();
             action += end_action(&level, EndChord::new(a, b, j == 0)?, pairs, &mut nodes)?;
+            if j > 0 {
+                // This chord runs from its turning point.
+                nodes[start..].reverse();
+            }
         } else {
             let n = 2 * pairs;
             let h = (b - a) / n as f64;
@@ -33,7 +87,7 @@ pub(in crate::lineb) fn action_only<S: PointSurface>(
                 let v = level.sample(a + h * i as f64)?;
                 if v.sigma <= 0. {
                     return Err(SaddleError::Invalid(
-                        "zero interior tunneling momentum".into(),
+                        "the tunneling momentum vanishes in the interior of the path".into(),
                     ));
                 }
                 sum += simpson_weight(i, n) * v.sigma * v.speed;
@@ -42,7 +96,10 @@ pub(in crate::lineb) fn action_only<S: PointSurface>(
             action += sum * h / 3.;
         }
     }
-    Ok((action, Shape::new(curve, nodes)))
+    if !action.is_finite() {
+        return Err(SaddleError::NonFinite("tunneling action"));
+    }
+    Ok((action, nodes))
 }
 
 /// Project +∇V onto the mass-weighted unit tangent at each image. Propagate

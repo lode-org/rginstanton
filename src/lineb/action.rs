@@ -32,6 +32,7 @@
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
 use super::align::{self, Placement};
+use super::force_scale::force_scale;
 use super::mass::Masses;
 use crate::checked;
 use crate::error::SaddleError;
@@ -72,6 +73,8 @@ pub(crate) struct Assembly {
     pub perp_max: f64,
     pub opt_max: f64,
     pub endpoint_max: f64,
+    /// [`force_scale`] of the images, with the trapezoidal rule on each chord.
+    pub force_scale: Option<f64>,
 }
 
 pub(crate) fn assemble<S: PointSurface>(
@@ -204,6 +207,14 @@ fn assemble_with(
         unit.push(direction);
     }
 
+    let (mut place, mut work) = (vec![0.0], vec![0.0]);
+    for j in 0..n - 1 {
+        let pull = force.row(j).dot(&step[j]) + force.row(j + 1).dot(&step[j]);
+        place.push(place[j] + dist[j]);
+        work.push(work[j] - 0.5 * pull);
+    }
+    let force_scale = force_scale(&place, &energies.to_vec(), &work);
+
     let mut action = 0.0;
     for j in 0..n - 1 {
         action += 0.5 * (sigma[j] + sigma[j + 1]) * dist[j];
@@ -292,6 +303,7 @@ fn assemble_with(
         perp_max,
         opt_max: opt_max.max(endpoint_max),
         endpoint_max,
+        force_scale,
     }))
 }
 
