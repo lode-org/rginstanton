@@ -1602,20 +1602,9 @@ fn a_coarse_band_does_not_make_right_forces_wrong() {
     }
 }
 
-/// `sech^2` with a width of 0.15 on the left and 8 on the right.
-struct Steep(f64);
-
-impl PointSurface for Steep {
-    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
-        let width = if x[0] < 0.0 { 0.15 } else { 8.0 };
-        let height = (x[0] / width).cosh().powi(-2);
-        let slope = -2.0 * height * (x[0] / width).tanh() / width;
-        Ok((height, Array1::from_elem(1, self.0 * slope)))
-    }
-}
-
-/// The steep side sits inside one chord. Two coarse estimates of the scale
-/// agree far from 1 there, and the check has to keep sampling.
+/// Widths 0.15 and 8. The steep side sits inside one chord. Two coarse
+/// estimates of the scale agree far from 1 there, and the check has to keep
+/// sampling.
 #[test]
 fn a_steep_chord_does_not_settle_before_the_panels_reach_it() {
     let energy = 0.01_f64;
@@ -1629,7 +1618,11 @@ fn a_steep_chord_does_not_settle_before_the_panels_reach_it() {
         let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
         LinebSession::new(config, masses, seed, energy)
             .unwrap()
-            .path(&Steep(factor))
+            .path(&Lopsided {
+                factor,
+                left: 0.15,
+                right: 8.0,
+            })
             .map(|path| path.action)
             .map_err(|refused| refused.to_string())
     };
@@ -1749,15 +1742,6 @@ fn a_force_error_inside_the_limit_stays_inside_on_a_coarse_band() {
 /// stay right when the panels cannot resolve it.
 #[test]
 fn an_unresolved_spike_does_not_make_right_forces_wrong() {
-    struct Narrow;
-    impl PointSurface for Narrow {
-        fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
-            let width = if x[0] < 0.0 { 0.05 } else { 40.0 };
-            let height = (x[0] / width).cosh().powi(-2);
-            let slope = -2.0 * height * (x[0] / width).tanh() / width;
-            Ok((height, Array1::from_elem(1, slope)))
-        }
-    }
     let energy = 0.01_f64;
     let turn = energy.recip().sqrt().acosh();
     let seed = Array2::from_shape_fn((3, 1), |(i, _)| match i {
@@ -1769,7 +1753,11 @@ fn an_unresolved_spike_does_not_make_right_forces_wrong() {
     let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
     let result = LinebSession::new(config, masses, seed, energy)
         .unwrap()
-        .path(&Narrow)
+        .path(&Lopsided {
+            factor: 1.0,
+            left: 0.05,
+            right: 40.0,
+        })
         .map(|path| path.action)
         .map_err(|refused| refused.to_string());
     if let Err(refused) = result {
