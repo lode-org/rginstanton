@@ -1397,6 +1397,45 @@ fn the_half_period_dynamics_resolves_a_steep_side_between_images() {
     }
 }
 
+/// `sech^2` whose force has an error of up to 1 % of the barrier per length. It
+/// is constant over a millionth of the length and random from one to the next.
+struct RoughForce(u64);
+
+impl PointSurface for RoughForce {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let mut bits = (x[0] * 1e6).floor() as i64 as u64 ^ self.0;
+        for factor in [0xbf58_476d_1ce4_e5b9, 0x94d0_49bb_1331_11eb] {
+            bits = (bits ^ (bits >> 30)).wrapping_mul(factor);
+        }
+        let error = 0.02 * ((bits >> 11) as f64 / (1u64 << 53) as f64 - 0.5);
+        let height = x[0].cosh().powi(-2);
+        Ok((
+            height,
+            Array1::from_elem(1, error - 2.0 * height * x[0].tanh()),
+        ))
+    }
+}
+
+/// Shorter steps resolve the noise and not the barrier, and their number has no
+/// bound: some of these paths took between 10^5 and 10^7 evaluations.
+#[test]
+fn noise_in_the_forces_does_not_multiply_the_half_period_dynamics() {
+    let energy = 0.01_f64;
+    let turn = energy.recip().sqrt().acosh();
+    for seed in 0..12 {
+        let images = Array2::from_shape_fn((17, 1), |(i, _)| turn * (i as f64 / 8.0 - 1.0));
+        let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
+        let path = LinebSession::new(LinebConfig::new(1e-6, 1e-6), masses, images, energy)
+            .unwrap()
+            .path(&RoughForce(seed))
+            .unwrap_or_else(|refused| panic!("{seed}: {refused}"));
+        let error = path.half_period_dynamics / path.half_period - 1.0;
+        assert!(error.abs() < 0.3, "{seed}: off by {error}");
+        let calls = path.calls.dynamics;
+        assert!(calls < 20_000, "{seed}: {calls} evaluations");
+    }
+}
+
 /// Two humps of `sech^2(2 (x ± 1))` of the height 0.75, with a constant error
 /// in their force. At `E = 0.05` the dip between them is 0.056 above `E`.
 struct Humps(f64);

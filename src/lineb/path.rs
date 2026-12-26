@@ -854,7 +854,16 @@ pub(super) fn dynamics<S: PointSurface>(
     pairs: usize,
     expected: f64,
 ) -> Result<f64, SaddleError> {
-    let mut last = dynamics_with(surface, masses, curve, energy, pairs);
+    let mut trials = 0;
+    let mut last = dynamics_with(
+        surface,
+        masses,
+        curve,
+        energy,
+        pairs,
+        usize::MAX,
+        &mut trials,
+    );
     let mut refused = 0;
     for refinement in 1..=STEP_REFINEMENTS {
         match &last {
@@ -863,12 +872,22 @@ pub(super) fn dynamics<S: PointSurface>(
             Err(_) => return last,
             Ok(_) => refused = 0,
         }
-        let finer = dynamics_with(surface, masses, curve, energy, pairs << (2 * refinement));
-        let settled = matches!((&last, &finer), (Ok(a), Ok(b))
-            if (a - b).abs() <= 0.1 * (b - expected).abs());
-        last = finer;
-        if settled {
-            return last;
+        let limit = TRIAL_GROWTH * trials + SHORT_MOTION;
+        let mut used = 0;
+        let finer = dynamics_with(
+            surface,
+            masses,
+            curve,
+            energy,
+            pairs << (2 * refinement),
+            limit,
+            &mut used,
+        );
+        trials = trials.max(used);
+        match (&last, &finer) {
+            (_, Err(SaddleError::Stalled(_))) => return last,
+            (Ok(a), Ok(b)) if (a - b).abs() <= 0.1 * (b - expected).abs() => return finer,
+            _ => last = finer,
         }
     }
     last
@@ -882,6 +901,16 @@ const PERIOD_TOLERANCE: f64 = 0.01;
 /// two times the first one, and a smaller factor can leave it as it was.
 const STEP_REFINEMENTS: usize = 4;
 
+/// Under smooth forces the step goes with the fifth root of its tolerance, and a
+/// refinement takes three times as many trials. Noise in the forces makes it the
+/// square root and sixteen times as many, for steps that resolve the noise and
+/// not the barrier. A refinement stops at this multiple.
+const TRIAL_GROWTH: usize = 4;
+
+/// Trials that a refinement may take beyond that multiple, for a first motion of
+/// a few steps.
+const SHORT_MOTION: usize = 40;
+
 /// Fourth-order Runge–Kutta with step doubling. A step is accepted when
 /// the two-half-step parameter agrees with the full step to within a
 /// chord squared over the path length, the resolution of the spline.
@@ -894,13 +923,17 @@ const STEP_REFINEMENTS: usize = 4;
 /// first order in that error, while the time to the end alone goes with its
 /// square root. Forces whose work misses the energy by more than
 /// `FORCE_DRIFT` of the largest kinetic energy, or that turn the particle
-/// back before the last chord, are an error.
+/// back before the last chord, are an error. `trials` counts the steps, taken or
+/// halved, and [`SaddleError::Stalled`] ends the motion at `limit` of them.
+#[allow(clippy::too_many_arguments)]
 fn dynamics_with<S: PointSurface>(
     surface: &S,
     masses: &Masses,
     curve: &Curve,
     energy: f64,
     pairs: usize,
+    limit: usize,
+    trials: &mut usize,
 ) -> Result<f64, SaddleError> {
     let length = curve.length();
     let spacing = length / (curve.knots.len() - 1) as f64;
@@ -939,6 +972,12 @@ fn dynamics_with<S: PointSurface>(
                 "the half-period step underflowed at parameter {lambda} of {length} with velocity {velocity}"
             )));
         }
+        if *trials == limit {
+            return Err(SaddleError::Stalled(format!(
+                "the half period needs more than {limit} trial steps"
+            )));
+        }
+        *trials += 1;
         let (full_lambda, _) = rk4(surface, masses, curve, lambda, velocity, dt)?;
         let (mid_lambda, mid_velocity) = rk4(surface, masses, curve, lambda, velocity, 0.5 * dt)?;
         let (half_lambda, half_velocity) =
