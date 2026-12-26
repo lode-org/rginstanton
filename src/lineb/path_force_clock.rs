@@ -66,8 +66,14 @@ fn refuse_wrong_scale<S: PointSurface>(
 }
 
 /// [`force_scale::force_scale`] with the work along the spline. The panels of
-/// each chord are halved until two estimates agree on the distance from 1, and `None` stands for a
-/// spline where they do not.
+/// each chord are halved until two estimates agree on the distance from 1.
+/// `None` stands for a spline where they do not.
+///
+/// A barrier the panels still miss changes by about half at every halving, and
+/// that half-step fits the tolerance once the estimate is far from 1. A
+/// resolved step is at most a quarter of the one before it, and the next
+/// halving has to agree. On the final grid a step no larger than a quarter of
+/// the 0.2 limit also agrees.
 pub(in crate::lineb) fn force_scale_along<S: PointSurface>(
     surface: &S,
     masses: &Masses,
@@ -97,6 +103,8 @@ pub(in crate::lineb) fn force_scale_along<S: PointSurface>(
         .map(|((_, length), end)| 0.5 * length * (end[0].slope + end[1].slope))
         .collect();
     let mut last = f64::NAN;
+    let mut previous = f64::NAN;
+    let mut pending = false;
     for halving in 0..FORCE_SCALE_HALVINGS {
         let panels = 1 << halving;
         let mut work = vec![0.0];
@@ -113,10 +121,22 @@ pub(in crate::lineb) fn force_scale_along<S: PointSurface>(
         let Some(scale) = force_scale::force_scale(&curve.knots, &heights, &work) else {
             return Ok(None);
         };
-        if halving > 2 && (scale - last).abs() <= 0.1 * (scale - 1.0).abs().max(force_scale::LIMIT)
-        {
+        let step = (scale - last).abs();
+        let allowance = 0.1 * (scale - 1.0).abs().max(force_scale::LIMIT);
+        let shrunk = previous.is_finite() && step <= previous / 4.0;
+        let last_grid = halving + 1 == FORCE_SCALE_HALVINGS;
+        if pending && step <= allowance {
             return Ok(Some(scale));
         }
+        pending = false;
+        let settled = shrunk || (last_grid && step <= force_scale::LIMIT / 4.0);
+        if halving > 2 && step <= allowance && settled {
+            if last_grid {
+                return Ok(Some(scale));
+            }
+            pending = true;
+        }
+        previous = step;
         last = scale;
     }
     Ok(None)

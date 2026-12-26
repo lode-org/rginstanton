@@ -1545,16 +1545,19 @@ fn forces_in_wrong_units_are_an_error() {
     assert!(path(true, 17, 1.0, 0.1).is_ok());
 }
 
-/// `sech^2` with a width of 1 on the left and 15 on the right, and its forces
-/// multiplied by a factor.
-struct Lopsided(f64);
+/// `sech^2` with widths `left` and `right`, and its forces multiplied by a factor.
+struct Lopsided {
+    factor: f64,
+    left: f64,
+    right: f64,
+}
 
 impl PointSurface for Lopsided {
     fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
-        let width = if x[0] < 0.0 { 1.0 } else { 15.0 };
+        let width = if x[0] < 0.0 { self.left } else { self.right };
         let height = (x[0] / width).cosh().powi(-2);
         let slope = -2.0 * height * (x[0] / width).tanh() / width;
-        Ok((height, Array1::from_elem(1, self.0 * slope)))
+        Ok((height, Array1::from_elem(1, self.factor * slope)))
     }
 }
 
@@ -1571,7 +1574,11 @@ fn a_coarse_band_does_not_make_right_forces_wrong() {
         let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
         LinebSession::new(config, masses, seed, energy)
             .unwrap()
-            .path(&Lopsided(factor))
+            .path(&Lopsided {
+                factor,
+                left: 1.0,
+                right: 15.0,
+            })
             .map_err(|refused| refused.to_string())
     };
     let blames = |refused: &str| refused.contains("do not match the energies");
@@ -1619,6 +1626,65 @@ fn one_quadrature_pair_shows_forces_in_wrong_units() {
             );
         }
     }
+}
+
+fn reported_force_scale(message: &str) -> f64 {
+    message
+        .split("is ")
+        .nth(1)
+        .and_then(|tail| tail.split(" times").next())
+        .unwrap_or(message)
+        .parse()
+        .unwrap_or_else(|_| panic!("no force scale in {message}"))
+}
+
+/// Widths 0.2 and 15. While the steep side is still missed, each halving
+/// changes the scale by about half, and that half-step sits inside the
+/// tolerance once the estimate is far from 1. Right forces must not be
+/// refused from that crawl, and a unit error must come back near the factor.
+#[test]
+fn a_half_resolved_steep_side_does_not_settle_on_the_wrong_scale() {
+    let energy = 0.01_f64;
+    let turn = energy.recip().sqrt().acosh();
+    let left = 0.2;
+    let right = 15.0;
+    let path = |factor, images: usize| {
+        let seed = Array2::from_shape_fn((images, 1), |(i, _)| {
+            -left * turn + (left + right) * turn * i as f64 / (images - 1) as f64
+        });
+        let config = LinebConfig::new(1e-6, 1e-6).with_quadrature_pairs(4);
+        let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
+        LinebSession::new(config, masses, seed, energy)
+            .unwrap()
+            .path(&Lopsided {
+                factor,
+                left,
+                right,
+            })
+            .map(|_| ())
+            .map_err(|refused| refused.to_string())
+    };
+    let blames = |refused: &str| refused.contains("do not match the energies");
+    for images in [3, 5, 9] {
+        if let Err(refused) = path(1.0, images) {
+            assert!(!blames(&refused), "{images} images: {refused}");
+        }
+        for factor in [0.52918, 27.211] {
+            let refused = path(factor, images).expect_err(&format!("{factor}, {images} images"));
+            assert!(blames(&refused), "{factor}, {images} images: {refused}");
+            let scale = reported_force_scale(&refused);
+            assert!(
+                (scale - factor).abs() <= 0.02 * factor.abs(),
+                "{factor}, {images} images reported {scale}"
+            );
+        }
+    }
+    let refused = path(1.8897, 5).expect_err("1.8897, 5 images");
+    let scale = reported_force_scale(&refused);
+    assert!(
+        (scale - 1.8897).abs() <= 0.02 * 1.8897,
+        "1.8897, 5 images reported {scale}"
+    );
 }
 
 /// A difference of gradients over a step that the coordinates cannot resolve
