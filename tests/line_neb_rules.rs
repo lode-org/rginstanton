@@ -12,7 +12,7 @@ use rginstanton::{
 
 #[path = "common/saddle.rs"]
 mod saddle;
-use saddle::{Saddle, config, converged_band, run};
+use saddle::{OtherUnit, Saddle, config, converged_band, run};
 
 /// A potential of one image, evaluated row by row.
 struct Surface<F>(F);
@@ -221,6 +221,30 @@ fn a_string_ends_evenly_spaced() {
             .iter()
             .all(|link| (link - mean).abs() < 256.0 * f64::EPSILON)
     );
+}
+
+#[test]
+fn a_band_whose_forces_are_in_another_unit_does_not_converge() {
+    let saddle = Saddle::new(0.3);
+    let config = config(&saddle);
+    for factor in [0.037, 0.53, 1.89, 27.2] {
+        let surface = OtherUnit {
+            saddle: &saddle,
+            factor,
+        };
+        let refused = run(&config, saddle.seed(18), &surface).1.unwrap_err();
+        assert!(
+            refused.to_string().contains("do not match the energies"),
+            "{factor}: {refused}"
+        );
+        let band = converged_band(&config, saddle.seed(18), &saddle);
+        let band = MeasuredBand::measure(&surface, band.positions).unwrap();
+        let refused = config.orbit(&band, 16, 1.0, 1e-6).unwrap_err();
+        assert!(
+            refused.to_string().contains("do not match the energies"),
+            "{factor}: {refused}"
+        );
+    }
 }
 
 #[test]

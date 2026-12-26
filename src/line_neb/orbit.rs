@@ -4,6 +4,7 @@ use ndarray::Array2;
 
 use super::{LineNebConfig, MeasuredBand, evaluate, linear_link, segments};
 use crate::SaddleError;
+use crate::orbit_check::refuse_wrong_band_forces;
 
 /// The orbit that runs along a band and back at its fixed energy.
 ///
@@ -38,8 +39,9 @@ impl LineNebConfig {
     /// # Errors
     ///
     /// The errors of [`Self::evaluate`]. [`SaddleError::Invalid`] when an end
-    /// image is no turning point, for an odd number of beads or fewer than
-    /// four, and when `boltzmann` or `energy_tol` is not positive.
+    /// image is no turning point, when the forces along the band do not match
+    /// its energies, for an odd number of beads or fewer than four, and when
+    /// `boltzmann` or `energy_tol` is not positive.
     pub fn orbit(
         &self,
         band: &MeasuredBand,
@@ -62,6 +64,7 @@ impl LineNebConfig {
                 evaluation.endpoint_energy_error
             )));
         }
+        refuse_wrong_band_forces(band)?;
         if !evaluation.enters_barrier {
             return Err(SaddleError::Invalid(
                 "LI-NEB energy falls from an end image towards its neighbour, so that end is no \
