@@ -849,7 +849,9 @@ fn simpson_s<S: PointSurface>(
 /// integration, shifts the turning point, so the particle turns short of the
 /// end or arrives there with velocity to spare. The time to its own rest is
 /// first order in that error, while the time to the end alone goes with its
-/// square root.
+/// square root. Forces whose work misses the energy by more than
+/// `FORCE_DRIFT` of the largest kinetic energy, or that turn the particle
+/// back before the last chord, are an error.
 pub(super) fn dynamics<S: PointSurface>(
     surface: &S,
     masses: &Masses,
@@ -876,14 +878,18 @@ pub(super) fn dynamics<S: PointSurface>(
     let driving = accel0.abs().max(velocity * velocity / spacing);
     let mut dt = (2.0 * spacing / driving).sqrt() / (2 * pairs) as f64;
     let end = |lambda| sample(surface, masses, curve, energy, lambda);
+    // `velocity` is `dλ/dt`, and the chord parameter is no arc length.
+    let kinetic =
+        |lambda, velocity: f64| 0.5 * (velocity * l2(curve.tangent(lambda).view())).powi(2);
+    let last_chord = curve.knots[curve.knots.len() - 2];
     let mut lambda = 0.0;
     let mut time = 0.0;
     // Largest kinetic energy so far, which is the height of the barrier.
-    let mut peak = 0.5 * velocity * velocity;
+    let mut peak = kinetic(0.0, velocity);
     while lambda < length {
         let remaining = length - lambda;
         if remaining <= tolerance {
-            return Ok(time + time_to_rest(&end(length)?, velocity, peak)?);
+            return Ok(time + arrive(&end(length)?, velocity, peak)?);
         }
         if dt <= 0.0 || dt.is_nan() {
             return Err(SaddleError::Stalled(format!(
@@ -906,7 +912,7 @@ pub(super) fn dynamics<S: PointSurface>(
                     .max(0.0)
                     .sqrt();
                 time += 2.0 * remaining / (velocity + arrival);
-                return Ok(time + time_to_rest(&end(length)?, arrival, peak)?);
+                return Ok(time + arrive(&end(length)?, arrival, peak)?);
             } else {
                 let advanced_to = half_lambda;
                 if advanced_to <= lambda || advanced_to.is_nan() {
@@ -917,7 +923,7 @@ pub(super) fn dynamics<S: PointSurface>(
                 lambda = advanced_to;
                 velocity = half_velocity;
                 time += dt;
-                peak = peak.max(0.5 * velocity * velocity);
+                peak = peak.max(kinetic(lambda, velocity));
                 if discrepancy * 32.0 <= tolerance || discrepancy.is_nan() {
                     dt *= 2.0;
                 }
@@ -925,10 +931,18 @@ pub(super) fn dynamics<S: PointSurface>(
         } else if half_velocity <= 0.0
             && velocity * velocity * dt <= 2.0 * rest * (velocity - half_velocity)
         {
-            // The deceleration is constant over what is left up to the turn.
+            // The time to the end takes the deceleration as constant. The band
+            // resolves that over its last chord, not across a hump further in.
+            if lambda < last_chord {
+                return Err(SaddleError::Invalid(format!(
+                    "the forces are not the gradient of the energy: the motion under them turns back at parameter {lambda} of {length}, before the last chord of the path"
+                )));
+            }
             let turn = end(lambda)?;
-            refuse_wrong_forces(&turn, turn.gap, peak)?;
-            return Ok(time + time_to_rest(&end(length)?, velocity, peak)?);
+            refuse_wrong_forces(&turn, kinetic(lambda, velocity) - turn.gap, peak)?;
+            let stop = velocity * dt / (velocity - half_velocity);
+            let end = end(length)?;
+            return Ok(time + stop - time_to_rest(&end, end.sigma));
         } else {
             dt *= 0.5;
         }
@@ -945,19 +959,27 @@ const FORCE_DRIFT: f64 = 0.5;
 
 /// Time from `velocity` at the end of the path to rest, less that of a particle
 /// with the energy of the surface there.
-fn time_to_rest(end: &Sample, velocity: f64, peak: f64) -> Result<f64, SaddleError> {
+fn arrive(end: &Sample, velocity: f64, peak: f64) -> Result<f64, SaddleError> {
     let momentum = velocity * end.speed;
     refuse_wrong_forces(end, 0.5 * momentum * momentum - end.gap, peak)?;
+    Ok(time_to_rest(end, momentum) - time_to_rest(end, end.sigma))
+}
+
+/// Time from `momentum` at the end of the path to rest, at the deceleration
+/// there. A particle that turns before the end and one that arrives are both
+/// measured against the rest of a particle with the energy of the surface, so
+/// the half period is continuous where one case becomes the other.
+fn time_to_rest(end: &Sample, momentum: f64) -> f64 {
     let deceleration = -end.slope / end.speed;
     if deceleration > 0.0 {
-        Ok((momentum - end.sigma) / deceleration)
+        momentum / deceleration
     } else {
-        Ok(0.0)
+        0.0
     }
 }
 
 fn refuse_wrong_forces(at: &Sample, drift: f64, peak: f64) -> Result<(), SaddleError> {
-    if peak > 0.0 && drift <= FORCE_DRIFT * peak {
+    if peak > 0.0 && drift.abs() <= FORCE_DRIFT * peak {
         return Ok(());
     }
     Err(SaddleError::Invalid(format!(
