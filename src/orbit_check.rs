@@ -132,18 +132,52 @@ pub(crate) fn refuse_wrong_forces(
 /// three images in the upper half of its barrier can still be refused.
 const FEWEST_IMAGES: usize = 8;
 
+fn coarse_upper_half(energies: &[f64]) -> Option<&'static str> {
+    let mut lowest = f64::INFINITY;
+    let mut highest = f64::NEG_INFINITY;
+    for &energy in energies {
+        if !energy.is_finite() {
+            return None;
+        }
+        lowest = lowest.min(energy);
+        highest = highest.max(energy);
+    }
+    let rise = highest - lowest;
+    if !rise.is_finite() || rise <= 0.0 {
+        return None;
+    }
+    let halfway = lowest + 0.5 * rise;
+    match energies.iter().filter(|&&energy| energy >= halfway).count() {
+        1 => Some("one image"),
+        2 => Some("two images"),
+        3 => Some("three images"),
+        _ => None,
+    }
+}
+
 /// Refuse a stationary band whose forces do not match its energies. The energies
-/// alone give its action, and the forces decide where it comes to rest.
+/// alone give its action, and the forces decide where it comes to rest. When
+/// the fitted scale is positive and one to three images sit in the upper half
+/// of the barrier energy, the error also says that the band needs more images.
 pub(crate) fn refuse_wrong_band_forces(band: &MeasuredBand) -> Result<(), SaddleError> {
     if band.positions.nrows() < FEWEST_IMAGES {
         return Ok(());
     }
     let images: Vec<_> = band.positions.rows().into_iter().collect();
+    let energies = band.energies.to_vec();
     let gradients: Vec<_> = band.gradients.rows().into_iter().collect();
-    match wrong_force_scale(&images, &band.energies.to_vec(), &gradients) {
-        Some(scale) => Err(SaddleError::Invalid(mismatch(scale, "the band"))),
-        None => Ok(()),
+    let Some(scale) = wrong_force_scale(&images, &energies, &gradients) else {
+        return Ok(());
+    };
+    let mut message = mismatch(scale, "the band");
+    if scale > 0.0
+        && let Some(words) = coarse_upper_half(&energies)
+    {
+        message = format!(
+            "{message}. This band has only {words} in the upper half of its barrier and needs more images"
+        );
     }
+    Err(SaddleError::Invalid(message))
 }
 
 /// The scale of the forces, when every fit that tracks the energy puts it
@@ -274,11 +308,114 @@ mod tests {
             }
         };
         assert!(refuse_wrong_band_forces(&band(8, 1.0)).is_ok());
-        for factor in [0.5, 2.0] {
+        for factor in [0.5, -1.0, 2.0] {
             let refused = refuse_wrong_band_forces(&band(8, factor)).unwrap_err();
-            assert!(refused.to_string().contains("along the band"), "{refused}");
+            let message = refused.to_string();
+            assert!(message.contains("along the band"), "{message}");
+            assert!(!message.contains("needs more images"), "{message}");
             assert!(refuse_wrong_band_forces(&band(7, factor)).is_ok());
         }
+    }
+
+    #[test]
+    fn coarse_upper_half_hint_appears_only_for_coarse_positive_mismatch() {
+        assert_eq!(coarse_upper_half(&[]), None);
+        assert_eq!(coarse_upper_half(&[1.0; 8]), None);
+        assert_eq!(coarse_upper_half(&[0.0, 1.0, f64::NAN, 0.0]), None);
+        assert_eq!(coarse_upper_half(&[0.0, f64::INFINITY, 0.0]), None);
+        assert_eq!(coarse_upper_half(&[f64::NEG_INFINITY, 1.0, 0.0]), None);
+        assert_eq!(coarse_upper_half(&[-1.0e308, 1.0e308, -1.0e308]), None);
+
+        let barrier = |images: usize, factor: f64| {
+            let x: Array1<f64> = Array1::linspace(-1.0, 1.0, images);
+            let sech2 = x.mapv(|v| {
+                let c = (6.0 * v).cosh();
+                1.0 / (c * c)
+            });
+            let gradients =
+                Array1::from_shape_fn(images, |i| -12.0 * factor * (6.0 * x[i]).tanh() * sech2[i]);
+            MeasuredBand {
+                positions: x.insert_axis(Axis(1)),
+                energies: sech2,
+                gradients: gradients.insert_axis(Axis(1)),
+            }
+        };
+        for (images, words) in [(8, "two images"), (9, "one image")] {
+            let coarse = refuse_wrong_band_forces(&barrier(images, 1.0))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                coarse.contains(&format!(
+                    "This band has only {words} in the upper half of its barrier and needs more images"
+                )),
+                "{images}: {coarse}"
+            );
+            let flipped = refuse_wrong_band_forces(&barrier(images, -1.0))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                !flipped.contains("needs more images"),
+                "{images}: {flipped}"
+            );
+        }
+        assert!(refuse_wrong_band_forces(&barrier(20, 1.0)).is_ok());
+        for factor in [0.5, -1.0, 2.0] {
+            let unit_error = refuse_wrong_band_forces(&barrier(20, factor))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                !unit_error.contains("needs more images"),
+                "{factor}: {unit_error}"
+            );
+        }
+
+        let parabola = |xs: &[f64], factor: f64| {
+            let x = Array1::from_vec(xs.to_vec());
+            MeasuredBand {
+                positions: x.clone().insert_axis(Axis(1)),
+                energies: x.mapv(|v| 1.0 - v * v),
+                gradients: x.mapv(|v| -2.0 * factor * v).insert_axis(Axis(1)),
+            }
+        };
+        let samples = [
+            (
+                [-0.95, -0.9, -0.85, -0.8, -0.75, 0.0, 0.8, 0.85, 0.9, 0.95],
+                "one image",
+            ),
+            (
+                [-0.95, -0.9, -0.85, -0.8, -0.1, 0.1, 0.8, 0.85, 0.9, 0.95],
+                "two images",
+            ),
+            (
+                [-0.95, -0.9, -0.85, -0.8, -0.2, 0.0, 0.2, 0.85, 0.9, 0.95],
+                "three images",
+            ),
+        ];
+        for (xs, words) in samples {
+            assert!(refuse_wrong_band_forces(&parabola(&xs, 1.0)).is_ok());
+            for factor in [0.5, 2.0] {
+                let message = refuse_wrong_band_forces(&parabola(&xs, factor))
+                    .unwrap_err()
+                    .to_string();
+                assert!(message.contains("along the band"), "{factor}: {message}");
+                assert!(
+                    message.contains(&format!(
+                        "This band has only {words} in the upper half of its barrier and needs more images"
+                    )),
+                    "{factor}: {message}"
+                );
+            }
+            let flipped = refuse_wrong_band_forces(&parabola(&xs, -1.0))
+                .unwrap_err()
+                .to_string();
+            assert!(!flipped.contains("needs more images"), "{flipped}");
+        }
+        let four_upper = [-1.0, -0.8, -0.3, -0.1, 0.1, 0.3, 0.8, 1.0];
+        let resolved = refuse_wrong_band_forces(&parabola(&four_upper, 0.5))
+            .unwrap_err()
+            .to_string();
+        assert!(resolved.contains("along the band"), "{resolved}");
+        assert!(!resolved.contains("needs more images"), "{resolved}");
     }
 
     #[test]
