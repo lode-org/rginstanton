@@ -6,9 +6,9 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array};
 use rginstanton::{
-    MetastableWell, PathSurface, PointSurface, ReferenceDiscretization, RigidMotion, RingAction,
-    RingClosure, RingSearchOptions, SaddleError, StationaryPoint, ThermalInstantonStart,
-    ThermalStartOptions, exact_eigh, optimize_ring, thermal_instanton_start,
+    MetastableWell, PathSurface, PointSurface, PotentialEvaluation, ReferenceDiscretization,
+    RigidMotion, RingAction, RingClosure, RingSearchOptions, SaddleError, StationaryPoint,
+    ThermalInstantonStart, ThermalStartOptions, exact_eigh, optimize_ring, thermal_instanton_start,
 };
 
 /// Potentials of two coordinates, with `c(s) = s^2 (1 - s) / 2` along a
@@ -195,17 +195,48 @@ impl Valley {
         let found = optimize_ring(&ring, &start.nodes, None, self, &options, |_| {}).unwrap();
         assert!(found.converged(), "{:?} {}", self.shape, self.root);
         let state = &found.state;
-        let hessians: Vec<_> = state
-            .path
-            .iter()
-            .map(|node| self.hessian(node.view()))
-            .collect();
         let well = MetastableWell::new(self.ends().0, RigidMotion::Held, 1.0).unwrap();
-        let rate = well
-            .ring_rate(&ring, &state.path, &state.native, &hessians)
+        well.require_orbit(&ring, &state.path, &state.native)
             .unwrap();
-        assert_eq!(rate.inertia.negative, 1);
+        assert_eq!(
+            self.falling(&ring, &state.path),
+            1,
+            "{:?} {}",
+            self.shape,
+            self.root
+        );
         state.evaluation.action
+    }
+
+    /// Directions in which the action of the stored nodes of `path` falls, from
+    /// central differences of its gradient. A rate need not be resolved for it.
+    fn falling(&self, ring: &RingAction, path: &[Array1<f64>]) -> usize {
+        let gradient = |path: &[Array1<f64>]| {
+            let native: Vec<_> = path
+                .iter()
+                .map(|node| {
+                    let (energy, gradient) = self.at(node.view());
+                    PotentialEvaluation { energy, gradient }
+                })
+                .collect();
+            let found = ring.evaluate(path, &native).unwrap().gradient;
+            Array1::from_iter(found.iter().flatten().copied())
+        };
+        let size = 2 * path.len();
+        let step = 1e-6;
+        let mut hessian = Array2::zeros((size, size));
+        for k in 0..size {
+            let moved = |sign: f64| {
+                let mut moved = path.to_vec();
+                moved[k / 2][k % 2] += sign * step;
+                gradient(&moved)
+            };
+            hessian
+                .column_mut(k)
+                .assign(&((moved(1.0) - moved(-1.0)) / (2.0 * step)));
+        }
+        let (values, _) = exact_eigh(((&hessian + &hessian.t()) * 0.5).view()).unwrap();
+        values.iter().filter(|&&value| value < 0.0).count()
     }
 }
 
