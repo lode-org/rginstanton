@@ -1436,6 +1436,102 @@ fn noise_in_the_forces_does_not_multiply_the_half_period_dynamics() {
     }
 }
 
+/// Smooth asymmetric barrier `(w + 1)^2 / (w e^-x + e^(x / w))^2`, of height 1
+/// at `x = 0`, width 1 on the left and `w` on the right.
+struct SmoothSteepSide(f64);
+
+impl PointSurface for SmoothSteepSide {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let w = self.0;
+        let left = (-x[0]).exp();
+        let right = (x[0] / w).exp();
+        let denom = w * left + right;
+        let height = (w + 1.0).powi(2) / (denom * denom);
+        let slope = -2.0 * height * (-w * left + right / w) / denom;
+        Ok((height, Array1::from_elem(1, slope)))
+    }
+}
+
+/// A coarse motion that turns back on a steep side after a few trials has no
+/// finite half period yet and must not cap the refinement that resolves it.
+#[test]
+fn a_smooth_steep_barrier_that_turns_back_coarsely_is_not_cut_off() {
+    let turning = |surface: &SmoothSteepSide, energy: f64, mut lo: f64, mut hi: f64| {
+        let v = |x: f64| surface.eval(Array1::from_elem(1, x).view()).unwrap().0 - energy;
+        let sign = v(lo) > 0.0;
+        for _ in 0..80 {
+            let mid = 0.5 * (lo + hi);
+            if (v(mid) > 0.0) == sign {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        0.5 * (lo + hi)
+    };
+    for (width, energy, images, pairs) in [(8.0, 0.01, 9, 2), (15.0, 0.03, 7, 2), (40.0, 0.1, 7, 2)]
+    {
+        let surface = SmoothSteepSide(width);
+        let left = turning(&surface, energy, -30.0, 0.0);
+        let right = turning(&surface, energy, 0.0, 30.0 * width);
+        let seed = Array2::from_shape_fn((images, 1), |(i, _)| {
+            left + (right - left) * i as f64 / (images - 1) as f64
+        });
+        let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
+        let config = LinebConfig::new(1e-6, 1e-6).with_quadrature_pairs(pairs);
+        let path = LinebSession::new(config, masses, seed, energy)
+            .unwrap()
+            .path(&surface)
+            .unwrap_or_else(|refused| panic!("w={width}, E={energy}, p={pairs}: {refused}"));
+        let error = path.half_period_dynamics / path.half_period - 1.0;
+        assert!(error.abs() < 0.015, "w={width}, E={energy}: off by {error}");
+    }
+}
+
+/// A surface that stalls during a finer half-period motion must return that
+/// stall rather than fall back to the coarser time.
+#[test]
+fn a_stalled_surface_during_refinement_is_not_swallowed() {
+    struct StallingTilted {
+        calls: AtomicUsize,
+        stall_at: usize,
+    }
+
+    impl PointSurface for StallingTilted {
+        fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+            if self.calls.fetch_add(1, Ordering::Relaxed) >= self.stall_at {
+                return Err(SaddleError::Stalled("surface stalled".into()));
+            }
+            Tilted(0.02).eval(x)
+        }
+    }
+
+    let turn = 2.0_f64.acosh();
+    let images = Array2::from_shape_fn((17, 1), |(i, _)| turn * (i as f64 / 8.0 - 1.0));
+    let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
+    let full = LinebSession::new(
+        LinebConfig::new(1e-6, 1e-6),
+        masses.clone(),
+        images.clone(),
+        0.25,
+    )
+    .unwrap()
+    .path(&Tilted(0.02))
+    .unwrap();
+    let stall = StallingTilted {
+        calls: AtomicUsize::new(0),
+        stall_at: full.calls.quadrature() + full.calls.dynamics / 2,
+    };
+    let error = LinebSession::new(LinebConfig::new(1e-6, 1e-6), masses, images, 0.25)
+        .unwrap()
+        .path(&stall)
+        .unwrap_err();
+    assert!(
+        matches!(error, SaddleError::Stalled(ref message) if message == "surface stalled"),
+        "expected surface stall, got {error:?}"
+    );
+}
+
 /// Two humps of `sech^2(2 (x ± 1))` of the height 0.75, with a constant error
 /// in their force. At `E = 0.05` the dip between them is 0.056 above `E`.
 struct Humps(f64);

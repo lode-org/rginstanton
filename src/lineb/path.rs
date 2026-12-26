@@ -839,6 +839,11 @@ fn simpson_s<S: PointSurface>(
     Ok((acc * (s1 - s0) / 6.0, rounding * (s1 - s0) / 6.0, velocity))
 }
 
+enum Motion {
+    Time(f64),
+    TrialLimit,
+}
+
 /// Half period of the motion under the forces along the path.
 ///
 /// The step follows from the distance of the images, and a steep side of the
@@ -855,26 +860,27 @@ pub(super) fn dynamics<S: PointSurface>(
     expected: f64,
 ) -> Result<f64, SaddleError> {
     let mut trials = 0;
-    let mut last = dynamics_with(
-        surface,
-        masses,
-        curve,
-        energy,
-        pairs,
-        usize::MAX,
-        &mut trials,
-    );
+    let mut last = match dynamics_with(surface, masses, curve, energy, pairs, None, &mut trials) {
+        Ok(Motion::Time(time)) => Ok(time),
+        Ok(Motion::TrialLimit) => unreachable!("unlimited first motion cannot hit trial limit"),
+        Err(error) => Err(error),
+    };
     let mut refused = 0;
     for refinement in 1..=STEP_REFINEMENTS {
-        match &last {
+        let limit = match &last {
             Ok(time) if (time - expected).abs() <= PERIOD_TOLERANCE * expected => return last,
-            Err(SaddleError::Invalid(_)) if refused < 2 => refused += 1,
+            Ok(_) => {
+                refused = 0;
+                Some(TRIAL_GROWTH * trials + SHORT_MOTION)
+            }
+            Err(SaddleError::Invalid(_)) if refused < 2 => {
+                refused += 1;
+                None
+            }
             Err(_) => return last,
-            Ok(_) => refused = 0,
-        }
-        let limit = TRIAL_GROWTH * trials + SHORT_MOTION;
+        };
         let mut used = 0;
-        let finer = dynamics_with(
+        let finer = match dynamics_with(
             surface,
             masses,
             curve,
@@ -882,10 +888,13 @@ pub(super) fn dynamics<S: PointSurface>(
             pairs << (2 * refinement),
             limit,
             &mut used,
-        );
+        ) {
+            Ok(Motion::TrialLimit) => return last,
+            Ok(Motion::Time(time)) => Ok(time),
+            Err(error) => Err(error),
+        };
         trials = trials.max(used);
         match (&last, &finer) {
-            (_, Err(SaddleError::Stalled(_))) => return last,
             (Ok(a), Ok(b)) if (a - b).abs() <= 0.1 * (b - expected).abs() => return finer,
             _ => last = finer,
         }
@@ -924,7 +933,7 @@ const SHORT_MOTION: usize = 40;
 /// square root. Forces whose work misses the energy by more than
 /// `FORCE_DRIFT` of the largest kinetic energy, or that turn the particle
 /// back before the last chord, are an error. `trials` counts the steps, taken or
-/// halved, and [`SaddleError::Stalled`] ends the motion at `limit` of them.
+/// halved, and `limit` ends the motion with [`Motion::TrialLimit`].
 #[allow(clippy::too_many_arguments)]
 fn dynamics_with<S: PointSurface>(
     surface: &S,
@@ -932,9 +941,9 @@ fn dynamics_with<S: PointSurface>(
     curve: &Curve,
     energy: f64,
     pairs: usize,
-    limit: usize,
+    limit: Option<usize>,
     trials: &mut usize,
-) -> Result<f64, SaddleError> {
+) -> Result<Motion, SaddleError> {
     let length = curve.length();
     let spacing = length / (curve.knots.len() - 1) as f64;
     // Simpson on a chord is fourth order in the panel width. The
@@ -965,17 +974,15 @@ fn dynamics_with<S: PointSurface>(
     while lambda < length {
         let remaining = length - lambda;
         if remaining <= tolerance {
-            return Ok(time + arrive(&end(length)?, velocity, peak)?);
+            return Ok(Motion::Time(time + arrive(&end(length)?, velocity, peak)?));
         }
         if dt <= 0.0 || dt.is_nan() {
             return Err(SaddleError::Stalled(format!(
                 "the half-period step underflowed at parameter {lambda} of {length} with velocity {velocity}"
             )));
         }
-        if *trials == limit {
-            return Err(SaddleError::Stalled(format!(
-                "the half period needs more than {limit} trial steps"
-            )));
+        if limit == Some(*trials) {
+            return Ok(Motion::TrialLimit);
         }
         *trials += 1;
         let (full_lambda, _) = rk4(surface, masses, curve, lambda, velocity, dt)?;
@@ -994,7 +1001,7 @@ fn dynamics_with<S: PointSurface>(
                     .max(0.0)
                     .sqrt();
                 time += 2.0 * remaining / (velocity + arrival);
-                return Ok(time + arrive(&end(length)?, arrival, peak)?);
+                return Ok(Motion::Time(time + arrive(&end(length)?, arrival, peak)?));
             } else {
                 let advanced_to = half_lambda;
                 if advanced_to <= lambda || advanced_to.is_nan() {
@@ -1024,7 +1031,7 @@ fn dynamics_with<S: PointSurface>(
             refuse_wrong_forces(&turn, kinetic(lambda, velocity) - turn.gap, peak)?;
             let stop = velocity * dt / (velocity - half_velocity);
             let end = end(length)?;
-            return Ok(time + stop - time_to_rest(&end, end.sigma));
+            return Ok(Motion::Time(time + stop - time_to_rest(&end, end.sigma)));
         } else {
             dt *= 0.5;
         }
@@ -1032,7 +1039,7 @@ fn dynamics_with<S: PointSurface>(
             return Err(SaddleError::NonFinite("half-period dynamics"));
         }
     }
-    Ok(time)
+    Ok(Motion::Time(time))
 }
 
 /// Largest energy, relative to the height of the barrier, by which the forces
