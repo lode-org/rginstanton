@@ -243,12 +243,11 @@ fn constant_hessian_log_dets_agree() {
     let oracle = hqtst_rate_interpolated_hessian(&Parabola, &path, beads).unwrap();
     assert_eq!(direct.modes, beads - 1);
     assert_eq!(oracle.modes, direct.modes);
-    // The oracle differences the gradient with step √ε · max|q| and the
-    // replica products with ε^{1/3} times the path length. The absolute
-    // noise of one Hessian entry is ε · |∇V| / step, at most √ε here,
-    // where |∇V| is the coordinate and the curvature is 1. Each kept
-    // mode can move the log-determinant by that much. The bound is
-    // absolute.
+    // Both routes difference the gradient with ε^{1/3} times the path
+    // length as the step. The absolute noise of one Hessian entry is
+    // ε · |∇V| / step, at most √ε here, where |∇V| is the coordinate and
+    // the curvature is 1. Each kept mode can move the log-determinant by
+    // that much. The bound is absolute.
     let entry_noise = f64::EPSILON.sqrt();
     let roundoff = entry_noise * direct.modes as f64;
     let blocks = vec![Array2::from_elem((1, 1), -curvature); path.cartesian.nrows()];
@@ -1315,4 +1314,56 @@ fn multipass_gpridge_oie_active_learning_and_curvature_work_against_libgpridge()
     let trace_vars = model.hessian_trace_variance(seed.view(), &eyes).unwrap();
     assert_eq!(trace_vars.len(), n_images);
     assert!(trace_vars.iter().all(|&v| v.is_finite() && v >= 0.0));
+}
+
+/// An Eckart barrier across two harmonic modes, for lengths, masses and
+/// energies in units of its own.
+#[cfg(feature = "lineb-interpolated-hessian")]
+struct Channel;
+
+#[cfg(feature = "lineb-interpolated-hessian")]
+impl PointSurface for Channel {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let s = 1.0 / x[0].cosh();
+        let gradient = vec![-2.0 * s * s * x[0].tanh(), 2.0 * x[1], 4.0 * x[2]];
+        Ok((s * s + x[1] * x[1] + 2.0 * x[2] * x[2], gradient.into()))
+    }
+}
+
+/// A unit of time enters through the mass and `hbar` alone. The rate per that
+/// unit changes by it, and nothing else does.
+#[cfg(feature = "lineb-interpolated-hessian")]
+#[test]
+fn rates_do_not_depend_on_the_unit_of_time() {
+    let turn = 2.0_f64.acosh();
+    let rates = |unit: f64| {
+        let masses = Masses::coordinates(Array1::from_elem(3, unit * unit).view()).unwrap();
+        let mut seed = Array2::zeros((9, 3));
+        for i in 0..9 {
+            seed[(i, 0)] = turn * (i as f64 / 8.0 - 0.5);
+        }
+        let config = LinebConfig::new(1e-7, 1e-7)
+            .with_spring(0.1 / unit)
+            .with_endpoint_scale(0.2 / unit)
+            .with_time_step(0.1 * unit.sqrt())
+            .with_max_move(0.2 * unit)
+            .with_hbar(unit);
+        let mut session = LinebSession::from_seed(&Channel, config, masses, seed, 0.25).unwrap();
+        let report = session.run(&Channel, 5000).unwrap();
+        assert_eq!(report.status, LinebStatus::Converged);
+        let path = session.path(&Channel).unwrap();
+        [
+            hqtst_rate(&Channel, &path, 32).unwrap(),
+            hqtst_rate_interpolated_hessian(&Channel, &path, 32).unwrap(),
+        ]
+        .map(|rate| (rate.log_rate_over_reactant + unit.ln(), rate.negative_modes))
+    };
+    let expected = rates(1.0);
+    for unit in [1e-15, 1e-7, 1e7] {
+        for (rate, expected) in rates(unit).into_iter().zip(expected) {
+            assert_eq!(rate.1, 1, "unit {unit}");
+            let error = (rate.0 - expected.0).abs();
+            assert!(error < 1e-6, "unit {unit}: {} {}", rate.0, expected.0);
+        }
+    }
 }

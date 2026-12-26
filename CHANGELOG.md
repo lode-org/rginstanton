@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - All releases from 0.3.0 to 0.9.1 have this fault, 0.9.0 and 0.9.1 included.
   - It affects C calls with `molecular` 1 or 2 and Python calls with `molecular=True`, for a band that this library did not align. Calls with one mass per coordinate and the rates of `lineb_solve` are right. The Rust functions ask for Hessians on the axes of `path.cartesian` and are right with those.
   - To avoid it in these releases, align the images first and compute the Hessians at the aligned images. The positions that `lineb_solve` returns are aligned. Your own alignment has to be the mass-weighted fit of each image to the first one, or to the one before it with `molecular` 2 or `adjacent_alignment=True`.
+- Rates and paths of the fixed-energy route no longer depend on the units of the input. The rate was wrong without an error when the unit of time was long: for an H atom at 119 K and 64 beads, `ln k` was off by 0.02 with time in units of 10 ns and by 3.7 with microseconds. In SI units the band stopped with the error "band image coincides with both neighbours". Atomic units, and eV, angstrom and dalton with fs or ps, gave the right rate and still do.
+
+### Changed
+
+- An omitted `image_hessian_step` is the cube root of machine epsilon times the Cartesian length of the path, the step that the bead Hessian has. It was a mass-weighted length, which changed with the units and with the distance of the molecule from the origin.
 
 ## [0.9.1] - 2026-12-25
 
