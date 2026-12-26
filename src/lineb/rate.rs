@@ -336,6 +336,7 @@ pub fn hqtst_rate_from_image_hessians<S: PointSurface>(
 /// Interpolate independently measured Cartesian energy Hessians evaluated at a
 /// strictly increasing subset `support_indices` of the ordered LI-NEB images
 /// (containing both endpoints `0` and `n_images - 1`) onto all ring beads.
+/// Each block has the axes of its row in `path.cartesian`.
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
 pub fn hqtst_rate_from_support_hessians<S: PointSurface>(
     surface: &S,
@@ -535,7 +536,10 @@ pub fn hqtst_rate_ward_interpolated_hessian_supports<S: PointSurface>(
 }
 
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
-fn validate_support_indices(support_indices: &[usize], n_images: usize) -> Result<(), SaddleError> {
+pub(crate) fn validate_support_indices(
+    support_indices: &[usize],
+    n_images: usize,
+) -> Result<(), SaddleError> {
     if support_indices.len() < 2
         || support_indices[0] != 0
         || support_indices

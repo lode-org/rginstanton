@@ -128,9 +128,11 @@ crest.
 =hqtst_rate_from_support_hessians=, C ABI =rginstanton_lineb_rate_from_hessians=)
 accepts precomputed Cartesian Hessians of shape =(len(support_indices), 3*N_atoms, 3*N_atoms)=
 together with their strictly increasing zero-based =support_indices= (which must
-include both endpoints =0= and =n_images - 1=), mass-weights and interpolates
-them onto the =beads= imaginary-time ring, and returns the exact same rate and
-mode-index diagnostics as an inline rate calculation.
+include both endpoints =0= and =n_images - 1=). In Python and C a Hessian has the
+axes of its row in =positions=, in Rust those of its row in =path.cartesian=.
+The call mass-weights and interpolates the Hessians onto the =beads=
+imaginary-time ring, and returns the exact same rate and mode-index diagnostics
+as an inline rate calculation.
 
 #+begin_src python
 from rginstanton import lineb_rate_from_hessians

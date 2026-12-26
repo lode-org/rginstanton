@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `rginstanton_lineb_rate_from_hessians` and `rginstanton.lineb_rate_from_hessians` turn each supplied Hessian together with its image when they align a molecule. The images were aligned and the Hessians kept the axes of the caller, so the rate was wrong without an error when the images of the band did not share one orientation: by a factor of 1.6 for H + H2 on a LEPS surface at 332 K. A band from `lineb_solve` is aligned already, and its rate does not change.
+
 ## [0.9.1] - 2026-12-25
 
 ### Fixed

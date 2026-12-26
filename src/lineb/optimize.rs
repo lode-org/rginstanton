@@ -911,6 +911,31 @@ impl LinebSession {
         self.cartesian_images(&weighted)
     }
 
+    /// Turn Cartesian Hessians of the stored images `support_indices` onto the
+    /// axes of the same rows of [`LinebPath::cartesian`]. The alignment of a
+    /// molecule rotates every image by itself.
+    #[cfg(feature = "capi")]
+    pub(crate) fn turn_hessians_onto_path(
+        &self,
+        support_indices: &[usize],
+        hessians: &mut [Array2<f64>],
+    ) -> Result<(), SaddleError> {
+        super::rate::validate_support_indices(support_indices, self.weighted.nrows())?;
+        let Some(atoms) = self.masses.atoms else {
+            return Ok(());
+        };
+        let (_, placements) = super::align::align_images(
+            self.weighted.view(),
+            self.masses.metric(),
+            atoms,
+            self.masses.adjacent,
+        )?;
+        for (&image, hessian) in support_indices.iter().zip(hessians) {
+            *hessian = super::align::rotate_hessian(hessian, &placements[image]);
+        }
+        Ok(())
+    }
+
     fn prepared_images<S: PointSurface>(
         &self,
         surface: &S,

@@ -399,7 +399,9 @@ rginstanton_status_t rginstanton_lineb_solve_configured_optimizer(const rginstan
 /** Evaluate the harmonic quantum TST rate on an already-converged path using
  * externally supplied Cartesian Hessians at a strictly increasing subset of
  * image indices `support_indices` (containing 0 and n_images - 1). `hessians`
- * holds `n_supports * dof * dof` row-major doubles (`dof = 3 * n_atoms`). */
+ * holds `n_supports * dof * dof` row-major doubles (`dof = 3 * n_atoms`). Each
+ * Hessian has the axes of its image in `positions`. The images of a molecule
+ * need not be aligned with each other. */
 rginstanton_status_t rginstanton_lineb_rate_from_hessians(const rginstanton_lineb_config_t *cfg,
                                        int64_t n_images, int64_t n_atoms,
                                        const double *positions,
