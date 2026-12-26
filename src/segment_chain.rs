@@ -24,7 +24,7 @@ use std::borrow::Cow;
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, s};
 use rgsafemath_core::ndarray_ext::gemm_dot2_nd;
-use rgsafemath_core::{blue_norm2, exact_dot_f64, exact_sum_f64};
+use rgsafemath_core::{blue_norm2, exact_dot_f64, exact_sum_f64, ln_certified};
 
 use crate::error::SaddleError;
 use crate::exact_eigh;
@@ -109,7 +109,7 @@ impl RestrictedDeterminant {
             ));
         }
         let ratio = 0.5 * (reference.log_abs_d() - self.log_abs_d)
-            - 0.5 * (2.0 * std::f64::consts::PI * reduced_planck).ln()
+            - 0.5 * ln_certified(2.0 * std::f64::consts::PI * reduced_planck)
             - action / reduced_planck;
         if !ratio.is_finite() {
             return Err(SaddleError::NonFinite("restricted density ratio"));
@@ -241,7 +241,7 @@ impl SegmentChain {
                 } else {
                     inertia.positive += 1;
                 }
-                log_abs_det_k_terms.push(value.abs().ln());
+                log_abs_det_k_terms.push(ln_certified(value.abs()));
             }
             pivots.push(Pivot {
                 eigenvectors,
@@ -457,7 +457,7 @@ impl SegmentChain {
         }
         *slot -= 1;
         Ok(RestrictedDeterminant {
-            log_abs_d: self.log_abs_d() + quadratic.abs().ln(),
+            log_abs_d: self.log_abs_d() + ln_certified(quadratic.abs()),
             sign: self.determinant_sign() * if quadratic < 0.0 { -1 } else { 1 },
             inertia,
             inverse_quadratic: quadratic,
@@ -477,7 +477,8 @@ impl SegmentChain {
             ));
         }
         Ok(
-            -0.5 * self.dimension as f64 * (2.0 * std::f64::consts::PI * reduced_planck).ln()
+            -0.5 * self.dimension as f64
+                * ln_certified(2.0 * std::f64::consts::PI * reduced_planck)
                 - 0.5 * self.log_abs_d(),
         )
     }

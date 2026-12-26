@@ -41,8 +41,8 @@
 //! ```
 
 use ndarray::{Array1, Array2, ArrayView2, Axis, s};
-use rgsafemath_core::exact_sum_f64;
 use rgsafemath_core::ndarray_ext::gemm_dot2_nd;
+use rgsafemath_core::{exact_sum_f64, exp_certified, expm1_certified, ln_certified};
 
 use crate::arc_tail::{ArcQuadrature, ArcTailAction};
 use crate::cyclic_chain::require_normals;
@@ -120,8 +120,8 @@ impl HarmonicLoop {
             LoopCovariance::Exact { period, times } => {
                 let w = self.well.frequencies[k];
                 let apart = (times[i] - times[j]).abs();
-                0.5 / w * ((-w * apart).exp() + (-w * (period - apart)).exp())
-                    / -(-w * period).exp_m1()
+                0.5 / w * (exp_certified(-w * apart) + exp_certified(-w * (period - apart)))
+                    / -expm1_certified(-w * period)
             }
         }
     }
@@ -329,7 +329,7 @@ impl<'a> HarmonicPathCorrection<'a> {
         {
             return Err(SaddleError::NonFinite("response of the harmonic loop"));
         }
-        let mut logarithms: Vec<f64> = rows.iter().map(|v| v.ln()).collect();
+        let mut logarithms: Vec<f64> = rows.iter().map(|v| ln_certified(*v)).collect();
         let scales = rows.mapv(|v| v.sqrt().recip());
         for ((i, j), value) in response.indexed_iter_mut() {
             *value *= scales[i] * scales[j];
@@ -353,7 +353,7 @@ impl<'a> HarmonicPathCorrection<'a> {
                 continue;
             }
             below += usize::from(value < 0.0);
-            logarithms.push(value.abs().ln());
+            logarithms.push(ln_certified(value.abs()));
         }
         // Each lowering change brings one negative direction to the response
         // that the loop does not have; what is missing went to the loop.

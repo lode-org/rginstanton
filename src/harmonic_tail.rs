@@ -29,13 +29,14 @@
 //! ```
 
 use ndarray::{Array1, ArrayView1, ArrayView2};
+use rgsafemath_core::{exp_certified, ln_certified, log_add_exp_certified, log_sinh_positive};
 
 use crate::error::SaddleError;
 use crate::gaussian_segment::NormalModes;
 
 /// `ln(sech(x))` for `x >= 0`, also where `cosh(x)` overflows.
 pub(crate) fn log_sech(x: f64) -> f64 {
-    std::f64::consts::LN_2 - x - (-2.0 * x).exp().ln_1p()
+    std::f64::consts::LN_2 - log_add_exp_certified(x, -x)
 }
 
 /// One round-trip tail from a matching point.
@@ -129,7 +130,7 @@ impl HarmonicTurningTail {
             let tangent = x.tanh();
             let log_sech = log_sech(x);
             momentum[i] = omega * tangent * modal[i];
-            turn[i] = log_sech.exp() * modal[i];
+            turn[i] = exp_certified(log_sech) * modal[i];
             action += modal[i] * momentum[i];
             let abbreviated = if x < 0.01 {
                 let s = x * x;
@@ -138,19 +139,21 @@ impl HarmonicTurningTail {
                         + s * (-8.0 / 15.0
                             + s * (34.0 / 105.0 + s * (-496.0 / 2835.0 + s * 2764.0 / 31185.0))))
             } else {
-                tangent - (x.ln() + 2.0 * log_sech).exp()
+                tangent - exp_certified(ln_certified(x) + 2.0 * log_sech)
             };
             abbreviated_action += omega * modal[i] * modal[i] * abbreviated;
-            let log_sinh = 2.0 * x + (-(-4.0 * x).exp_m1()).ln() - log_two;
+            let log_sinh = log_sinh_positive(2.0 * x);
             log_diagonal_kernel += 0.5
-                * (omega.ln()
+                * (ln_certified(omega)
                     - log_two
-                    - std::f64::consts::PI.ln()
-                    - reduced_planck.ln()
+                    - ln_certified(std::f64::consts::PI)
+                    - ln_certified(reduced_planck)
                     - log_sinh);
             if modal[i] != 0.0 {
-                log_terms[i] =
-                    -log_two + 2.0 * omega.ln() + 2.0 * modal[i].abs().ln() + 2.0 * log_sech;
+                log_terms[i] = -log_two
+                    + 2.0 * ln_certified(omega)
+                    + 2.0 * ln_certified(modal[i].abs())
+                    + 2.0 * log_sech;
             }
             slopes[i] = -2.0 * omega * tangent;
             log_energy = log_energy.max(log_terms[i]);
@@ -161,13 +164,13 @@ impl HarmonicTurningTail {
             let mut sum = 0.0;
             let mut derivative = 0.0;
             for i in 0..n {
-                let weight = (log_terms[i] - log_energy).exp();
+                let weight = exp_certified(log_terms[i] - log_energy);
                 sum += weight;
                 derivative += weight * slopes[i];
             }
-            log_energy += sum.ln();
+            log_energy += ln_certified(sum);
             log_energy_derivative = derivative / sum;
-            energy = log_energy.exp();
+            energy = exp_certified(log_energy);
         }
         log_diagonal_kernel -= action / reduced_planck;
         let momentum = self.modes.vectors.dot(&momentum);
@@ -230,14 +233,14 @@ impl HarmonicTurningTail {
                     f64::NEG_INFINITY
                 } else {
                     -std::f64::consts::LN_2
-                        + 2.0 * self.modes.frequencies[i].ln()
-                        + 2.0 * modal[i].abs().ln()
+                        + 2.0 * ln_certified(self.modes.frequencies[i])
+                        + 2.0 * ln_certified(modal[i].abs())
                 }
             })
             .inspect(|&term| largest = largest.max(term))
             .collect();
-        let sum: f64 = terms.iter().map(|term| (term - largest).exp()).sum();
-        let initial_log = largest + sum.ln();
+        let sum: f64 = terms.iter().map(|term| exp_certified(term - largest)).sum();
+        let initial_log = largest + ln_certified(sum);
         if !initial_log.is_finite() || log_energy >= initial_log {
             return Err(SaddleError::Invalid(
                 "tail energy must lie below the matching potential".into(),

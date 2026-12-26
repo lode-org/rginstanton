@@ -44,8 +44,8 @@
 use std::borrow::Cow;
 
 use ndarray::{Array1, Array2, ArrayView2, Axis, concatenate, s};
-use rgsafemath_core::exact_sum_f64;
 use rgsafemath_core::ndarray_ext::gemm_dot2_nd;
+use rgsafemath_core::{exact_sum_f64, ln_certified};
 
 use crate::error::SaddleError;
 use crate::exact_eigh;
@@ -91,8 +91,8 @@ impl CyclicDeterminant {
         let signs = self.inertia;
         match self.log_abs_det {
             Some(log_abs_det) if signs.zero == 0 && signs.negative == unstable => {
-                let planes =
-                    self.codimension as f64 * (2.0 * std::f64::consts::PI * reduced_planck).ln();
+                let planes = self.codimension as f64
+                    * ln_certified(2.0 * std::f64::consts::PI * reduced_planck);
                 Ok(-0.5 * log_abs_det - 0.5 * planes)
             }
             _ => Err(SaddleError::Invalid(format!(
@@ -441,7 +441,7 @@ impl<'a> CyclicChain<'a> {
         let modes = gemm_dot2_nd(response.view(), eigenvectors.view());
         let errors = open.elimination_error(modes.view());
         let mut inertia = open.inertia();
-        let mut logarithms = vec![open.log_abs_d(), -2.0 * k as f64 * scale.ln()];
+        let mut logarithms = vec![open.log_abs_d(), -2.0 * k as f64 * ln_certified(scale)];
         for (&value, &error) in eigenvalues.iter().zip(&errors) {
             if !value.is_finite() {
                 return Err(SaddleError::NonFinite("closed-chain border spectrum"));
@@ -461,7 +461,7 @@ impl<'a> CyclicChain<'a> {
             } else {
                 inertia.negative += 1;
             }
-            logarithms.push(value.abs().ln());
+            logarithms.push(ln_certified(value.abs()));
         }
         if inertia.positive < k || inertia.negative < k {
             return Err(SaddleError::Solver(

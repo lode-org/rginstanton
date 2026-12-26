@@ -73,11 +73,11 @@
 //! # Ok::<(), SaddleError>(())
 //! ```
 
-use std::f64::consts::PI;
+use std::f64::consts::{LN_2, PI};
 use std::slice::from_ref;
 
 use ndarray::{Array1, Array2, s};
-use rgsafemath_core::log_sinh_positive;
+use rgsafemath_core::{ln_certified, log_sinh_positive};
 
 use crate::continuous_rate::{ContinuousLoop, LoopNode};
 use crate::error::SaddleError;
@@ -156,9 +156,10 @@ impl StationaryPoint {
         let vibrations: f64 = curvatures
             .iter()
             .filter(|v| **v > 0.0)
-            .map(|v| 2.0_f64.ln() + log_sinh_positive(0.5 * duration * v.sqrt()))
+            .map(|v| LN_2 + log_sinh_positive(0.5 * duration * v.sqrt()))
             .sum();
-        let free = orbit.directions.ncols() as f64 * (2.0 * PI * reduced_planck * duration).ln();
+        let free =
+            orbit.directions.ncols() as f64 * ln_certified(2.0 * PI * reduced_planck * duration);
         Ok(orbit.log_volume - 0.5 * free - vibrations)
     }
 }
@@ -261,9 +262,11 @@ impl MetastableWell {
             point.log_partition(&self.motion, self.reduced_planck, duration, unstable)
         };
         let barrier = saddle.energy - self.minimum.energy;
-        Ok(self.equivalent.ln() - (2.0 * PI * duration).ln()
-            + (partition(saddle, 1)? - partition(&self.minimum, 0)?)
-            - duration * barrier / self.reduced_planck)
+        Ok(
+            ln_certified(self.equivalent) - ln_certified(2.0 * PI * duration)
+                + (partition(saddle, 1)? - partition(&self.minimum, 0)?)
+                - duration * barrier / self.reduced_planck,
+        )
     }
 
     /// The rate through the stationary path `path` of `ring`. `native` and
@@ -307,7 +310,7 @@ impl MetastableWell {
         let family = [FamilyLoop {
             action,
             weight: own.duration,
-            log_jacobian: phase_speed.ln() + moving.orbit.log_volume,
+            log_jacobian: ln_certified(phase_speed) + moving.orbit.log_volume,
             fluctuations: own.clone(),
         }];
         let residuals = chain.apply(moving.planes.view())?;
@@ -317,7 +320,7 @@ impl MetastableWell {
         let orbit = self.continuous(ring, &about.nodes, native, hessians)?;
         let (weight, partition) = (orbit.weight()?, self.log_partition(ring.duration())?);
         Ok(RingRate {
-            log_rate: weight.logarithm - partition + self.equivalent.ln(),
+            log_rate: weight.logarithm - partition + ln_certified(self.equivalent),
             log_rate_error: weight.error,
             mesh_log_rate,
             phase_speed,

@@ -37,9 +37,10 @@
 //! [`log_constrained_weight`] is the same sum for loops that are positive on
 //! their planes: the thermal density of an observable, with no rate in it.
 
+use std::f64::consts::LN_2;
+
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, s};
-use rgsafemath_core::blue_norm2;
-use rgsafemath_core::{log_sinh_positive, log_sum_exp_certified};
+use rgsafemath_core::{blue_norm2, ln_certified, log_sinh_positive, log_sum_exp_certified};
 
 use crate::arc_search::ArcState;
 use crate::arc_tail::{ArcQuadrature, ArcTailAction};
@@ -96,7 +97,7 @@ pub(crate) fn orthonormalized(
         if height.is_nan() || height <= 128.0 * f64::EPSILON * columns as f64 {
             return Err(SaddleError::Singular(j));
         }
-        log_volume += length.ln() + height.ln();
+        log_volume += ln_certified(length) + ln_certified(height);
         basis.column_mut(j).assign(&(unit / height));
     }
     Ok((basis, log_volume))
@@ -164,7 +165,7 @@ impl FamilyLoop {
                 "a loop of a family needs a positive weight".into(),
             ));
         }
-        let logarithm = self.weight.ln() + self.log_jacobian
+        let logarithm = ln_certified(self.weight) + self.log_jacobian
             - (self.action - origin) / reduced_planck
             + self.fluctuations.log_gaussian(reduced_planck, unstable)?;
         if !logarithm.is_finite() {
@@ -261,7 +262,7 @@ pub fn log_family_rate(
     }
     let total = log_family_sum(family, well.action, reduced_planck, 1)?;
     let resting = well.log_weight(well.action, reduced_planck, 0)?;
-    Ok(total - resting + equivalent.ln() - rest.duration.ln())
+    Ok(total - resting + ln_certified(equivalent) - ln_certified(rest.duration))
 }
 
 /// Decay rate of a well through one stationary loop.
@@ -479,13 +480,13 @@ impl ArcState {
         let family = [FamilyLoop {
             action: evaluation.action,
             weight: rest.duration,
-            log_jacobian: phase_speed.ln(),
+            log_jacobian: ln_certified(phase_speed),
             fluctuations,
         }];
         let mesh_log_rate = log_family_rate(&well, &family, action.reduced_planck(), 1.0)?;
         let weight = self.continuous(action, &hessians).weight()?;
         let well = NormalModes::new(action.well_curvature().view(), "curvature of the well")?;
-        let partition = |w: &f64| -(2.0_f64.ln() + log_sinh_positive(0.5 * action.period() * w));
+        let partition = |w: &f64| -(LN_2 + log_sinh_positive(0.5 * action.period() * w));
         let partition: f64 = well.frequencies.iter().map(partition).sum();
         Ok(ArcRate {
             log_rate: weight.logarithm - partition,

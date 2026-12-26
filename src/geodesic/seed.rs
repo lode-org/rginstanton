@@ -8,6 +8,7 @@
 //! not a stationary path.
 
 use ndarray::{Array1, ArrayView2};
+use rgsafemath_core::exp_certified;
 
 use super::numeric::norm;
 use super::period::{ThermalJacobiPeriod, match_thermal_jacobi_period};
@@ -106,9 +107,10 @@ impl ThermalGeodesicSeed {
             for j in 0..modal.len() {
                 let frequency = self.modes.frequencies[j];
                 modal[j] = self.modal_cut[j]
-                    * (log_sech(frequency * self.matched.tail_half_duration)
-                        - log_sech(frequency * time))
-                    .exp();
+                    * exp_certified(
+                        log_sech(frequency * self.matched.tail_half_duration)
+                            - log_sech(frequency * time),
+                    );
             }
             return Ok(self.modes.vectors.dot(&modal));
         }

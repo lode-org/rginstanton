@@ -45,6 +45,7 @@
 use std::f64::consts::PI;
 
 use crate::error::SaddleError;
+use rgsafemath_core::{exp_certified, ln_certified};
 
 /// `exp(-z) I_0(z)`, the modified Bessel function without its growth, finite
 /// for every `z >= 0`.
@@ -67,7 +68,7 @@ pub fn scaled_bessel_i0(z: f64) -> Result<f64, SaddleError> {
             sum += term;
             order += 1.0;
         }
-        return Ok((-z).exp() * sum);
+        return Ok(exp_certified(-z) * sum);
     }
     while term > f64::EPSILON * 1e-2 * sum {
         let odd = 2.0 * order - 1.0;
@@ -166,11 +167,11 @@ pub fn shifted_log_det_plus(
             "a shifted determinant needs at least four increasing positive shifts".into(),
         ));
     }
-    let growth = (largest / smallest).ln() / (count - 1) as f64;
+    let growth = ln_certified(largest / smallest) / (count - 1) as f64;
     let mut shifts = Vec::with_capacity(count);
     let mut values = Vec::with_capacity(count);
     for k in 0..count {
-        let alpha = smallest * (growth * k as f64).exp();
+        let alpha = smallest * exp_certified(growth * k as f64);
         let mut value = log_det(alpha)?;
         for lambda in excluded {
             let shifted = lambda + alpha;
@@ -179,7 +180,7 @@ pub fn shifted_log_det_plus(
                     "the excluded eigenvalue {lambda} is not above the shift -{alpha}"
                 )));
             }
-            value -= shifted.ln();
+            value -= ln_certified(shifted);
         }
         if !value.is_finite() {
             return Err(SaddleError::NonFinite("shifted determinant"));

@@ -14,6 +14,7 @@
 use std::f64::consts::PI;
 
 use ndarray::{Array1, Array2, ArrayView2, s};
+use rgsafemath_core::ln_certified;
 
 use super::numeric::{dot, norm};
 use crate::error::SaddleError;
@@ -106,7 +107,7 @@ impl Saddle {
         if !(ratio > 1.0 && ratio <= LONGEST) {
             return Ok(None);
         }
-        let stages = (ratio.ln() / STAGE.ln()).ceil().max(1.0);
+        let stages = (ln_certified(ratio) / ln_certified(STAGE)).ceil().max(1.0);
         let frequency = |stage: f64| unstable / ratio.powf(stage / stages);
         let mut last = frequency(1.0);
         let mut series = self.first(last, surface)?;

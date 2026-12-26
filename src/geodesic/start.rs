@@ -13,6 +13,7 @@
 //! oscillation about the saddle, see [`super::oscillation`].
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
+use rgsafemath_core::acos_certified;
 
 use super::clock::Clock;
 use super::held::{held_start, slow_modes};
@@ -919,7 +920,7 @@ fn sharpest_turn(path: &[Array1<f64>]) -> f64 {
 fn turn(nodes: &[Array1<f64>]) -> f64 {
     let (left, right) = (&nodes[1] - &nodes[0], &nodes[2] - &nodes[1]);
     let cosine = dot(left.view(), right.view()) / (norm(left.view()) * norm(right.view()));
-    cosine.clamp(-1.0, 1.0).acos()
+    acos_certified(cosine.clamp(-1.0, 1.0))
 }
 
 fn unstable_mode(hessian: ArrayView2<'_, f64>) -> Result<(Array1<f64>, f64), SaddleError> {

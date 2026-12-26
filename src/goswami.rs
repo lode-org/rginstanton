@@ -12,7 +12,9 @@
 
 use crate::error::SaddleError;
 use crate::lineb::LinebPath;
-use rgsafemath_core::{exact_sum_f64, log_sinh_positive, log1mexp};
+use rgsafemath_core::{
+    exact_sum_f64, exp_certified, ln_certified, log_add_exp_certified, log_sinh_positive, log1mexp,
+};
 
 /// Exact two-moment Abel–Dunham sextic perturbation ratio canceling `(17 a_4² + 20 a_6)`:
 /// `W_2(ε) / W_{2,Eckart} = (3/2) a_4 + (5/16)(17 a_4² + 20 a_6) ε + O(ε²)` while
@@ -613,7 +615,7 @@ fn factor(input: &GoswamiInput, path: Option<PathDefect>) -> Result<GoswamiFacto
                 let d_eff = disc.sqrt();
                 let d_minus_2b0 =
                     -(std::f64::consts::PI * std::f64::consts::PI) / (d_eff + 2.0 * b0);
-                let cosh_tail = 2.0 * (-d_eff).exp().ln_1p();
+                let cosh_tail = 2.0 * log_add_exp_certified(0.0, -d_eff);
                 let sinh_tail = if alpha_e <= 16.0 {
                     exact_sum_f64(&[
                         2.0 * alpha_e,
@@ -634,7 +636,11 @@ fn factor(input: &GoswamiInput, path: Option<PathDefect>) -> Result<GoswamiFacto
                         "thin-barrier Eckart continuation encountered non-positive cosine".into(),
                     ));
                 }
-                exact_sum_f64(&[2.0 * c.ln(), -2.0 * log_sinh_alpha, -s0_corr_over_hbar])
+                exact_sum_f64(&[
+                    2.0 * ln_certified(c),
+                    -2.0 * log_sinh_alpha,
+                    -s0_corr_over_hbar,
+                ])
             };
             anharmonic_weight * eckart_shift
         } else {
@@ -647,19 +653,16 @@ fn factor(input: &GoswamiInput, path: Option<PathDefect>) -> Result<GoswamiFacto
     let sigma_eff = exact_sum_f64(&[s0_corr_over_hbar, delta_sigma_dunham]);
     let tail_over_hbar = (2.0 * dw_tail_total) / input.hbar;
 
-    let (log_one_plus_exp, log_g) = if sigma_eff >= 0.0 {
-        let tail = (-sigma_eff).exp().ln_1p();
-        (
-            exact_sum_f64(&[sigma_eff, tail]),
-            exact_sum_f64(&[-tail_over_hbar, -delta_sigma_dunham, -tail]),
-        )
+    let log_one_plus_exp = log_add_exp_certified(0.0, sigma_eff);
+    let log_g = if sigma_eff >= 0.0 {
+        let tail = log_add_exp_certified(0.0, -sigma_eff);
+        exact_sum_f64(&[-tail_over_hbar, -delta_sigma_dunham, -tail])
     } else {
-        let lp = sigma_eff.exp().ln_1p();
-        (lp, exact_sum_f64(&[s0_raw_over_hbar, -lp]))
+        exact_sum_f64(&[s0_raw_over_hbar, -log_one_plus_exp])
     };
-    let g = log_g.exp();
-    let transmission = (-log_one_plus_exp).exp();
-    let primitive_wkb = (-s0_raw_over_hbar).exp();
+    let g = exp_certified(log_g);
+    let transmission = exp_certified(-log_one_plus_exp);
+    let primitive_wkb = exp_certified(-s0_raw_over_hbar);
 
     let orbit_family = if delta_e_top <= NEAR_TOP_ENERGY_FRAC * delta_v_barrier
         || sigma_eff <= NEAR_TOP_SIGMA_MAX
@@ -743,11 +746,7 @@ pub struct ThermalGoswamiResult {
 
 #[inline]
 fn log_kemble_transmission(sigma: f64) -> f64 {
-    if sigma > 0.0 {
-        -sigma - (-sigma).exp().ln_1p()
-    } else {
-        -sigma.exp().ln_1p()
-    }
+    -log_add_exp_certified(0.0, sigma)
 }
 
 /// Integrate the thermal Goswami tunnelling flux
@@ -783,7 +782,7 @@ where
         e_min + 0.05 * (e_max - e_min),
         e_max - 0.05 * (e_max - e_min),
     );
-    let log_beta = beta.ln();
+    let log_beta = ln_certified(beta);
 
     let est_kemble = rgmin::laplace_quad::integrate_laplace_1d(
         |e| -beta * (e - barrier_energy) + log_kemble_transmission(w0_of_e(e)),

@@ -41,6 +41,7 @@
 use std::f64::consts::PI;
 
 use ndarray::{Array1, Array2, ArrayView1, Axis, stack};
+use rgsafemath_core::ln_certified;
 
 use crate::error::SaddleError;
 use crate::exact_eigh;
@@ -135,8 +136,8 @@ impl RigidMotion {
             // the points of a sphere.
             log_volume += match rotations.len() {
                 0 => 0.0,
-                2 => (4.0 * PI).ln(),
-                _ => (8.0 * PI * PI).ln(),
+                2 => ln_certified(4.0 * PI),
+                _ => ln_certified(8.0 * PI * PI),
             };
             // The rest is `sum_a ln |t_a|` with `t_a = e_a x q`, about the
             // principal axes `e_a`, whose own turn has no first order.

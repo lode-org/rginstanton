@@ -39,6 +39,7 @@
 //! ```
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
+use rgsafemath_core::{ln_certified, sinhc_pair_certified};
 
 use crate::error::SaddleError;
 use crate::exact_eigh;
@@ -123,17 +124,13 @@ pub fn frequency_fitted_kinetic(
             }
             caustic = caustic.min(std::f64::consts::PI - 2.0 * x);
         } else if x > 0.0 {
-            ratio = if x < 20.0 {
-                x / x.sinh()
-            } else {
-                2.0 * x * (-x).exp() / -(-2.0 * x).exp_m1()
-            };
+            ratio = sinhc_pair_certified(x).0.recip();
         }
         coupling[i] = ratio * ratio / duration;
         if !(coupling[i] > 0.0 && coupling[i].is_finite()) {
             return Err(SaddleError::NonFinite("fitted kinetic coupling"));
         }
-        logarithm += coupling[i].ln();
+        logarithm += ln_certified(coupling[i]);
     }
     let l = from_modes(&vectors, &coupling);
     let l = (&l + &l.t()) * 0.5;

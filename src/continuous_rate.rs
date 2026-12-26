@@ -43,7 +43,7 @@
 //! links of the mesh.
 
 use ndarray::{Array, Array1, Array2, ArrayView2, Axis, Dimension, s};
-use rgsafemath_core::exact_sum_f64;
+use rgsafemath_core::{exact_sum_f64, ln_certified};
 
 use crate::cyclic_chain::CyclicChain;
 use crate::error::SaddleError;
@@ -352,7 +352,7 @@ impl ContinuousLoop<'_> {
                 Ok(GaussianSegment {
                     a: end(j, h),
                     l: Array2::eye(d) / h,
-                    log_det_l: -(d as f64) * h.ln(),
+                    log_det_l: -(d as f64) * ln_certified(h),
                     duration: h,
                     minimum_caustic_distance: f64::INFINITY,
                     right_a: Some(end(self.neighbours(j)[1], h)),
@@ -553,10 +553,10 @@ impl ContinuousLoop<'_> {
         }
         let chain = CyclicChain::new(&bridges, None, Some(held.view()))?;
         // Every held direction is longer over more nodes.
-        let share = 0.5 * planes.ncols() as f64 * (self.nodes.len() as f64).ln();
+        let share = 0.5 * planes.ncols() as f64 * ln_certified(self.nodes.len() as f64);
         let factors = [
             -self.action(&velocity)? / self.reduced_planck,
-            speed.ln() + log_volume - share,
+            ln_certified(speed) + log_volume - share,
             chain.determinant().log_gaussian(self.reduced_planck, 1)? + share,
         ];
         if factors.iter().any(|v| !v.is_finite()) {

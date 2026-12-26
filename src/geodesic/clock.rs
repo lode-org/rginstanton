@@ -17,7 +17,10 @@
 use ndarray::{Array1, Array2, ArrayView2};
 use rgmin::root::{RootError, brent};
 use rgsaddle::solve_dense;
-use rgsafemath_core::{log_add_exp_certified, log_sum_exp_certified};
+use rgsafemath_core::{
+    exp_certified, expm1_certified, ln_certified, ln1p_certified, log_add_exp_certified,
+    log_sum_exp_certified,
+};
 
 use super::evaluate::mesh_frame;
 use super::numeric::{dot, norm};
@@ -183,7 +186,7 @@ impl Tail {
             .amplitude
             .iter()
             .zip(&self.modes.frequencies)
-            .map(|(a, w)| a * w * (w * tau).exp())
+            .map(|(a, w)| a * w * exp_certified(w * tau))
             .collect();
         self.modes.vectors.dot(&modal)
     }
@@ -196,7 +199,7 @@ impl Tail {
     /// Distance from the minimum over that of the cut, and its derivative.
     fn distance(&self, tau: f64) -> (f64, f64) {
         let (log, slope) = self.log_norm(tau, 0);
-        let ratio = (log - self.log_norm(0.0, 0).0).exp();
+        let ratio = exp_certified(log - self.log_norm(0.0, 0).0);
         (ratio, ratio * slope)
     }
 
@@ -205,13 +208,15 @@ impl Tail {
             .amplitude
             .iter()
             .zip(&self.modes.frequencies)
-            .map(|(a, w)| 2.0 * (a.abs().ln() + f64::from(power) * w.ln() + w * tau))
+            .map(|(a, w)| {
+                2.0 * (ln_certified(a.abs()) + f64::from(power) * ln_certified(*w) + w * tau)
+            })
             .collect();
         let sum = log_sum_exp_certified(&terms);
         let slope = terms
             .iter()
             .zip(&self.modes.frequencies)
-            .map(|(term, w)| w * (term - sum).exp())
+            .map(|(term, w)| w * exp_certified(term - sum))
             .sum();
         (0.5 * sum, slope)
     }
@@ -221,14 +226,14 @@ impl Tail {
             .amplitude
             .iter()
             .zip(&self.modes.frequencies)
-            .map(|(a, w)| a * (w * tau).exp())
+            .map(|(a, w)| a * exp_certified(w * tau))
             .collect();
         &self.center + &self.modes.vectors.dot(&modal)
     }
 
     /// The point at `tau` and its energy.
     fn place(&self, tau: f64) -> (Array1<f64>, f64) {
-        let kinetic = 0.5 * (2.0 * self.log_momentum(tau, true).0).exp();
+        let kinetic = 0.5 * exp_certified(2.0 * self.log_momentum(tau, true).0);
         (self.position(tau), self.floor + kinetic)
     }
 
@@ -265,7 +270,7 @@ impl Tail {
             .filter(|pair| !pair[0].settled)
             .map(|pair| {
                 let distance = 0.5 * (pair[0].distance + pair[1].distance);
-                let target = self.log_norm(0.0, 0).0 + distance.ln();
+                let target = self.log_norm(0.0, 0).0 + ln_certified(distance);
                 self.solve(pair[0].tau, |tau| {
                     let (value, slope) = self.log_norm(tau, 0);
                     (value - target, slope)
@@ -340,7 +345,7 @@ impl Tail {
         }
         let (excess, rate) = self.excess(tau);
         let ratio = 1.0 + excess;
-        (log + 0.5 * ratio.ln(), slope + 0.5 * rate / ratio)
+        (log + 0.5 * ln_certified(ratio), slope + 0.5 * rate / ratio)
     }
 
     /// The motion whose energy above the minimum has the logarithm `log_energy`.
@@ -357,7 +362,7 @@ impl Tail {
                 "The energy of the motion lies above the edge of a minimum".into(),
             ));
         }
-        let angle = top + (1.0 + (-(-2.0 * top).exp_m1()).sqrt()).ln();
+        let angle = top + ln1p_certified((-expm1_certified(-2.0 * top)).sqrt());
         let depth = angle.min(TAIL_DEPTH);
         let panels = depth.ceil().max(1.0) as usize;
         let width = depth / panels as f64;
@@ -470,8 +475,8 @@ impl Tail {
 
 /// `2 E sinh(theta)^2`, where the energy may have underflowed.
 fn squared_momentum(log_scale: f64, theta: f64) -> f64 {
-    let sinh = -(-2.0 * theta).exp_m1();
-    (2.0 * (log_scale + theta - std::f64::consts::LN_2)).exp() * sinh * sinh
+    let sinh = -expm1_certified(-2.0 * theta);
+    exp_certified(2.0 * (log_scale + theta - std::f64::consts::LN_2)) * sinh * sinh
 }
 
 /// The cubic with given ends and derivatives on `[0, 1]`.
@@ -675,9 +680,9 @@ impl Clock {
     fn log_energies(&self, log: f64) -> (f64, f64) {
         let floor = self.outer_floor();
         if floor > 0.0 {
-            (log_add_exp_certified(log, floor.ln()), log)
+            (log_add_exp_certified(log, ln_certified(floor)), log)
         } else if floor < 0.0 {
-            (log, log_add_exp_certified(log, (-floor).ln()))
+            (log, log_add_exp_certified(log, ln_certified(-floor)))
         } else {
             (log, log)
         }
@@ -685,7 +690,7 @@ impl Clock {
 
     fn motion(&self, log: f64) -> Result<Motion, SaddleError> {
         let (inner, outer) = self.log_energies(log);
-        let energy = inner.exp();
+        let energy = exp_certified(inner);
         Ok(Motion {
             log_energy: inner,
             energy,
@@ -775,7 +780,7 @@ impl Clock {
             ));
         }
         let half = 0.5 * self.period;
-        let right = highest.ln();
+        let right = ln_certified(highest);
         let at_right = self.motion(right)?.half() - half;
         if at_right > 0.0 {
             return Err(SaddleError::Invalid(
@@ -816,11 +821,11 @@ impl Clock {
             let motion = self.matched();
             // Without a motion the pieces are compared next to the highest energy.
             let log = match &motion {
-                Ok(motion) if self.outer_floor() > 0.0 => (motion.energy - self.outer_floor())
-                    .max(f64::MIN_POSITIVE)
-                    .ln(),
+                Ok(motion) if self.outer_floor() > 0.0 => {
+                    ln_certified((motion.energy - self.outer_floor()).max(f64::MIN_POSITIVE))
+                }
                 Ok(motion) => motion.log_energy,
-                Err(SaddleError::Solver(_)) => (0.25 * self.lowest).ln(),
+                Err(SaddleError::Solver(_)) => ln_certified(0.25 * self.lowest),
                 Err(_) => return motion.map(|_| ()),
             };
             if self.settled() {
@@ -852,7 +857,7 @@ impl Clock {
         surface: &S,
         log: f64,
     ) -> Result<(), SaddleError> {
-        let energy = self.log_energies(log).0.exp();
+        let energy = exp_certified(self.log_energies(log).0);
         let tolerance = TIME_TOLERANCE * self.period;
         let inner = self.inner.proposals()?;
         let outer = match &self.outer {
@@ -946,7 +951,7 @@ impl Clock {
         if floor == 0.0 {
             self.motion.log_energy
         } else {
-            (self.motion.energy - floor).ln()
+            ln_certified(self.motion.energy - floor)
         }
     }
 

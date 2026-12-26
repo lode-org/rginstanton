@@ -32,7 +32,9 @@
 //! ```
 
 use ndarray::{Array1, Array2, ArrayView2};
-use rgsafemath_core::blue_norm2;
+use rgsafemath_core::{
+    blue_norm2, exp_certified, expm1_certified, ln_certified, log_sinh_positive,
+};
 
 use crate::error::SaddleError;
 use crate::exact_eigh;
@@ -197,16 +199,16 @@ pub fn exact_segment(
         let log_l = if x < 1e-3 {
             let z = (x * x).copysign(lambda);
             a[i] = (1.0 + z / 3.0 - z * z / 45.0 + 2.0 * z * z * z / 945.0) / duration;
-            -duration.ln() - z / 6.0 + z * z / 180.0 - z * z * z / 2835.0
+            -ln_certified(duration) - z / 6.0 + z * z / 180.0 - z * z * z / 2835.0
         } else if lambda > 0.0 {
-            let denominator = -(-2.0 * x).exp_m1();
-            a[i] = frequency * (1.0 + (-2.0 * x).exp()) / denominator;
-            (2.0 * frequency).ln() - x - denominator.ln()
+            let denominator = -expm1_certified(-2.0 * x);
+            a[i] = frequency * (1.0 + exp_certified(-2.0 * x)) / denominator;
+            ln_certified(frequency) - log_sinh_positive(x)
         } else {
             a[i] = frequency * x.cos() / x.sin();
-            frequency.ln() - x.sin().ln()
+            ln_certified(frequency) - ln_certified(x.sin())
         };
-        l[i] = log_l.exp();
+        l[i] = exp_certified(log_l);
         if !(a[i].is_finite() && log_l.is_finite() && l[i].is_finite()) {
             return Err(SaddleError::NonFinite("exact segment coefficient"));
         }

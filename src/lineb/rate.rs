@@ -40,6 +40,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
 use ndarray::ArrayView2;
 use ndarray::{Array1, Array2, ArrayView1, s};
+use rgsafemath_core::{exp_certified, ln_certified};
 
 use super::action::l2;
 use super::mass::Masses;
@@ -712,11 +713,7 @@ fn finish(
         image_hessian_displacement,
         modes,
         log_rate_over_reactant: log_rate,
-        rate_over_reactant: if log_rate > f64::MAX.ln() {
-            f64::INFINITY
-        } else {
-            log_rate.exp()
-        },
+        rate_over_reactant: exp_certified(log_rate),
         evaluations: work.curvature + work.beads,
         bead_evaluations: work.beads,
         curvature_evaluations: work.curvature,
@@ -787,10 +784,11 @@ fn log_rate(
         ));
     }
     let beta_hbar = beta_n * hbar;
-    let log_rate = -0.5 * (2.0 * std::f64::consts::PI * beta_n * hbar * hbar).ln() - beta_hbar.ln()
-        + 0.5 * length_sq.ln()
+    let log_rate = -0.5 * ln_certified(2.0 * std::f64::consts::PI * beta_n * hbar * hbar)
+        - ln_certified(beta_hbar)
+        + 0.5 * ln_certified(length_sq)
         - 0.5 * log_abs_det
-        - modes as f64 * beta_hbar.ln()
+        - modes as f64 * ln_certified(beta_hbar)
         - bead_action;
     if !log_rate.is_finite() {
         return Err(SaddleError::NonFinite("instanton rate"));
@@ -933,7 +931,7 @@ fn summarize_spectrum<'a>(
                 "a kept ring-polymer eigenvalue vanishes or is nonfinite".into(),
             ));
         }
-        log_abs_det += value.abs().ln();
+        log_abs_det += ln_certified(value.abs());
         negative_modes += usize::from(value < 0.);
     }
     if !log_abs_det.is_finite() {
@@ -976,7 +974,7 @@ fn deflated_log_abs_det(
         length,
     )?;
     let mut spectrum = summarize_spectrum(values.iter())?;
-    spectrum.log_abs_det += (length - gauges.len()) as f64 * scale.ln();
+    spectrum.log_abs_det += (length - gauges.len()) as f64 * ln_certified(scale);
     Ok(spectrum)
 }
 
@@ -1119,7 +1117,7 @@ fn ring_spectrum(
             projected_log_abs_det(dense_ring(&blocks, 1.0), gauges)?
         }
     };
-    spectrum.log_abs_det += kept as f64 * kappa.ln();
+    spectrum.log_abs_det += kept as f64 * ln_certified(kappa);
     Ok(spectrum)
 }
 
@@ -1220,7 +1218,7 @@ fn bordered_ring(
         {
             return Ok(None);
         }
-        result.log_abs_det -= metric.iter().map(|v| v.ln()).sum::<f64>();
+        result.log_abs_det -= metric.iter().map(|v| ln_certified(*v)).sum::<f64>();
     }
     Ok(Some(result))
 }

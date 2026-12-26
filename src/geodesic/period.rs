@@ -12,6 +12,7 @@
 
 use ndarray::{Array1, Array2, ArrayView2};
 use rgmin::root::{RootError, brent};
+use rgsafemath_core::ln_certified;
 
 use super::numeric::{dot, mv, norm};
 use crate::error::SaddleError;
@@ -130,7 +131,8 @@ pub fn match_thermal_jacobi_period(
             "A positive harmonic matching energy is required".into(),
         ));
     }
-    let minimum_time = tail.half_duration_for_log_energy(cut, bound.ln() - 2.0_f64.ln(), hbar)?;
+    let minimum_time =
+        tail.half_duration_for_log_energy(cut, ln_certified(bound) - std::f64::consts::LN_2, hbar)?;
     let maximum_time = 0.5 * thermal_period;
     if !(minimum_time.is_finite() && maximum_time.is_finite() && minimum_time < maximum_time) {
         return Err(SaddleError::Invalid(
