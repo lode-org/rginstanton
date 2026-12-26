@@ -14,7 +14,8 @@ use super::{
 use crate::error::SaddleError;
 use crate::lineb::hqtst_rate_interpolated_hessian_observed;
 use crate::lineb::{
-    LinebConfig, LinebSession, LinebStatus, Masses, hqtst_rate, hqtst_rate_with_orbit,
+    LinebConfig, LinebSession, LinebStatus, Masses, check_interpolated_ring, check_ring,
+    hqtst_rate, hqtst_rate_with_orbit,
 };
 use crate::{BandSurface, PointSurface};
 
@@ -1266,6 +1267,16 @@ unsafe fn solve_inner(
             );
         }
     };
+    if beads_usize > 0 {
+        let ring = if interpolate {
+            check_interpolated_ring(beads_usize, dof)
+        } else {
+            check_ring(beads_usize, dof)
+        };
+        if let Err(err) = ring {
+            return fail(&err);
+        }
+    }
     if let Some(o) = orbit.as_deref() {
         let Some(n) = beads_usize.checked_mul(dof) else {
             return reject(
@@ -1627,9 +1638,18 @@ pub unsafe extern "C" fn rginstanton_lineb_rate_from_hessians(
     ) else {
         return reject(RGINSTANTON_SHAPE, "dimension exceeds addressable memory");
     };
+    if n_sup > n_img {
+        return reject(
+            RGINSTANTON_INVALID_PARAMETER,
+            "there cannot be more support indices than images",
+        );
+    }
     let Some(dof) = n_at.checked_mul(3) else {
         return reject(RGINSTANTON_SHAPE, "dof overflow");
     };
+    if let Err(err) = check_interpolated_ring(n_beads, dof) {
+        return fail(&err);
+    }
     let Some(n_pos) = n_img.checked_mul(dof) else {
         return reject(RGINSTANTON_SHAPE, "positions overflow");
     };
@@ -1639,6 +1659,12 @@ pub unsafe extern "C" fn rginstanton_lineb_rate_from_hessians(
     let Some(n_h) = n_sup.checked_mul(h_stride) else {
         return reject(RGINSTANTON_SHAPE, "Hessian buffer overflow");
     };
+    if std::alloc::Layout::array::<f64>(n_pos.max(n_h)).is_err() {
+        return reject(
+            RGINSTANTON_SHAPE,
+            "positions or Hessians exceed addressable memory",
+        );
+    }
 
     let cfg = unsafe { &*cfg };
     let pos_slice = unsafe { slice::from_raw_parts(positions, n_pos) };

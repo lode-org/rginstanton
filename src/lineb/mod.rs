@@ -95,8 +95,9 @@ pub use continue_energy::{
 pub use mass::Masses;
 pub use optimize::{
     LinebCalls, LinebConfig, LinebPath, LinebReport, LinebSession, LinebStatus, LinebTurning,
+    MAX_QUADRATURE_PAIRS,
 };
-pub use rate::{HqtstRate, LinebRateOrbit, hqtst_rate, hqtst_rate_with_orbit};
+pub use rate::{HqtstRate, LinebRateOrbit, MAX_BEADS, hqtst_rate, hqtst_rate_with_orbit};
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
 pub use rate::{
     cartesian_image_hessian, hqtst_rate_from_image_hessians, hqtst_rate_from_support_hessians,
@@ -104,6 +105,8 @@ pub use rate::{
     hqtst_rate_interpolated_hessian_supports, hqtst_rate_interpolated_hessian_with_step,
     hqtst_rate_ward_interpolated_hessian_supports,
 };
+#[cfg(feature = "capi")]
+pub(crate) use rate::{check_interpolated_ring, check_ring};
 pub use ward::{
     WardHessian, WardRigidFrame, WardStencil, ward_cartesian_hessian,
     ward_cartesian_hessian_with_symmetry, ward_complete_from_internal_hvps, ward_rigid_frame,

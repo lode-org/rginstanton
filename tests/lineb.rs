@@ -1710,3 +1710,46 @@ fn a_molecule_on_a_fixed_surface_is_refused() {
         assert!(session(coordinates).step(&Stretch::new(1.0, 0.0)).is_ok());
     }
 }
+
+#[cfg(feature = "lineb-interpolated-hessian")]
+#[test]
+fn too_many_beads_are_refused_before_a_surface_call() {
+    use rginstanton::{
+        MAX_BEADS, WardStencil, hqtst_rate_from_support_hessians,
+        hqtst_rate_interpolated_hessian_supports, hqtst_rate_ward_interpolated_hessian_supports,
+    };
+    struct Counting(AtomicUsize);
+    impl PointSurface for Counting {
+        fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Eckart.eval(x)
+        }
+    }
+    let path = eckart_path();
+    let surface = Counting(AtomicUsize::new(0));
+    let beads = MAX_BEADS + 1;
+    let ends = [0, path.cartesian.nrows() - 1];
+    let blocks = vec![Array2::zeros((1, 1)); 2];
+    let refusals = [
+        hqtst_rate(&surface, &path, beads).unwrap_err(),
+        hqtst_rate_interpolated_hessian(&surface, &path, beads).unwrap_err(),
+        hqtst_rate_from_support_hessians(&surface, &path, beads, &ends, &blocks).unwrap_err(),
+        hqtst_rate_interpolated_hessian_supports(&surface, &path, beads, &ends, None, false)
+            .unwrap_err(),
+        hqtst_rate_ward_interpolated_hessian_supports(
+            &surface,
+            &path,
+            beads,
+            &ends,
+            None,
+            None,
+            WardStencil::Central,
+            false,
+        )
+        .unwrap_err(),
+    ];
+    for refused in refusals {
+        assert!(refused.to_string().contains("65536 beads"), "{refused}");
+    }
+    assert_eq!(surface.0.load(Ordering::Relaxed), 0);
+}

@@ -62,6 +62,55 @@ use crate::sparse_hessian::lanczos_spectrum;
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
 use crate::spline::Spline;
 
+/// Largest number of replicas in a rate. The error of `ln k` goes as `1/P²`, so
+/// a larger ring gains nothing.
+pub const MAX_BEADS: usize = 1 << 16;
+
+/// Refuse a ring that has no replicas to tell apart, or too many.
+pub(crate) fn check_beads(beads: usize) -> Result<(), SaddleError> {
+    if (2..=MAX_BEADS).contains(&beads) {
+        return Ok(());
+    }
+    Err(SaddleError::Invalid(format!(
+        "a rate needs from 2 to {MAX_BEADS} beads, received {beads}"
+    )))
+}
+
+/// Refuse a ring of `dof` coordinates per bead whose Lanczos basis, `(P dof)²`
+/// numbers, cannot be held.
+pub(crate) fn check_ring(beads: usize, dof: usize) -> Result<(), SaddleError> {
+    check_beads(beads)?;
+    let order = beads.saturating_mul(dof);
+    check_memory(beads, order, order)
+}
+
+/// Refuse a ring of `dof` coordinates per bead whose interpolated blocks and
+/// their copy in units of the spring, `2 P dof²` numbers, cannot be held.
+#[cfg(any(test, feature = "lineb-interpolated-hessian"))]
+pub(crate) fn check_interpolated_ring(beads: usize, dof: usize) -> Result<(), SaddleError> {
+    check_beads(beads)?;
+    check_memory(beads, beads.saturating_mul(dof).saturating_mul(2), dof)
+}
+
+/// Ask the allocator for `rows * columns` numbers and give them back. A failed
+/// allocation inside a solver ends the process.
+fn check_memory(beads: usize, rows: usize, columns: usize) -> Result<(), SaddleError> {
+    let fits = rows.checked_mul(columns).is_some_and(|count| {
+        let mut room = Vec::<f64>::new();
+        let reserved = room.try_reserve_exact(count).is_ok();
+        // Without a use of it the compiler may leave the allocation out.
+        std::hint::black_box(&room);
+        reserved
+    });
+    if fits {
+        return Ok(());
+    }
+    Err(SaddleError::Invalid(format!(
+        "the fluctuations of {beads} beads need {:.0} GB of memory, more than there is. Use fewer beads",
+        rows as f64 * columns as f64 * 8e-9
+    )))
+}
+
 /// Ring-polymer instanton rate at the temperature of a tunneling path.
 #[derive(Clone, Debug)]
 pub struct HqtstRate {
@@ -191,6 +240,7 @@ fn hqtst_rate_observed<S: PointSurface>(
     beads: usize,
     mut observe: impl FnMut(usize, ArrayView1<'_, f64>, ArrayView1<'_, f64>),
 ) -> Result<HqtstRate, SaddleError> {
+    check_ring(beads, path.weighted.ncols())?;
     let calls = AtomicUsize::new(0);
     let counted = crate::lineb::Counted {
         surface,
@@ -288,6 +338,7 @@ pub fn hqtst_rate_interpolated_hessian_observed<S: PointSurface>(
     step: Option<f64>,
     return_orbit: bool,
 ) -> Result<(HqtstRate, Option<LinebRateOrbit>), SaddleError> {
+    check_interpolated_ring(beads, path.weighted.ncols())?;
     let step = match step {
         Some(step) => step,
         None => difference_step(path)?,
@@ -342,6 +393,7 @@ pub fn hqtst_rate_from_support_hessians<S: PointSurface>(
     support_indices: &[usize],
     cartesian_hessians: &[Array2<f64>],
 ) -> Result<HqtstRate, SaddleError> {
+    check_interpolated_ring(beads, path.weighted.ncols())?;
     validate_support_indices(support_indices, path.weighted.nrows())?;
     if cartesian_hessians.len() != support_indices.len() {
         return Err(SaddleError::Shape(
@@ -377,6 +429,7 @@ pub fn hqtst_rate_interpolated_hessian_supports<S: PointSurface>(
     step: Option<f64>,
     return_orbit: bool,
 ) -> Result<(HqtstRate, Option<LinebRateOrbit>), SaddleError> {
+    check_interpolated_ring(beads, path.weighted.ncols())?;
     validate_support_indices(support_indices, path.weighted.nrows())?;
     let step = match step {
         Some(step) => step,
@@ -433,6 +486,7 @@ pub fn hqtst_rate_ward_interpolated_hessian_supports<S: PointSurface>(
     stencil: super::ward::WardStencil,
     return_orbit: bool,
 ) -> Result<(HqtstRate, Option<LinebRateOrbit>), SaddleError> {
+    check_interpolated_ring(beads, path.weighted.ncols())?;
     validate_support_indices(support_indices, path.weighted.nrows())?;
     let step = match step {
         Some(step) => step,
@@ -582,19 +636,14 @@ fn interpolated_rate_on_supports<S: PointSurface>(
 ) -> Result<(HqtstRate, Option<LinebRateOrbit>), SaddleError> {
     let replicas = path::replicas(path.weighted.view(), &path.time_table, beads)?;
     let kappa = spring_constant(replicas.period, path.hbar, beads)?;
+    let dof = replicas.weighted.ncols();
     let curve =
         Curve::with_end_tangents(path.weighted.view(), path.time_table.end_tangents.as_ref())?;
     let support_knots: Vec<f64> = support_indices
         .iter()
         .map(|&idx| curve.knots()[idx])
         .collect();
-    let blocks = interpolated_blocks(
-        hessians,
-        &support_knots,
-        &replicas.parameter,
-        replicas.weighted.ncols(),
-        kappa,
-    )?;
+    let blocks = interpolated_blocks(hessians, &support_knots, &replicas.parameter, dof, kappa)?;
     let gauges = gauge_modes(&replicas.weighted, &path.masses)?;
     let spectrum = ring_spectrum(&blocks, kappa, gauges)?;
     let mut coordinates = Array2::zeros(replicas.weighted.dim());
@@ -1064,7 +1113,11 @@ fn ring_spectrum(
     let blocks: Vec<_> = blocks.iter().map(|block| block / kappa).collect();
     let mut spectrum = match bordered_ring(&blocks, 1.0, &gauges)? {
         Some(spectrum) => spectrum,
-        None => projected_log_abs_det(dense_ring(&blocks, 1.0), gauges)?,
+        None => {
+            let order = blocks.len() * blocks[0].nrows();
+            check_memory(blocks.len(), 2 * order, order)?;
+            projected_log_abs_det(dense_ring(&blocks, 1.0), gauges)?
+        }
     };
     spectrum.log_abs_det += kept as f64 * kappa.ln();
     Ok(spectrum)
@@ -1336,6 +1389,24 @@ mod tests {
             (log_det - expected).abs() <= scale * f64::EPSILON * (beads as f64).powi(2),
             "{log_det} vs {expected}"
         );
+    }
+
+    #[test]
+    fn memory_that_no_machine_has_is_an_error() {
+        assert!(check_memory(8, 24, 24).is_ok());
+        for rows in [usize::MAX, 1 << 58] {
+            let refused = check_memory(8, rows, 8).unwrap_err().to_string();
+            assert!(refused.contains("8 beads need"), "{refused}");
+        }
+        assert!(check_ring(64, 30).is_ok());
+        assert!(check_interpolated_ring(64, 30).is_ok());
+        for dof in [usize::MAX, 1 << 40] {
+            let refused = check_ring(2, dof).unwrap_err().to_string();
+            assert!(refused.contains("2 beads need"), "{refused}");
+            let refused = check_interpolated_ring(2, dof).unwrap_err().to_string();
+            assert!(refused.contains("2 beads need"), "{refused}");
+        }
+        assert!(check_ring(1, 3).is_err() && check_ring(MAX_BEADS + 1, 3).is_err());
     }
 
     /// A diagonal operator with distinct entries, larger than the dense

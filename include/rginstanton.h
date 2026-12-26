@@ -129,7 +129,8 @@ rginstanton_status_t rginstanton_lineb_config_default(double opt_tol, double per
  * along the band. With 1 and 2 a surface whose energy changes when the
  * whole molecule moves or turns is RGINSTANTON_INVALID_PARAMETER; use 0
  * there. beads 0 returns the path only and writes NaN into
- * log_rate_over_reactant; beads must be 0 or at least 2. An unconverged
+ * log_rate_over_reactant; beads must be 0 or from 2 to
+ * RGINSTANTON_LINEB_MAX_BEADS. An unconverged
  * path returns RGINSTANTON_STALLED after writing the last images into
  * optimized_positions. Reuses the host surface callback through
  * CSurface and LinebConfig validation.
@@ -155,6 +156,11 @@ rginstanton_status_t rginstanton_lineb_solve_with_kappa(const rginstanton_lineb_
                                        rginstanton_surface_fn surface, void *user,
                                        double *optimized_positions,
                                        rginstanton_lineb_result_t *out, const double *endpoint_kappa);
+
+/* Largest beads argument, and largest quadrature_pairs of the configuration.
+ * A larger value is RGINSTANTON_INVALID_PARAMETER. */
+#define RGINSTANTON_LINEB_MAX_BEADS 65536
+#define RGINSTANTON_LINEB_MAX_QUADRATURE_PAIRS 4096
 
 #define RGINSTANTON_LINEB_LINEAR_SEED (1u << 0)
 #define RGINSTANTON_LINEB_ENDPOINT_CONVERGENCE (1u << 1)
