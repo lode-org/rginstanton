@@ -275,7 +275,11 @@ corpus.append_trajectory_frames(1, frames, source="lineb")
 corpus.set_trajectory_metadata(
     1, {"action": path.action, "temperature": path.temperature}
 )
+del corpus
 #+end_src
+
+The last line closes the corpus. A program holds it open once, so an
+=ArchiveReader= in the same program comes after it.
 
 * Fit an LI band proposal with GPRidge
 

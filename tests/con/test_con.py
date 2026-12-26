@@ -101,6 +101,8 @@ def test_an_optimized_path_goes_into_a_file_and_a_corpus(tmp_path):
     corpus = ConCorpus(str(tmp_path / "paths.db"))
     corpus.append_trajectory_frames(1, frames, source="lineb")
     corpus.set_trajectory_metadata(1, {"action": path.action})
+    # One program holds a corpus open once, so the writer goes before the reader.
+    del corpus
     with ArchiveReader(str(tmp_path / "paths.db")) as reader:
         assert reader.trajectory_metadata(1) == {"action": path.action}
         stored = [reader.frame(1, image) for image in range(reader.n_frames(1))]
