@@ -891,11 +891,11 @@ fn exact_clock<S: PointSurface>(
             if trials > TRIALS_WITHOUT_DOUBT * 2 * pairs {
                 let noise = match noise {
                     Some(noise) => noise,
-                    None => *noise.insert(noisy_clock::measured_noise(
-                        level,
-                        chord,
-                        noisy_clock::CLOSE,
-                    )?),
+                    None => {
+                        let found = noisy_clock::measured_noise(level, chord, noisy_clock::CLOSE)?;
+                        let rounding = energy_roundoff(level.energy);
+                        *noise.insert(if found > rounding { found } else { 0.0 })
+                    }
                 };
                 if miss <= allowance + noise * moved {
                     return stalled("the end-chord period step chases the noise of the energies");

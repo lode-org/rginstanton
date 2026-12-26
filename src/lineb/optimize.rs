@@ -27,8 +27,8 @@ use crate::minmode::PointSurface;
 /// the fourth power of the panel width and reaches rounding long before that.
 pub const MAX_QUADRATURE_PAIRS: usize = 1 << 12;
 
-/// Steps without a smaller nudged force, after which [`LinebSession::run`] asks
-/// whether the noise of the energies keeps it above the tolerance.
+/// Each time this many steps bring no smaller nudged force, [`LinebSession::run`]
+/// asks whether the noise of the energies keeps it above the tolerance.
 const STEPS_WITHOUT_GAIN: usize = 100;
 
 /// Force that the noise leaves on an end image, in tolerances, from which on
@@ -937,7 +937,7 @@ impl LinebSession {
                 });
             }
         }
-        let (mut least, mut since) = (f64::INFINITY, 0);
+        let (mut least, mut since) = (f64::INFINITY, 0_usize);
         loop {
             match self.step(surface) {
                 Ok(report)
@@ -950,7 +950,7 @@ impl LinebSession {
                     since += 1;
                     if force < least {
                         (least, since) = (force, 0);
-                    } else if since == STEPS_WITHOUT_GAIN
+                    } else if since.is_multiple_of(STEPS_WITHOUT_GAIN)
                         && let Some(noise) = self.noise_above_tolerance(surface, force, HOPELESS)?
                     {
                         return Err(SaddleError::Stalled(format!(
@@ -1014,7 +1014,7 @@ impl LinebSession {
         let tested = self.held.as_ref().map_or(0.0, |held| {
             self.config.tested(held.opt_max, held.endpoint_max)
         });
-        match self.noise_above_tolerance(surface, tested, 0.5) {
+        match self.noise_above_tolerance(surface, tested, 1.0) {
             Ok(Some(noise)) => noise,
             _ => String::new(),
         }
