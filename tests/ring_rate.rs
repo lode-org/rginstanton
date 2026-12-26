@@ -345,6 +345,119 @@ fn scaled_rates(factor: f64) -> [Result<f64, String>; 2] {
         .map(|rate| rate.map_err(|refused| refused.to_string()))
 }
 
+/// A factor of 1.25 on a ring of 24 nodes. The two fits of the work differ, and
+/// that used to be taken for the error of the links, so the rate was
+/// `exp(-10.08)` where the exact one is [`cubic_rate`]. A factor of 1.15 is
+/// inside the limit.
+#[test]
+fn a_modest_force_factor_on_a_coarse_ring_has_no_rate() {
+    let rate_of = |factor: f64| {
+        let surface = Scaled(factor);
+        let free = array![[0.0]];
+        let ring = RingAction::new(
+            free.view(),
+            ReferenceDiscretization::default(),
+            PERIOD,
+            24,
+            RingClosure::Reflected,
+        )
+        .unwrap();
+        let start: Vec<_> = times(&ring)
+            .into_iter()
+            .map(|t| array![bounce(t)])
+            .collect();
+        let state = relaxed(&ring, &start, None, &surface);
+        let bent = hessians(&state.path, &surface);
+        let minimum = stationary(array![0.0], &surface);
+        MetastableWell::new(minimum, RigidMotion::Held, HBAR)
+            .unwrap()
+            .ring_rate(&ring, &state.path, &state.native, &bent)
+            .map(|rate| rate.log_rate)
+            .map_err(|error| error.to_string())
+    };
+    assert!((rate_of(1.0).unwrap() - cubic_rate()).abs() < 0.01);
+    assert!(rate_of(1.15).is_ok());
+    let error = rate_of(1.25).unwrap_err();
+    assert!(error.contains("do not match the energies"), "{error}");
+}
+
+/// The same factor on an arc of 25 nodes, put on after the search. Every
+/// second link fits the work badly, and that used to hide the scale.
+#[test]
+fn a_modest_force_factor_on_a_coarse_arc_has_no_rate() {
+    let links = 24;
+    let shares = vec![1.0 / links as f64; links];
+    let minimum = stationary(array![0.0], &Cubic);
+    let action = ArcTailAction::new(minimum.hessian.view(), PERIOD, HBAR, shares).unwrap();
+    let mut start: Vec<_> = (0..=links)
+        .map(|j| array![bounce(24.0 * (j as f64 / links as f64 - 0.5))])
+        .collect();
+    reflect_outgoing(&mut start).unwrap();
+    let quadrature = ArcQuadrature::Positive;
+    let velocity = action.nodal_velocity(quadrature, &start, 24.0).unwrap();
+    let normal = (&velocity / velocity.dot(&velocity).sqrt()).insert_axis(Axis(1));
+    let phase = PathConstraints::new(normal, array![0.0]).unwrap();
+    let options = ArcSearchOptions::fixed_duration()
+        .with_quadrature(quadrature)
+        .with_force_tolerance(1e-9);
+    let found = optimize_arc(&action, &start, 24.0, &phase, &Cubic, &options, |_| ()).unwrap();
+    assert!(found.converged(), "{:?}", found.status);
+    let mut state = found.state;
+    let bent = hessians(&state.path, &Cubic);
+    let right = state.rate(&action, &bent, None, None).unwrap();
+    assert!(
+        (right.log_rate - cubic_rate()).abs() < 0.05,
+        "{}",
+        right.log_rate
+    );
+    for at in &mut state.native {
+        at.gradient *= 1.25;
+    }
+    let error = state
+        .rate(&action, &bent, None, None)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("do not match the energies"), "{error}");
+}
+
+/// A short wave whose gradient is the derivative of the energy. On 32 nodes of
+/// the bounce the fit of the work does not track the barrier, and that used to
+/// be reported as a wrong unit.
+#[test]
+fn a_short_wave_in_a_correct_force_is_not_a_wrong_unit() {
+    let minimum = StationaryPoint {
+        position: array![0.0],
+        energy: 0.0,
+        hessian: array![[1.0]],
+    };
+    let well = MetastableWell::new(minimum, RigidMotion::Held, HBAR).unwrap();
+    let free = array![[0.0]];
+    let ring = RingAction::new(
+        free.view(),
+        ReferenceDiscretization::default(),
+        PERIOD,
+        32,
+        RingClosure::Reflected,
+    )
+    .unwrap();
+    let path: Vec<_> = times(&ring)
+        .into_iter()
+        .map(|t| array![bounce(t)])
+        .collect();
+    let native: Vec<_> = path
+        .iter()
+        .map(|q| {
+            let x = q[0];
+            PotentialEvaluation {
+                energy: 0.5 * x * x * (1.0 - x) + 0.002 * (200.0 * x).sin(),
+                gradient: array![x - 1.5 * x * x + 0.4 * (200.0 * x).cos()],
+            }
+        })
+        .collect();
+    let spread = well.require_orbit(&ring, &path, &native).unwrap();
+    assert!(spread < 0.6, "{spread}");
+}
+
 /// A gradient per bohr with positions in angstrom changes the energy along the
 /// ring by 0.47 of its height, less than long links do. The rate was 2.8 times
 /// too small. A larger factor was refused, with the advice to use more links.

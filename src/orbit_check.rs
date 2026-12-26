@@ -31,7 +31,7 @@ use ndarray::Array1;
 
 use crate::error::SaddleError;
 use crate::harmonic_reference::PotentialEvaluation;
-use crate::lineb::force_scale::{force_scale, mismatch};
+use crate::lineb::force_scale::{force_fit, mismatch};
 
 /// The largest change of the energy along an orbit, over the height that it
 /// climbs.
@@ -91,10 +91,17 @@ pub(crate) fn require_corrected_orbit(
 }
 
 /// Largest deviation of the work of the forces along a path from the change of
-/// the energy, relative to that change, beyond what its links leave open. No
-/// ring with a rate reached it, among 306 with the exact forces and 3719 with
-/// smooth errors of up to 6 % of the largest force.
+/// the energy, relative to that change. No ring with a rate reached it, among
+/// 306 with the exact forces and 3719 with smooth errors of up to 6 % of the
+/// largest force.
 const LARGEST_WORK_ERROR: f64 = 0.2;
+
+/// Largest leftover of the fit of the work to the energy, relative to the part
+/// of the energy that is not linear in the arc length. When the scale exceeds
+/// one the leftover is divided by it, because a pure factor multiplies it. A
+/// factor of 27 on the arc of the cubic well stays under this bound. A short
+/// wave in a correct force leaves more, and its scale is then no estimate.
+const LARGEST_FIT_LEFTOVER: f64 = 0.35;
 
 /// The check `orbit` of `path`, unless the forces at its nodes do not match the
 /// energies. A path is then no orbit, however short its links are, and a small
@@ -114,11 +121,10 @@ pub(crate) fn refuse_wrong_forces(
     }
 }
 
-/// The scale of the forces, when it is wrong beyond the error of the links. All
-/// nodes and every second one give two estimates, and their difference stands
-/// for that error.
+/// The scale of the forces, when the links and every second link both put it
+/// outside the limit. A fit that does not track the energy is left out.
 fn wrong_force_scale(path: &[Array1<f64>], native: &[PotentialEvaluation]) -> Option<f64> {
-    let scale = |stride: usize| {
+    let fit = |stride: usize| {
         let nodes: Vec<_> = path.iter().zip(native).step_by(stride).collect();
         let (mut place, mut work) = (vec![0.0], vec![0.0]);
         for (link, ((from, start), (to, end))) in nodes.iter().zip(&nodes[1..]).enumerate() {
@@ -128,13 +134,30 @@ fn wrong_force_scale(path: &[Array1<f64>], native: &[PotentialEvaluation]) -> Op
             work.push(work[link] + gained);
         }
         let energy: Vec<_> = nodes.iter().map(|(_, at)| at.energy).collect();
-        force_scale(&place, &energy, &work)
+        force_fit(&place, &energy, &work)
     };
     if path.len() < 6 {
         return None;
     }
-    let (fine, coarse) = (scale(1)?, scale(2)?);
-    ((fine - 1.0).abs() > LARGEST_WORK_ERROR + (fine - coarse).abs()).then_some(fine)
+    let (fine, fine_left) = fit(1)?;
+    let (coarse, coarse_left) = fit(2)?;
+    let shape = |scale: f64, left: f64| {
+        if scale.abs() > 1.0 {
+            left / scale.abs()
+        } else {
+            left
+        }
+    };
+    let (fine_left, coarse_left) = (shape(fine, fine_left), shape(coarse, coarse_left));
+    if fine_left.is_nan() || fine_left > LARGEST_FIT_LEFTOVER {
+        return None;
+    }
+    let (low, high) = if coarse_left <= LARGEST_FIT_LEFTOVER {
+        (fine.min(coarse), fine.max(coarse))
+    } else {
+        (fine, fine)
+    };
+    (high < 1.0 - LARGEST_WORK_ERROR || low > 1.0 + LARGEST_WORK_ERROR).then_some(fine)
 }
 
 /// The largest change of the energy along a path, over the height that it

@@ -15,6 +15,14 @@ pub(super) fn is_wrong(scale: f64) -> bool {
 /// whose work can be as large as a low barrier. `work` is summed from the first
 /// image, and `None` stands for a band without a barrier.
 pub(crate) fn force_scale(place: &[f64], energy: &[f64], work: &[f64]) -> Option<f64> {
+    force_fit(place, energy, work).map(|(scale, _)| scale)
+}
+
+/// The scale of [`force_scale`], and the relative size of the work that the
+/// fit leaves over. The leftover is the root of the weighted mean square of
+/// `work - k V`, after the constant and the term in `λ` are taken out, divided
+/// by the same measure of `V`.
+pub(crate) fn force_fit(place: &[f64], energy: &[f64], work: &[f64]) -> Option<(f64, f64)> {
     let n = place.len();
     let chord = |i: usize| place[i] - place[i - 1];
     let weight: Vec<f64> = (0..n)
@@ -25,18 +33,36 @@ pub(crate) fn force_scale(place: &[f64], energy: &[f64], work: &[f64]) -> Option
         })
         .collect();
     let dot = |a: &[f64], b: &[f64]| -> f64 { (0..n).map(|i| weight[i] * a[i] * b[i]).sum() };
+    let weight_sum = weight.iter().sum::<f64>();
     let centred = |values: &[f64]| -> Vec<f64> {
-        let mean = dot(values, &vec![1.0; n]) / weight.iter().sum::<f64>();
+        let mean = dot(values, &vec![1.0; n]) / weight_sum;
         values.iter().map(|v| v - mean).collect()
     };
     let place = centred(place);
     let mut barrier = centred(energy);
-    let tilt = dot(&barrier, &place) / dot(&place, &place);
+    let place_size = dot(&place, &place);
+    let tilt = dot(&barrier, &place) / place_size;
     for (v, s) in barrier.iter_mut().zip(&place) {
         *v -= tilt * s;
     }
-    let scale = dot(&barrier, work) / dot(&barrier, &barrier);
-    scale.is_finite().then_some(scale)
+    let barrier_size = dot(&barrier, &barrier);
+    let scale = dot(&barrier, work) / barrier_size;
+    if !scale.is_finite() {
+        return None;
+    }
+    let mut tracked = centred(work);
+    let along = dot(&tracked, &place) / place_size;
+    for (w, s) in tracked.iter_mut().zip(&place) {
+        *w -= along * s;
+    }
+    let leftover = (0..n)
+        .map(|i| {
+            let miss = tracked[i] - scale * barrier[i];
+            weight[i] * miss * miss
+        })
+        .sum::<f64>()
+        / barrier_size;
+    Some((scale, leftover.sqrt()))
 }
 
 /// What a wrong scale says to the caller.
