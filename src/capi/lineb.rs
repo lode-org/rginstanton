@@ -95,7 +95,8 @@ pub struct RginstantonLinebResult {
     pub log_rate_over_reactant: f64,
     /// Optimizer steps completed.
     pub iterations: i64,
-    /// Surface evaluations inside optimizer steps.
+    /// Surface evaluations inside optimizer steps, and in the message of a
+    /// search that stalled.
     pub optimizer_calls: i64,
     /// Surface evaluations in the path quadrature and time table.
     pub measure_calls: i64,
@@ -1461,6 +1462,8 @@ unsafe fn solve_inner(
         Err(err) => return fail(&err),
     };
     if report.status != LinebStatus::Converged {
+        let hint = session.force_hint(&cs);
+        out.optimizer_calls = as_i64(cs.callback.rows.load(std::sync::atomic::Ordering::Relaxed));
         set_last_error(&format!(
             "LI-NEB exhausted {} iterations: nudged force {} (tolerance {}), perpendicular force {} (tolerance {}){}",
             report.iteration,
@@ -1472,7 +1475,7 @@ unsafe fn solve_inner(
             cfg.opt_tol,
             report.perp_max,
             cfg.perp_tol,
-            session.force_hint(&cs)
+            hint
         ));
         return RGINSTANTON_STALLED;
     }

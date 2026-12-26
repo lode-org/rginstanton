@@ -31,6 +31,15 @@ static rginstanton_status_t surface(void *user, rginstanton_surface_request_t *r
   return RGINSTANTON_OK;
 }
 
+/* The forces of surface in eV with its energies in hartree. */
+static rginstanton_status_t wrong_unit(void *user, rginstanton_surface_request_t *req) {
+  const rginstanton_status_t status = surface(user, req);
+  const int64_t rows =
+      (req->flags & RGINSTANTON_REQ_ONE_IMAGE) ? 1 : req->n_images;
+  for (int64_t i = 0; i < rows * DOF; ++i) req->gradients[i] *= 27.2114;
+  return status;
+}
+
 /* A bond that stretches over a barrier, with its first atom held at the origin. */
 static rginstanton_status_t held_pair(void *user, rginstanton_surface_request_t *req) {
   (void)user;
@@ -141,6 +150,20 @@ int main(void) {
   if (result.iterations < 1 || !isnan(result.log_rate_over_reactant)) {
     fprintf(stderr, "stalled result iterations=%lld log_rate=%g\n",
             (long long)result.iterations, result.log_rate_over_reactant);
+    return 1;
+  }
+  /* The hint of a stalled search evaluates the surface, and those rows count too. */
+  int64_t stalled_rows = 0;
+  seed_path(pos);
+  const rginstanton_status_t blamed =
+      rginstanton_lineb_solve(&cfg, N_IMAGES, N_ATOMS, pos, masses, 0, 0.25, 1, 0,
+                           wrong_unit, &stalled_rows, out_pos, &result);
+  if (blamed != RGINSTANTON_STALLED ||
+      strstr(rginstanton_last_error(), "do not match the energies") == NULL ||
+      result.optimizer_calls != stalled_rows) {
+    fprintf(stderr, "stalled on wrong forces: %s, optimizer_calls=%lld, rows=%lld: %s\n",
+            rginstanton_status_name(blamed), (long long)result.optimizer_calls,
+            (long long)stalled_rows, rginstanton_last_error());
     return 1;
   }
 
