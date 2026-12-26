@@ -839,6 +839,49 @@ fn simpson_s<S: PointSurface>(
     Ok((acc * (s1 - s0) / 6.0, rounding * (s1 - s0) / 6.0, velocity))
 }
 
+/// Half period of the motion under the forces along the path.
+///
+/// The step follows from the distance of the images, and a steep side of the
+/// barrier can be much shorter than that. A time that is not `expected`, the
+/// half period from the energies, or a motion that misses the energy, comes from
+/// too long a step or from the forces. Finer steps tell which: they change the
+/// first and not the second.
+pub(super) fn dynamics<S: PointSurface>(
+    surface: &S,
+    masses: &Masses,
+    curve: &Curve,
+    energy: f64,
+    pairs: usize,
+    expected: f64,
+) -> Result<f64, SaddleError> {
+    let mut last = dynamics_with(surface, masses, curve, energy, pairs);
+    let mut refused = 0;
+    for refinement in 1..=STEP_REFINEMENTS {
+        match &last {
+            Ok(time) if (time - expected).abs() <= PERIOD_TOLERANCE * expected => return last,
+            Err(SaddleError::Invalid(_)) if refused < 2 => refused += 1,
+            Err(_) => return last,
+            Ok(_) => refused = 0,
+        }
+        let finer = dynamics_with(surface, masses, curve, energy, pairs << (2 * refinement));
+        let settled = matches!((&last, &finer), (Ok(a), Ok(b))
+            if (a - b).abs() <= 0.1 * (b - expected).abs());
+        last = finer;
+        if settled {
+            return last;
+        }
+    }
+    last
+}
+
+/// Relative difference of the two half periods that needs no finer step. A larger
+/// one is settled when a finer step changes it by less than a tenth.
+const PERIOD_TOLERANCE: f64 = 0.01;
+
+/// Each refinement divides the tolerance of a step by 256. A step is a power of
+/// two times the first one, and a smaller factor can leave it as it was.
+const STEP_REFINEMENTS: usize = 4;
+
 /// Fourth-order Runge–Kutta with step doubling. A step is accepted when
 /// the two-half-step parameter agrees with the full step to within a
 /// chord squared over the path length, the resolution of the spline.
@@ -852,7 +895,7 @@ fn simpson_s<S: PointSurface>(
 /// square root. Forces whose work misses the energy by more than
 /// `FORCE_DRIFT` of the largest kinetic energy, or that turn the particle
 /// back before the last chord, are an error.
-pub(super) fn dynamics<S: PointSurface>(
+fn dynamics_with<S: PointSurface>(
     surface: &S,
     masses: &Masses,
     curve: &Curve,

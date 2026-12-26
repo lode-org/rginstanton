@@ -1358,6 +1358,45 @@ fn errors_of_the_forces_do_not_stop_the_half_period_dynamics() {
     }
 }
 
+/// `sech^2` with a width of 1 on the left and 8 on the right.
+struct SteepSide;
+
+impl PointSurface for SteepSide {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let width = if x[0] < 0.0 { 1.0 } else { 8.0 };
+        let height = (x[0] / width).cosh().powi(-2);
+        let slope = -2.0 * height * (x[0] / width).tanh() / width;
+        Ok((height, Array1::from_elem(1, slope)))
+    }
+}
+
+/// The images are much further apart than the steep side is wide. A step from
+/// their distance jumped over that side: the time was 4.3 times the half period
+/// with one Simpson pair per chord, or the motion turned back.
+#[test]
+fn the_half_period_dynamics_resolves_a_steep_side_between_images() {
+    for energy in [0.003, 0.01, 0.03_f64] {
+        let turn = energy.recip().sqrt().acosh();
+        let exact = 4.5 * std::f64::consts::PI / (2.0 * energy).sqrt();
+        for images in [7, 9, 13] {
+            for pairs in [1, 2, 4] {
+                let seed = Array2::from_shape_fn((images, 1), |(i, _)| {
+                    turn * (9.0 * i as f64 / (images - 1) as f64 - 1.0)
+                });
+                let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
+                let config = LinebConfig::new(1e-6, 1e-6).with_quadrature_pairs(pairs);
+                let case = format!("{energy}, {images} images, {pairs} pairs");
+                let path = LinebSession::new(config, masses, seed, energy)
+                    .unwrap()
+                    .path(&SteepSide)
+                    .unwrap_or_else(|refused| panic!("{case}: {refused}"));
+                let error = path.half_period_dynamics / exact - 1.0;
+                assert!(error.abs() < 0.015, "{case}: off by {error}");
+            }
+        }
+    }
+}
+
 /// Two humps of `sech^2(2 (x ± 1))` of the height 0.75, with a constant error
 /// in their force. At `E = 0.05` the dip between them is 0.056 above `E`.
 struct Humps(f64);
