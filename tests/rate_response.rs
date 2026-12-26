@@ -97,7 +97,7 @@ fn log_rate(
 ) -> f64 {
     let hessians = hessians(&ring.points(&state.path).unwrap(), surface);
     let found = well.ring_rate(ring, &state.path, &state.native, &hessians);
-    found.unwrap().log_rate
+    found.unwrap().mesh_log_rate
 }
 
 /// The gradients of `tr(W H)` without the error of the square of the step.

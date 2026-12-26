@@ -18,9 +18,9 @@
 //!
 //! It is no measure of the mesh error of a rate. A ring can follow the orbit
 //! closely enough and still have fluctuations that its links resolve badly,
-//! above all when a stiff direction gets stiffer along the path. The error
-//! falls with the square of the time step, and a ring with twice the links
-//! tells how large it is.
+//! above all when a stiff direction gets stiffer along the path. The rates
+//! take that error out and estimate what is left
+//! ([`RingRate::log_rate_error`](crate::RingRate::log_rate_error)).
 
 use ndarray::Array1;
 

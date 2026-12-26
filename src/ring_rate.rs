@@ -29,6 +29,14 @@
 //! and classical ones of the rigid motions. The ratio of the two rates is the
 //! tunnelling correction.
 //!
+//! In a valley that is bent or gets narrower along the path, the links of a
+//! ring resolve the stiff fluctuations badly while they follow the motion
+//! well, and this rate can be wrong by a factor of a hundred on a ring that
+//! looks fine. [`RingRate::log_rate`] therefore has the leading error of the
+//! mesh taken out, from the energies, gradients and Hessians at the nodes and
+//! without another evaluation. [`RingRate::log_rate_error`] tells what may be
+//! left, and [`RingRate::mesh_log_rate`] is the rate of the links alone.
+//!
 //! # Examples
 //!
 //! The bounce `sech^2(t / 2)` of the cubic well `q^2 (1 - q) / 2` has the rate
@@ -60,7 +68,8 @@
 //! let hessians: Vec<_> = path.iter().map(|q| array![[1.0 - 3.0 * q[0]]]).collect();
 //! let found = well.ring_rate(&ring, &path, &native, &hessians)?;
 //! let exact = 4.0 * (-8.0 / (15.0 * hbar)).exp() / (std::f64::consts::PI * hbar).sqrt();
-//! assert!((found.log_rate - exact.ln()).abs() < 0.01);
+//! assert!((found.log_rate - exact.ln()).abs() < found.log_rate_error);
+//! assert!(found.log_rate_error < 1e-3);
 //! # Ok::<(), SaddleError>(())
 //! ```
 
@@ -70,6 +79,7 @@ use std::slice::from_ref;
 use ndarray::{Array1, Array2, s};
 use rgsafemath_core::log_sinh_positive;
 
+use crate::continuous_rate::{ContinuousLoop, LoopNode};
 use crate::error::SaddleError;
 use crate::exact_eigh;
 use crate::gaussian_segment::{symmetric_part, symmetrized};
@@ -157,8 +167,17 @@ impl StationaryPoint {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct RingRate {
-    /// Logarithm of the rate, in the inverse units of the duration.
+    /// Logarithm of the rate, in the inverse units of the duration, without
+    /// the leading error of the mesh.
     pub log_rate: f64,
+    /// How far [`Self::log_rate`] may be off by the length of the links. It
+    /// falls with the square of the time step where it is small, and what is
+    /// really left mostly with the fourth power.
+    pub log_rate_error: f64,
+    /// The same rate from the action and the determinant of the links alone.
+    /// Its error falls with the square of the time step. The fields below
+    /// belong to it.
+    pub mesh_log_rate: f64,
     /// Speed of the ring in the space of all its nodes.
     pub phase_speed: f64,
     /// `log |D|` of the ring less that of the well, each across its own kept
@@ -252,7 +271,9 @@ impl MetastableWell {
     ///
     /// The ring must have one unstable direction and pass
     /// [`Self::require_orbit`]: with too few links a search converges on paths
-    /// that are no orbit and have no rate. The rate assumes that the ring is
+    /// that are no orbit and have no rate. A rate whose
+    /// [`RingRate::log_rate_error`] would be above 1 is refused as well, with
+    /// the number of links that it needs. The rate assumes that the ring is
     /// stationary, which [`RingState::residuals`](crate::RingState) tells, and
     /// that it does not turn on the whole.
     pub fn ring_rate(
@@ -292,8 +313,13 @@ impl MetastableWell {
         let residuals = chain.apply(moving.planes.view())?;
         let residual = |column: usize| norm(&residuals.column(column).to_owned()) / ring.step();
         let rigid = moving.planes.ncols() - 1;
+        let mesh_log_rate = log_family_rate(&well, &family, self.reduced_planck, self.equivalent)?;
+        let orbit = self.continuous(ring, &about.nodes, native, hessians)?;
+        let (weight, partition) = (orbit.weight()?, self.log_partition(ring.duration())?);
         Ok(RingRate {
-            log_rate: log_family_rate(&well, &family, self.reduced_planck, self.equivalent)?,
+            log_rate: weight.logarithm - partition + self.equivalent.ln(),
+            log_rate_error: weight.error,
+            mesh_log_rate,
             phase_speed,
             log_determinant_ratio: moves - rests,
             inertia: own.inertia,
@@ -301,6 +327,45 @@ impl MetastableWell {
             phase_residual: residual(rigid),
             rigid_residual: (0..rigid).map(residual).fold(0.0, f64::max),
         })
+    }
+
+    /// The whole ring with the surface at its nodes.
+    fn continuous(
+        &self,
+        ring: &RingAction,
+        nodes: &[Array1<f64>],
+        native: &[PotentialEvaluation],
+        hessians: &[Array2<f64>],
+    ) -> Result<ContinuousLoop<'_>, SaddleError> {
+        let hessians: Vec<_> = hessians
+            .iter()
+            .map(|hessian| symmetric_part(hessian.view(), "ring Hessian"))
+            .collect::<Result<_, _>>()?;
+        let node = |(i, position): (usize, &Array1<f64>)| {
+            let point = ring.point_of(i);
+            LoopNode {
+                position: position.clone(),
+                // From the well, so that a large total energy does not round.
+                energy: native[point].energy - self.minimum.energy,
+                gradient: native[point].gradient.clone(),
+                hessian: hessians[point].clone(),
+            }
+        };
+        Ok(ContinuousLoop {
+            nodes: nodes.iter().enumerate().map(node).collect(),
+            steps: vec![ring.step(); nodes.len()],
+            resting: None,
+            mirrored: matches!(ring.closure(), RingClosure::Reflected),
+            motion: &self.motion,
+            reduced_planck: self.reduced_planck,
+        })
+    }
+
+    /// Logarithm of the partition function of the well over `duration`, from
+    /// its own energy.
+    fn log_partition(&self, duration: f64) -> Result<f64, SaddleError> {
+        self.minimum
+            .log_partition(&self.motion, self.reduced_planck, duration, 0)
     }
 
     /// Refuse a path of `ring` that is no orbit of the surface, because its
