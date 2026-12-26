@@ -19,7 +19,6 @@ use rgmin::root::{RootError, brent};
 use rgsaddle::solve_dense;
 use rgsafemath_core::{
     exp_certified, expm1_certified, ln_certified, ln1p_certified, log_add_exp_certified,
-    log_sum_exp_certified,
 };
 
 use super::evaluate::mesh_frame;
@@ -90,8 +89,36 @@ struct Tail {
     harmonic: HarmonicTurningTail,
     cut: Array1<f64>,
     amplitude: Vec<f64>,
+    /// `ln |a|` of every amplitude `a`.
+    log_amplitude: Vec<f64>,
+    /// `ln |q|` at the cut.
+    log_cut: f64,
     /// Where the surface was read, the cut first and the minimum last.
     knots: Vec<Knot>,
+}
+
+/// The harmonic motion that leaves the minimum, at one time.
+///
+/// The share of a mode is `(a exp(w tau))^2`, its part of the squared distance.
+/// The largest share counts as one and its logarithm is kept apart, so that the
+/// shares do not all vanish far down the tail.
+struct Departure {
+    /// `ln |a| + w tau` of the largest share.
+    log: f64,
+    /// Sums of `w^k` times the shares for `k` from 0 to 3.
+    moments: [f64; 4],
+}
+
+impl Departure {
+    /// `ln |q|` for order 0 and `ln |dq/dtau|` for order 1.
+    fn log_norm(&self, order: usize) -> f64 {
+        self.log + 0.5 * ln_certified(self.moments[2 * order])
+    }
+
+    /// Derivative of [`Self::log_norm`] with respect to the time.
+    fn growth(&self, order: usize) -> f64 {
+        self.moments[2 * order + 1] / self.moments[2 * order]
+    }
 }
 
 /// The correction `r` at one distance from the minimum, as a fraction of that
@@ -131,6 +158,7 @@ impl Tail {
         let modes = NormalModes::new(curvature, "thermal well")?;
         let harmonic = HarmonicTurningTail::new(curvature)?;
         let amplitude = modes.vectors.t().dot(&cut).to_vec();
+        let log_amplitude = amplitude.iter().map(|a| ln_certified(a.abs())).collect();
         let mut tail = Self {
             center,
             floor,
@@ -138,8 +166,11 @@ impl Tail {
             harmonic,
             cut,
             amplitude,
+            log_amplitude,
+            log_cut: 0.0,
             knots: Vec::new(),
         };
+        tail.log_cut = tail.departure(0.0).log_norm(0);
         let knot = tail.knot(0.0, value)?;
         // The slope at the minimum is that of the parabola through both knots.
         let minimum = Knot {
@@ -164,9 +195,9 @@ impl Tail {
             ));
         }
         let ratio = energy / quadratic;
-        let rate =
-            dot(value.gradient.view(), velocity.view()) / energy - 2.0 * self.log_speed(tau).1;
-        let (distance, speed) = self.distance(tau);
+        let at = self.departure(tau);
+        let rate = dot(value.gradient.view(), velocity.view()) / energy - 2.0 * at.growth(1);
+        let (distance, speed) = self.distance(&at);
         Ok(Knot {
             distance,
             tau,
@@ -191,34 +222,28 @@ impl Tail {
         self.modes.vectors.dot(&modal)
     }
 
-    /// `ln |dq/dtau|` on the curve, and its derivative.
-    fn log_speed(&self, tau: f64) -> (f64, f64) {
-        self.log_norm(tau, 1)
+    /// The harmonic motion at `tau`.
+    fn departure(&self, tau: f64) -> Departure {
+        let modes = self.log_amplitude.iter().zip(&self.modes.frequencies);
+        let logs = modes.map(|(log, w)| (log + w * tau, *w));
+        let log = logs
+            .clone()
+            .fold(f64::NEG_INFINITY, |largest, (log, _)| largest.max(log));
+        let mut moments = [0.0; 4];
+        for (mode, w) in logs {
+            let mut term = exp_certified(2.0 * (mode - log));
+            for moment in &mut moments {
+                *moment += term;
+                term *= w;
+            }
+        }
+        Departure { log, moments }
     }
 
     /// Distance from the minimum over that of the cut, and its derivative.
-    fn distance(&self, tau: f64) -> (f64, f64) {
-        let (log, slope) = self.log_norm(tau, 0);
-        let ratio = exp_certified(log - self.log_norm(0.0, 0).0);
-        (ratio, ratio * slope)
-    }
-
-    fn log_norm(&self, tau: f64, power: i32) -> (f64, f64) {
-        let terms: Vec<f64> = self
-            .amplitude
-            .iter()
-            .zip(&self.modes.frequencies)
-            .map(|(a, w)| {
-                2.0 * (ln_certified(a.abs()) + f64::from(power) * ln_certified(*w) + w * tau)
-            })
-            .collect();
-        let sum = log_sum_exp_certified(&terms);
-        let slope = terms
-            .iter()
-            .zip(&self.modes.frequencies)
-            .map(|(term, w)| w * exp_certified(term - sum))
-            .sum();
-        (0.5 * sum, slope)
+    fn distance(&self, at: &Departure) -> (f64, f64) {
+        let ratio = exp_certified(at.log - self.log_cut) * at.moments[0].sqrt();
+        (ratio, ratio * at.growth(0))
     }
 
     fn position(&self, tau: f64) -> Array1<f64> {
@@ -238,8 +263,8 @@ impl Tail {
     }
 
     /// `r` and its derivative with respect to the time on the curve.
-    fn excess(&self, tau: f64) -> (f64, f64) {
-        let (distance, rate) = self.distance(tau);
+    fn excess(&self, at: &Departure) -> (f64, f64) {
+        let (distance, rate) = self.distance(at);
         let below = self
             .knots
             .iter()
@@ -270,10 +295,10 @@ impl Tail {
             .filter(|pair| !pair[0].settled)
             .map(|pair| {
                 let distance = 0.5 * (pair[0].distance + pair[1].distance);
-                let target = self.log_norm(0.0, 0).0 + ln_certified(distance);
+                let target = self.log_cut + ln_certified(distance);
                 self.solve(pair[0].tau, |tau| {
-                    let (value, slope) = self.log_norm(tau, 0);
-                    (value - target, slope)
+                    let at = self.departure(tau);
+                    (at.log_norm(0) - target, at.growth(0))
                 })
             })
             .collect()
@@ -339,11 +364,12 @@ impl Tail {
 
     /// `ln sqrt(2 (V - floor))` and its derivative.
     fn log_momentum(&self, tau: f64, corrected: bool) -> (f64, f64) {
-        let (log, slope) = self.log_speed(tau);
+        let at = self.departure(tau);
+        let (log, slope) = (at.log_norm(1), at.growth(1));
         if !corrected {
             return (log, slope);
         }
-        let (excess, rate) = self.excess(tau);
+        let (excess, rate) = self.excess(&at);
         let ratio = 1.0 + excess;
         (log + 0.5 * ln_certified(ratio), slope + 0.5 * rate / ratio)
     }
@@ -407,12 +433,13 @@ impl Tail {
     }
 
     fn time_per_angle(&self, tau: f64, corrected: bool) -> f64 {
-        let slope = self.log_momentum(tau, corrected).1;
-        if corrected {
-            1.0 / (slope * (1.0 + self.excess(tau).0).sqrt())
-        } else {
-            1.0 / slope
+        let at = self.departure(tau);
+        if !corrected {
+            return 1.0 / at.growth(1);
         }
+        let (excess, rate) = self.excess(&at);
+        let ratio = 1.0 + excess;
+        1.0 / ((at.growth(1) + 0.5 * rate / ratio) * ratio.sqrt())
     }
 
     /// Time from the turning point to the cut. The harmonic part is exact in
