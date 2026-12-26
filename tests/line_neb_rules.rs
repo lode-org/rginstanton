@@ -238,9 +238,7 @@ fn a_band_whose_forces_are_in_another_unit_does_not_converge() {
             "{factor}: {refused}"
         );
         assert!(
-            refused
-                .to_string()
-                .contains("one to three images in the upper half of its barrier needs more images"),
+            !refused.to_string().contains("needs more images"),
             "{factor}: {refused}"
         );
         let band = converged_band(&config, saddle.seed(18), &saddle);
@@ -251,12 +249,49 @@ fn a_band_whose_forces_are_in_another_unit_does_not_converge() {
             "{factor}: {refused}"
         );
         assert!(
-            refused
-                .to_string()
-                .contains("one to three images in the upper half of its barrier needs more images"),
+            !refused.to_string().contains("needs more images"),
             "{factor}: {refused}"
         );
     }
+}
+
+#[test]
+fn coarse_upper_half_orbit_says_it_needs_more_images() {
+    let barrier = |images: usize, factor: f64| {
+        let positions = Array2::from_shape_fn((images, 1), |(i, _)| {
+            -1.0 + 2.0 * i as f64 / (images - 1) as f64
+        });
+        let surface = Surface(|x: ArrayView1<'_, f64>| {
+            let c = (6.0 * x[0]).cosh();
+            let v = 1.0 / (c * c);
+            (v, array![-12.0 * factor * (6.0 * x[0]).tanh() * v])
+        });
+        MeasuredBand::measure(&surface, positions).unwrap()
+    };
+    let end_energy = 1.0 / 6.0_f64.cosh().powi(2);
+    let config = LineNebConfig::default()
+        .with_energy(end_energy)
+        .with_masses(array![1.0]);
+    for (images, words) in [(8, "two images"), (9, "one image")] {
+        let refused = config
+            .orbit(&barrier(images, 1.0), 16, 1.0, 1e-6)
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("do not match the energies"), "{refused}");
+        assert!(
+            refused.contains(&format!(
+                "This band has only {words} in the upper half of its barrier and needs more images"
+            )),
+            "{images}: {refused}"
+        );
+    }
+    let flipped = config
+        .orbit(&barrier(9, -1.0), 16, 1.0, 1e-6)
+        .unwrap_err()
+        .to_string();
+    assert!(flipped.contains("do not match the energies"), "{flipped}");
+    assert!(!flipped.contains("needs more images"), "{flipped}");
+    assert!(config.orbit(&barrier(20, 1.0), 16, 1.0, 1e-6).is_ok());
 }
 
 #[test]

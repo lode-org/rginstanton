@@ -220,8 +220,11 @@ impl LearnedBand {
 ///
 /// The errors of [`LineNebConfig::evaluate`] for the initial band, of both
 /// surfaces and of [`LearnedSurface::learn`]. [`SaddleError::Invalid`] for
-/// options that are not positive, for an end image without a gradient, and
-/// for a model without the variances or distances that the options need.
+/// options that are not positive, for an end image without a gradient, for a
+/// model without the variances or distances that the options need, and when a
+/// converged band's forces do not match its energies (adding that the band
+/// needs more images when the fitted scale is positive and only one to three
+/// images sit in the upper half of its barrier).
 ///
 /// # Examples
 ///
@@ -698,6 +701,7 @@ where
     ) -> Result<Option<MeasuredBand>, SaddleError> {
         let config = self.config.scheduled(&state.band)?;
         let from = &state.band.positions;
+        let least = self.least_move(from.view())?;
         let mut radius = self.options.max_displacement;
         for _ in 0..self.options.max_attempts {
             self.learn(from.view())?;
@@ -705,7 +709,6 @@ where
                 break;
             }
             let proposal = self.propose(&config, &state.band, radius)?;
-            let least = self.least_move(from.view())?;
             let length = self.longest_move(from.view(), proposal.view())?;
             if length <= least {
                 break;
