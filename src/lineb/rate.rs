@@ -1114,7 +1114,6 @@ fn ring_spectrum(
     let mut spectrum = match bordered_ring(&blocks, 1.0, &gauges)? {
         Some(spectrum) => spectrum,
         None => {
-            // The matrix and the copy that the eigensolver takes.
             let order = blocks.len() * blocks[0].nrows();
             check_memory(blocks.len(), 2 * order, order)?;
             projected_log_abs_det(dense_ring(&blocks, 1.0), gauges)?
