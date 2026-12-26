@@ -1642,6 +1642,60 @@ fn a_steep_chord_does_not_settle_before_the_panels_reach_it() {
     }
 }
 
+/// `sech^2` with a width of 0.2 on the left and 15 on the right, and an error
+/// of up to 0.01 in its forces that changes from point to point.
+struct Rough(f64);
+
+impl PointSurface for Rough {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let width = if x[0] < 0.0 { 0.2 } else { 15.0 };
+        let height = (x[0] / width).cosh().powi(-2);
+        let slope = -2.0 * height * (x[0] / width).tanh() / width;
+        let mut bits = x[0].to_bits().wrapping_add(0x9e37_79b9_7f4a_7c15);
+        bits = (bits ^ (bits >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        bits = (bits ^ (bits >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        let error = 0.02 * ((bits ^ (bits >> 31)) as f64 / u64::MAX as f64 - 0.5);
+        Ok((height, Array1::from_elem(1, self.0 * (slope + error))))
+    }
+}
+
+/// An error of the forces can make the steps of the scale shrink by chance
+/// while the panels still miss the steep side. Neither right forces nor forces
+/// in a wrong unit may be judged from there.
+#[test]
+fn noisy_forces_on_a_steep_chord_are_judged_once_the_panels_reach_it() {
+    let energy = 0.01_f64;
+    let turn = energy.recip().sqrt().acosh();
+    let path = |factor, images: usize, pairs| {
+        let (left, right) = (-0.2 * turn, 15.0 * turn);
+        let seed = Array2::from_shape_fn((images, 1), |(i, _)| {
+            left + (right - left) * i as f64 / (images - 1) as f64
+        });
+        let config = LinebConfig::new(1e-6, 1e-6).with_quadrature_pairs(pairs);
+        let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
+        LinebSession::new(config, masses, seed, energy)
+            .unwrap()
+            .path(&Rough(factor))
+            .map(|path| path.action)
+            .map_err(|refused| refused.to_string())
+    };
+    let blames = |refused: &str| refused.contains("do not match the energies");
+    for images in [3, 5, 9] {
+        for pairs in [1, 4] {
+            let case = format!("{images} images, {pairs} pairs");
+            if let Err(refused) = path(1.0, images, pairs) {
+                assert!(!blames(&refused), "{case}: {refused}");
+            }
+            for factor in [0.52918, 1.8897, 27.211] {
+                assert!(
+                    path(factor, images, pairs).is_err_and(|e| blames(&e)),
+                    "{case}, {factor}"
+                );
+            }
+        }
+    }
+}
+
 /// One Simpson pair for each chord is enough to see a wrong unit of length.
 #[test]
 fn one_quadrature_pair_shows_forces_in_wrong_units() {
