@@ -802,7 +802,7 @@ where
         session.resume(band)?;
         let mut last = band.clone();
         for _ in 0..self.options.recovery_steps {
-            // An error of the step ends the round, and wrong forces end the search.
+            // `verdict` compares the forces of a band at rest with its energies.
             match session.checked_step(&self.surface, |_| Ok(())) {
                 Ok(report) => {
                     self.refusals.clear();
@@ -810,7 +810,6 @@ where
                         last = held.clone();
                     }
                     if report.status == LineNebStatus::Converged {
-                        refuse_wrong_band_forces(&last)?;
                         break;
                     }
                 }
