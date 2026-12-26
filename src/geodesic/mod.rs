@@ -9,6 +9,7 @@ mod held;
 mod mesh;
 mod numeric;
 mod optimize;
+mod oscillation;
 mod period;
 mod relax;
 mod seed;

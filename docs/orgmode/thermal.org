@@ -64,7 +64,7 @@ A periodic path may start anywhere on its orbit. One constraint has to hold that
 | =IterationLimit=, =TrustBoundary= | The search used its steps, or reached the displacement it was allowed. |
 | =Unresolved= | The equations of a step were singular. |
 
-Just below the crossover temperature the instanton is a small orbit around the saddle, and a plain search may end at rest on the saddle instead. =optimize_ring_amplitude= searches on planes of constant amplitude and finds the orbit from the way the force depends on it @@rst::cite:`grabertCrossoverThermalHopping1984`@@.
+Just below the crossover temperature the instanton is a small orbit around the saddle, and a plain search may end at rest on the saddle instead. [[file:geodesic.org][thermal_instanton_start]] gives a ring of the right amplitude there. =optimize_ring_amplitude= searches on planes of constant amplitude and finds the orbit from the way the force depends on it @@rst::cite:`grabertCrossoverThermalHopping1984`@@.
 
 * The rate
 =MetastableWell= holds the minimum, the rigid motions of the system and =hbar=. Its =ring_rate= gives the rate through a stationary ring @@rst::cite:`richardsonRingpolymerInstantonTheory2018`@@, and =log_transition_state_rate= that of harmonic transition-state theory with quantum vibrations @@rst::cite:`eyringActivatedComplexChemical1935`@@. The ratio of the two is the tunnelling correction. All rates are logarithms, in the inverse units of =hbar / energy=.

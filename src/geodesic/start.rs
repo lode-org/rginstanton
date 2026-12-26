@@ -8,7 +8,9 @@
 //! nodes. The outer turning point is next to the first node, as in the ring
 //! examples. The geodesic itself stays in the shifted chart, where the entrance
 //! sphere is centred on the minimum. Coordinates too slow to move within the
-//! period stay at one place, see [`super::held`].
+//! period stay at one place, see [`super::held`]. Near the crossover the orbit
+//! stays far above the minimum, and the ring takes its positions from a small
+//! oscillation about the saddle, see [`super::oscillation`].
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
@@ -16,6 +18,7 @@ use super::clock::Clock;
 use super::held::{held_start, slow_modes};
 use super::numeric::{dot, eye, norm, projector};
 use super::optimize::{ZeroEnergyOptions, ZeroEnergyState, optimize_zero_energy_geodesic};
+use super::oscillation::{LONGEST, Saddle};
 use super::period::ThermalJacobiPeriod;
 use super::regrid_geodesic_path;
 use super::relax::{Curvatures, quadratic_step, relax_geodesic, secant};
@@ -37,8 +40,8 @@ use crate::{PointSurface, exact_eigh};
 /// softest well mode is [`Self::harmonic_fraction`] of the barrier, unless
 /// [`Self::radius`] sets the sphere. One hundredth keeps that cut inside the
 /// quadratic well and on the low-energy branch of the period. A temperature
-/// close to the crossover asks for a shorter period than that branch has, and
-/// the start then refuses rather than switching to another curve.
+/// close to the crossover asks for a shorter period than that branch has. The
+/// start is then an oscillation about the saddle.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct ThermalStartOptions {
@@ -153,11 +156,13 @@ pub struct ThermalInstantonStart {
     /// Distance from the minimum to the harmonic entrance.
     pub radius: f64,
     /// The motion of this period along the geodesic, in the chart of the
-    /// geodesic and with energies above that of its origin.
-    pub matching: ThermalJacobiPeriod,
+    /// geodesic and with energies above that of its origin. None where the
+    /// nodes are those of an oscillation about the saddle.
+    pub matching: Option<ThermalJacobiPeriod>,
     /// Zero-energy path in a chart with the minimum at the origin. The point
-    /// `x` of the chart is `origin + basis . x`.
-    pub geodesic: ZeroEnergyState,
+    /// `x` of the chart is `origin + basis . x`. None where the nodes are those
+    /// of an oscillation about the saddle.
+    pub geodesic: Option<ZeroEnergyState>,
     /// The minimum. Where slow coordinates are held, the minimum over the
     /// others.
     pub origin: Array1<f64>,
@@ -186,13 +191,20 @@ pub struct ThermalInstantonStart {
 /// coordinates where the mean force on them over the period vanishes, and
 /// builds the geodesic in the others.
 ///
+/// Near the crossover the orbit does not come close to the minimum, and no
+/// motion along the geodesic has its period. Down to a third of the crossover
+/// temperature, a geodesic that gives no start is replaced by an oscillation
+/// about the saddle, unless [`ThermalStartOptions::proposal_radius`] is set. A
+/// surface can have a second orbit of the same period, with a lower action and
+/// farther from the saddle. This start does not find it.
+///
 /// # Errors
 ///
-/// A temperature at or above the crossover, a period too short for a motion
-/// that comes close to the minimum, coinciding stationary points, a geodesic
-/// that is not found or cannot be timed, and a [`ThermalStartOptions::ring_nodes`]
-/// too small for the motion are errors. The last one names the number it
-/// takes. The surface's own errors are returned unchanged.
+/// A temperature at or above the crossover, coinciding stationary points, a
+/// geodesic that is not found or cannot be timed where no oscillation about the
+/// saddle has the period either, and a [`ThermalStartOptions::ring_nodes`] too
+/// small for the motion are errors. The last one names the number it takes. The
+/// surface's own errors are returned unchanged.
 ///
 /// # Examples
 ///
@@ -265,7 +277,15 @@ pub fn thermal_instanton_start<S: PathSurface + ?Sized>(
             done => return done?.followed(),
         }
     }
-    chart.start(surface, options)?.followed()
+    match chart.start(surface, options) {
+        Err(
+            error @ (SaddleError::Invalid(_) | SaddleError::Solver(_) | SaddleError::Singular(_)),
+        ) if options.proposal_radius.is_none() => chart
+            .about_saddle(surface, options)?
+            .ok_or_else(|| chart.neither(error)),
+        start => start,
+    }?
+    .followed()
 }
 
 impl ThermalInstantonStart {
@@ -329,6 +349,10 @@ enum Inner {
 /// The nodes of a ring and the change of their energy, over the height that
 /// they climb.
 type Ring = (Vec<Array1<f64>>, f64);
+
+/// The point of a motion in the chart, and the energy there, at a time after
+/// the outer turning point.
+type Motion<'a> = &'a dyn Fn(f64) -> Result<(Array1<f64>, f64), SaddleError>;
 
 /// The two stationary points and the period of a start.
 pub(super) struct Barrier<'a> {
@@ -753,17 +777,17 @@ impl Chart {
         }
     }
 
-    /// The ring that follows the motion of `clock`, or none when
+    /// The ring that follows `motion`, or none when
     /// [`NODE_DOUBLINGS`] do not reach it.
-    fn following(&self, clock: &Clock) -> Result<Option<Ring>, SaddleError> {
+    fn following(&self, motion: Motion<'_>) -> Result<Option<Ring>, SaddleError> {
         let per_ratio = NODES_PER_RATIO * self.period / self.crossover;
         let per_radian = 0.5 * self.period * self.slowest / LONGEST_LINK;
         let mut count = FEWEST_NODES.max(per_ratio.max(per_radian).ceil() as usize);
-        let (mut nodes, mut spread) = self.ring(clock, count)?;
+        let (mut nodes, mut spread) = self.ring(motion, count)?;
         for _ in 0..=NODE_DOUBLINGS {
             // Few nodes can step over the place where the energy changes.
             count *= 2;
-            let (finer, next) = self.ring(clock, count)?;
+            let (finer, next) = self.ring(motion, count)?;
             if spread.max(next) <= DEFAULT_SPREAD {
                 return Ok(Some((nodes, spread)));
             }
@@ -772,13 +796,13 @@ impl Chart {
         Ok(None)
     }
 
-    /// A reflected ring of `count` nodes on the motion of `clock`.
-    fn ring(&self, clock: &Clock, count: usize) -> Result<Ring, SaddleError> {
+    /// A reflected ring of `count` nodes on `motion`.
+    fn ring(&self, motion: Motion<'_>, count: usize) -> Result<Ring, SaddleError> {
         let step = self.period / (2.0 * count as f64);
         let mut nodes = Vec::with_capacity(count);
         let mut energies = Vec::with_capacity(count);
         for j in 0..count {
-            let (point, energy) = clock.at(step * (j as f64 + 0.5))?;
+            let (point, energy) = motion(step * (j as f64 + 0.5))?;
             nodes.push(&point + &self.origin);
             energies.push(energy);
         }
@@ -804,7 +828,60 @@ impl Chart {
             self.period,
             self.rounding(),
         )?;
-        let following = self.following(&clock)?;
+        let start = self.on_motion(&|time| clock.at(time), options)?;
+        let matching = clock.record(&shifted, &geodesic.path, &geodesic.native, self.rounding())?;
+        Ok(ThermalInstantonStart {
+            matching: Some(matching),
+            geodesic: Some(geodesic.clone()),
+            ..start
+        })
+    }
+
+    /// The start on a small oscillation about the saddle, or none when no such
+    /// orbit has the period.
+    fn about_saddle<S: PathSurface + ?Sized>(
+        &self,
+        surface: &S,
+        options: &ThermalStartOptions,
+    ) -> Result<Option<ThermalInstantonStart>, SaddleError> {
+        let (curvatures, modes) = exact_eigh(self.saddle_hessian.view())?;
+        let saddle = Saddle::new(&self.saddle - &self.origin, curvatures, modes);
+        let Some(motion) = saddle.oscillation(self.period, &self.shifted(surface))? else {
+            return Ok(None);
+        };
+        let motion = |time| Ok(motion.at(time));
+        match self.following(&motion)? {
+            Some(_) => self.on_motion(&motion, options).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// The error of a geodesic without a start, where an oscillation about the
+    /// saddle was tried as well.
+    fn neither(&self, error: SaddleError) -> SaddleError {
+        let ratio = self.period / self.crossover;
+        if ratio > LONGEST {
+            return error;
+        }
+        let also = |text| {
+            format!(
+                "{text}. At {ratio:.3} times the crossover period, no small oscillation about the saddle gives a start either"
+            )
+        };
+        match error {
+            SaddleError::Invalid(text) => SaddleError::Invalid(also(text)),
+            SaddleError::Solver(text) => SaddleError::Solver(also(text)),
+            error => error,
+        }
+    }
+
+    /// The start with its nodes on `motion`.
+    fn on_motion(
+        &self,
+        motion: Motion<'_>,
+        options: &ThermalStartOptions,
+    ) -> Result<ThermalInstantonStart, SaddleError> {
+        let following = self.following(motion)?;
         let enough_nodes = following.as_ref().map(|(nodes, _)| nodes.len());
         let (nodes, energy_spread) = match (options.ring_nodes, following) {
             (0, Some(ring)) => ring,
@@ -814,9 +891,8 @@ impl Chart {
                     1 << NODE_DOUBLINGS
                 )));
             }
-            (asked, _) => self.ring(&clock, asked)?,
+            (asked, _) => self.ring(motion, asked)?,
         };
-        let matching = clock.record(&shifted, &geodesic.path, &geodesic.native, self.rounding())?;
         Ok(ThermalInstantonStart {
             nodes,
             enough_nodes,
@@ -825,8 +901,8 @@ impl Chart {
             reduced_planck: self.reduced_planck,
             closure: RingClosure::Reflected,
             radius: self.radius,
-            matching,
-            geodesic: geodesic.clone(),
+            matching: None,
+            geodesic: None,
             origin: self.origin.clone(),
             basis: eye(self.origin.len()),
         })

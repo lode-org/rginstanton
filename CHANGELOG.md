@@ -20,6 +20,9 @@ Its version is 0.10.0 and not 0.9.2, because `log_rate` of `RingRate` and `ArcRa
 - `ThermalJacobiPeriod::inner_turning_point`, where the motion turns beside the minimum.
 - `ThermalInstantonStart::enough_nodes`, the number of nodes that follow the motion. A search from a ring with fewer nodes may find no orbit. Its `energy_spread` is the change of the energy along the nodes, over the height that they climb, without the small motion of held coordinates.
 - `ThermalInstantonStart::origin` and `basis` place the geodesic of the start: its point `x` is `origin + basis . x`.
+- `thermal_instanton_start` has a start near the crossover temperature. It returned the error "Thermal period is too short for this harmonic-cut branch" there, because no motion that comes near the minimum has such a period. The start is now a small oscillation about the saddle, where the geodesic gives none and the temperature is above a third of the crossover temperature.
+  - On 453 model valleys at 1.02 to 3 times the crossover period, 2059 of 2350 runs that ended in an error now lead to an orbit with one unstable direction. The starts that worked before are the same.
+  - Where no small orbit exists, as in most valleys that bend strongly just below the crossover temperature, it is still an error, which says so.
 
 ### Changed
 
@@ -33,6 +36,7 @@ Its version is 0.10.0 and not 0.9.2, because `log_rate` of `RingRate` and `ArcRa
   - Of 880 stationary rings on model wells that passed as orbits, 57 had a rate that was wrong by more than a factor of 2. Now 871 have an error of `ln k` of at most 0.095, within the stated one, and 9 are refused.
   - `ring_response` gives the derivatives of `mesh_log_rate`.
 - `thermal_instanton_start` takes more nodes at a low temperature by default: 32 down to a fifth of the crossover temperature, and 6.4 times the ratio of the two temperatures below it. A `ThermalStartOptions::ring_nodes` of 0, the new default, stands for this number.
+- `ThermalInstantonStart::geodesic` and `matching` are an `Option`. They are `None` where the start is an oscillation about the saddle.
 - `thermal_instanton_start` takes 37 to 183 calls and no Hessian on the wells of its guide, where it took 250 to 310 calls and two or three Hessians for each image. In straight valleys between a light and a heavy coordinate, with mass ratios from 1 to 1836, half of the starts take fewer than 200 calls. It estimates the curvature along the path from the gradients it has and the Hessians at the minimum and the saddle.
 - `thermal_instanton_start` refuses a `ring_nodes` that is too small to follow the motion, with the number that it takes. By default it takes more nodes in valleys that bend toward a heavy coordinate and where a light coordinate crosses fast.
 - The rules `GaussLegendre` and `GaussJacobi` of `TurningQuadratureRule` take their nodes and weights from the pure-Rust module `rules` of `gauss-jacobi-quad` 0.6.1, which rounds each number once. On two model barriers with 4 to 512 nodes, the actions and periods from them change by at most 1.3e-15, and the Goswami factors by at most 8e-14. The default rule keeps all its digits.
