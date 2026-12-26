@@ -155,7 +155,7 @@ fn the_recorded_period_is_that_of_the_orbit_at_the_recorded_energy() {
     ] {
         for &multiple in multiples {
             let what = format!("{well:?} at {multiple}");
-            let motion = well.start(multiple).unwrap().matching;
+            let motion = well.start(multiple).unwrap().matching.unwrap();
             let exact = well.elliptic_period(motion.energy);
             assert_close(motion.period, exact, 1e-5, &what);
             assert!(motion.period_residual.abs() <= 1e-12 * exact, "{what}");
@@ -173,7 +173,7 @@ fn both_turning_points_lie_on_the_recorded_energy() {
         (Well::Double { tilt: 0.0 }, 5.0),
     ] {
         let what = format!("{well:?} at {multiple}");
-        let motion = well.start(multiple).unwrap().matching;
+        let motion = well.start(multiple).unwrap().matching.unwrap();
         let origin = well.ends().0;
         for turning in [&motion.inner_turning_point, &motion.outer_turning_point] {
             let energy = well.at(origin + turning[0])[0];
@@ -190,7 +190,7 @@ fn a_tilted_double_well_has_the_period_of_its_orbit() {
         for multiple in [2.5, 5.0] {
             let what = format!("tilt {tilt} at {multiple}");
             let well = Well::Double { tilt };
-            let motion = well.start(multiple).unwrap().matching;
+            let motion = well.start(multiple).unwrap().matching.unwrap();
             assert_close(
                 motion.period,
                 well.summed_period(motion.energy),
@@ -209,7 +209,7 @@ fn the_nodes_are_the_places_of_the_motion_at_their_times() {
     let start = well.start(2.0).unwrap();
     let per_link = 200;
     let step = start.period / (4 * start.nodes.len() * per_link) as f64;
-    let (mut x, mut v) = (start.matching.outer_turning_point[0], 0.0);
+    let (mut x, mut v) = (start.matching.unwrap().outer_turning_point[0], 0.0);
     let force = |x: f64| well.at(x)[1];
     for (j, node) in start.nodes.iter().enumerate() {
         for _ in 0..if j == 0 { per_link } else { 2 * per_link } {
@@ -338,7 +338,7 @@ fn a_valley_across_a_light_and_a_heavy_mass_has_a_start() {
             let (energy, slope) = valley.eval(last.view()).unwrap();
             let from_turning = 0.5 * period / (2.0 * nodes as f64);
             let energy = energy - 0.5 * from_turning.powi(2) * slope.dot(&slope);
-            let apart = (start.matching.energy / energy).ln() / squares[0].sqrt();
+            let apart = (start.matching.as_ref().unwrap().energy / energy).ln() / squares[0].sqrt();
             assert!(
                 apart.abs() <= 5e-3 * period,
                 "{mass} at {multiple}: {apart}"

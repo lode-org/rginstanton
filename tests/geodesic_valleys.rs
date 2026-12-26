@@ -352,7 +352,10 @@ fn a_coordinate_slower_than_the_period_is_held() {
         let mean = forces.iter().sum::<f64>() / forces.len() as f64;
         let largest = forces.iter().fold(0.0_f64, |a, force| a.max(force.abs()));
         assert!(mean.abs() < 0.02 * largest, "{mean} of {largest}");
-        let turning = start.basis.dot(&start.matching.outer_turning_point) + &start.origin;
+        let turning = start
+            .basis
+            .dot(&start.matching.as_ref().unwrap().outer_turning_point)
+            + &start.origin;
         assert!((turning[0] - start.nodes[0][0]).abs() < 0.05);
         valley.orbit(&start);
     }
@@ -450,9 +453,9 @@ fn a_geodesic_does_not_cross_the_walls() {
     for (bend, stiffness) in [(3.0, 4.0), (2.0, 16.0), (3.0, 16.0)] {
         let valley = Valley::new(Shape::Parabola { stiffness, bend }, 100.0);
         let start = valley.start(5.0, &ThermalStartOptions::default()).unwrap();
-        assert!(start.geodesic.path.len() > 17);
+        assert!(start.geodesic.as_ref().unwrap().path.len() > 17);
         let action = valley.orbit(&start);
-        let gap = start.matching.abbreviated_action / action - 1.0;
+        let gap = start.matching.unwrap().abbreviated_action / action - 1.0;
         assert!(gap.abs() < 0.005, "{bend} {stiffness}: {gap}");
     }
 }
@@ -469,13 +472,129 @@ fn mesh_weights_follow_every_refinement() {
     let mut weighted = options.clone();
     weighted.geodesic.mesh_weights = vec![1.0; 4];
     let start = valley.start(5.0, &weighted).unwrap();
-    assert!(
-        start.geodesic.path.len() >= 17,
-        "{}",
-        start.geodesic.path.len()
-    );
     let plain = valley.start(5.0, &options).unwrap();
-    assert_eq!(start.geodesic.path.len(), plain.geodesic.path.len());
-    let [weighted, plain] = [start, plain].map(|start| start.matching.abbreviated_action);
+    let images = [&start, &plain].map(|start| start.geodesic.as_ref().unwrap().path.len());
+    assert!(images[0] >= 17 && images[0] == images[1], "{images:?}");
+    let [weighted, plain] = [start, plain].map(|start| start.matching.unwrap().abbreviated_action);
     assert!((weighted / plain - 1.0).abs() < 1e-6);
+}
+
+/// No motion along the geodesic is this short. The orbit is a small
+/// oscillation about the saddle, whose action is below that of the saddle at
+/// rest and grows with the period.
+#[test]
+fn a_period_near_the_crossover_starts_at_the_saddle() {
+    let options = ThermalStartOptions::default();
+    for degrees in [10.0, 30.0, 45.0] {
+        for mass in [1.0, 4.0, 12.0] {
+            let shape = Shape::Straight {
+                stiffness: 1.0,
+                degrees,
+            };
+            let mut last = 0.0;
+            for multiple in [1.02, 1.1, 1.25, 1.5] {
+                let valley = Valley::new(shape, mass);
+                let start = valley.start(multiple, &options).unwrap();
+                assert!(start.geodesic.is_none() && start.matching.is_none());
+                assert!(valley.cost() <= 850, "{shape:?} {mass}: {}", valley.cost());
+                assert!(start.energy_spread < 0.1, "{}", start.energy_spread);
+                let action = valley.orbit(&start);
+                let at_rest = start.period * valley.ends().1.energy;
+                assert!(last < action && action < at_rest, "{shape:?} {mass}");
+                last = action;
+            }
+        }
+    }
+}
+
+/// Between equal masses the turned valley has the orbit of the straight one.
+#[test]
+fn an_oscillation_about_the_saddle_does_not_depend_on_the_axes() {
+    let options = ThermalStartOptions::default();
+    let actions = [0.0, 25.0, 70.0].map(|degrees| {
+        let shape = Shape::Straight {
+            stiffness: 1.0,
+            degrees,
+        };
+        let valley = Valley::new(shape, 1.0);
+        valley.orbit(&valley.start(1.3, &options).unwrap())
+    });
+    for action in actions {
+        assert!((action / actions[0] - 1.0).abs() < 1e-10, "{actions:?}");
+    }
+}
+
+/// The action of this valley falls with the amplitude at the crossover, so no
+/// orbit grows out of the saddle.
+#[test]
+fn a_valley_without_a_small_orbit_is_refused() {
+    let shape = Shape::Parabola {
+        stiffness: 4.0,
+        bend: 2.0,
+    };
+    let refused = Valley::new(shape, 100.0)
+        .start(1.02, &ThermalStartOptions::default())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("At 1.020 times the crossover period, no small oscillation"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn an_oscillation_about_the_saddle_takes_the_nodes_asked_for() {
+    let shape = Shape::Straight {
+        stiffness: 1.0,
+        degrees: 45.0,
+    };
+    let valley = Valley::new(shape, 12.0);
+    let options = ThermalStartOptions::default();
+    let start = valley
+        .start(1.25, &options.clone().with_ring_nodes(50))
+        .unwrap();
+    assert_eq!((start.nodes.len(), start.enough_nodes), (50, Some(32)));
+    valley.orbit(&start);
+    let bounded = valley.start(1.25, &options.with_proposal_radius(1.0));
+    assert!(bounded.is_err());
+}
+
+/// A valley whose gradients are per angstrom where its positions are in bohr.
+struct Scaled(Valley, f64);
+
+impl PointSurface for Scaled {
+    fn eval(&self, q: ArrayView1<'_, f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let (energy, gradient) = self.0.at(q);
+        Ok((energy, gradient * self.1))
+    }
+}
+
+impl PathSurface for Scaled {
+    fn search_hessians(&self, q: ArrayView2<'_, f64>) -> Result<Vec<Array2<f64>>, SaddleError> {
+        Ok(q.rows()
+            .into_iter()
+            .map(|row| self.0.hessian(row) * self.1)
+            .collect())
+    }
+}
+
+/// Near the crossover the height of a ring says little about its energies, so
+/// their change is compared with their range.
+#[test]
+fn an_oscillation_with_forces_in_a_wrong_unit_is_refused() {
+    let shape = Shape::Straight {
+        stiffness: 1.0,
+        degrees: 45.0,
+    };
+    for factor in [0.529_177, 1.889_726, 27.2114] {
+        let valley = Valley::new(shape, 12.0);
+        let (mut minimum, mut saddle) = valley.ends();
+        minimum.hessian *= factor;
+        saddle.hessian *= factor;
+        let period = 1.02 * crossover(&saddle);
+        let options = ThermalStartOptions::default();
+        let surface = Scaled(valley, factor);
+        let start = thermal_instanton_start(&minimum, &saddle, period, 1.0, &surface, &options);
+        assert!(start.is_err(), "{factor}");
+    }
 }
