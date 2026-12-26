@@ -22,6 +22,12 @@ Boltzmann constant. In particular, use eV and Å with the constants
 appropriate to an amu/eV/Å mass-weighted path when driving an atomistic
 potential in those units.
 
+Python =rginstanton.con.ConBand= holds a band from CON frames. Its fields
+=positions=, =atom_masses= and =atomic_numbers= belong to the atoms that move,
+and =frozen_atomic_numbers= and =frozen_positions= to the fixed ones.
+=ConBand.surface= leaves the fixed atoms out of a surface of all atoms, and
+=ConBand.path_frames= returns one frame per image of a path.
+
 * Path construction and convergence
 
 | Rust entry point | Purpose |

@@ -220,6 +220,63 @@ optimized path and leaves the rate unavailable. The callback receives
 no rate geometries. A nonempty =result_cache= is passed to the provider
 through the caller's =configure_cache(path)= function.
 
+* Read a band from a CON file
+
+=rginstanton.con= takes a band from the frames of a CON file and puts the
+optimized path back into frames. The extra =con= installs
+[[https://github.com/lode-org/readcon-core][readcon]] and [[https://github.com/lode-org/readcon-db][readcon-db]]:
+
+#+begin_src sh
+uv pip install --python .venv/bin/python 'rginstanton[con,rgpot]'
+#+end_src
+
+An atom that the file marks as fixed keeps its place. The solver gets the
+other atoms with their masses, and =band.surface= makes their surface from
+the one of all atoms:
+
+#+begin_src python
+import readcon
+from rgpot.ase import RgpotCalculator
+from rginstanton import lineb_solve_from_ini
+from rginstanton.con import ConBand
+from rginstanton.rgpot import rgpot_surface
+
+band = ConBand.from_frames(readcon.read_con("neb.con"))
+atoms = band.frames[0].to_ase()
+surface = band.surface(rgpot_surface(atoms, RgpotCalculator("lj")))
+path = lineb_solve_from_ini(
+    surface, band.positions, band.atom_masses, settings, batch_surface=True
+)
+energies, gradients = surface(path.positions)
+frames = band.path_frames(path.positions, energies, gradients)
+readcon.write_con("lineb.con", frames)
+#+end_src
+
+Here =settings= is the INI text of the previous section with an energy of this
+surface. The images may list their atoms in different orders, since the atom
+ids of the file match them. A file in other units than Å, eV and amu is
+refused, and so is an atom that is fixed along some axes only.
+
+The file is a band like that of a nudged elastic band calculation, so the same
+programs read it. This one plots its energy profile:
+
+#+begin_src sh
+uvx rgpycrumbs eon plt-neb --source traj --input-traj lineb.con -o lineb.png
+#+end_src
+
+To collect the paths of many energies in one place, append each to a corpus
+as one trajectory:
+
+#+begin_src python
+from readcon_db import ConCorpus
+
+corpus = ConCorpus("paths.db")
+corpus.append_trajectory_frames(1, frames, source="lineb")
+corpus.set_trajectory_metadata(
+    1, {"action": path.action, "temperature": path.temperature}
+)
+#+end_src
+
 * Fit an LI band proposal with GPRidge
 
 Install the GPRidge C library, headers and pkg-config file. Build the optional

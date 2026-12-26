@@ -7,7 +7,7 @@ Report a security problem as [SECURITY.md](SECURITY.md) describes, not in a publ
 
 ```sh
 cargo test --locked --release --features capi,rgpot
-python -m pytest -q tests/python tests/rgconf
+python -m pytest -q tests/python tests/rgconf tests/con
 ```
 
 ## Send a change
