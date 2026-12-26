@@ -342,8 +342,15 @@ impl<'a> CyclicChain<'a> {
         closing += &leaving.a;
         // The links have the unit of an inverse time and the constraints have
         // none, so the constraints take the size of the links in the border. A
-        // power of two leaves their digits as they are.
-        let size = magnitude(&leaving.a).max(magnitude(&leaving.l));
+        // power of two leaves their digits as they are. The softer end sets
+        // that size. The stiffer end would square into the correction from the
+        // interior, and the border would no longer resolve.
+        let end = |link: &GaussianSegment| {
+            magnitude(&link.a)
+                .max(magnitude(&link.l))
+                .max(magnitude(link.right_endpoint()))
+        };
+        let size = end(leaving).min(end(arriving));
         let scale = size.log2().round().exp2();
         if !(scale.is_finite() && scale > 0.0) {
             return Err(SaddleError::Invalid(
@@ -876,6 +883,32 @@ mod tests {
             assert!(close(shift, 2.0 * f64::ln(unit), 1e-12));
             assert!(magnitude(&(&moved / unit - &values)) < 1e-13);
             assert!(magnitude(&(&held - &multipliers)) < 1e-12);
+        }
+    }
+
+    /// The chain opens on the first node. A link there that is far shorter
+    /// than the one that arrives has much larger blocks, and the constraint
+    /// scale has to follow the softer end.
+    #[test]
+    fn a_short_opening_link_keeps_its_determinant() {
+        let hessian = array![[1.5]];
+        let mut normals = Array2::<f64>::zeros((4, 1));
+        for i in 0..4 {
+            normals[(i, 0)] = if i % 2 == 0 { 0.5 } else { -0.5 };
+        }
+        for durations in [
+            [1e-8, 0.4, 0.3, 0.5],
+            [0.4, 0.3, 0.5, 1e-8],
+            [0.4, 1e-8, 0.3, 0.5],
+        ] {
+            let segments = links(&vec![hessian.clone(); 4], &durations);
+            let chain = CyclicChain::new(&segments, None, Some(normals.view())).unwrap();
+            let (values, _) = exact_eigh(bordered(&dense(&chain), &normals).view()).unwrap();
+            let expected = values.iter().map(|v| v.abs().ln()).sum::<f64>()
+                - segments.iter().map(|link| link.log_det_l).sum::<f64>();
+            let found = chain.determinant();
+            assert_eq!(found.inertia.zero, 0);
+            assert!(close(found.log_abs_det.unwrap(), expected, 1e-8));
         }
     }
 
