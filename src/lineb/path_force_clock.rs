@@ -4,7 +4,7 @@ use super::*;
 use crate::lineb::{LinebTurning, force_scale};
 
 /// Integrate the action and the shape on the Simpson grid of both clocks, and
-/// refuse forces that do not match the energies there.
+/// refuse forces that do not match the energies along the path.
 pub(in crate::lineb) fn action_only<S: PointSurface>(
     surface: &S,
     masses: &Masses,
@@ -66,8 +66,8 @@ fn refuse_wrong_scale<S: PointSurface>(
 }
 
 /// [`force_scale::force_scale`] with the work along the spline. The panels of
-/// each chord are halved until two estimates agree on the distance from 1, and `None` stands for a
-/// spline where they do not.
+/// each chord are halved until two estimates agree on the distance from 1.
+/// `None` stands for a spline where they do not, or for one without a barrier.
 pub(in crate::lineb) fn force_scale_along<S: PointSurface>(
     surface: &S,
     masses: &Masses,
