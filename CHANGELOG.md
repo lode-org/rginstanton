@@ -18,7 +18,7 @@ Its version is 0.10.0 and not 0.9.2, because `log_rate` of `RingRate` and `ArcRa
 - `MetastableWell::require_orbit` refuses a ring that is no orbit of the surface, and `require_orbit` does so for the energies and momenta of any path. `RingRate` and `ArcRate` have the field `energy_spread`.
 - `RingRate` and `ArcRate` have the fields `log_rate_error`, how far `log_rate` may be off by the length of the links, and `mesh_log_rate`, the rate of the links alone that `log_rate` was before.
 - `ThermalJacobiPeriod::inner_turning_point`, where the motion turns beside the minimum.
-- `ThermalInstantonStart::enough_nodes`, the number of nodes that follow the motion. A search from a ring with fewer nodes may find no orbit. Its `energy_spread` is the change of the energy along the nodes, over the height that they climb.
+- `ThermalInstantonStart::enough_nodes`, the number of nodes that follow the motion. A search from a ring with fewer nodes may find no orbit. Its `energy_spread` is the change of the energy along the nodes, over the height that they climb, without the small motion of held coordinates.
 - `ThermalInstantonStart::origin` and `basis` place the geodesic of the start: its point `x` is `origin + basis . x`.
 
 ### Changed
