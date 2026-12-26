@@ -24,7 +24,7 @@ use std::borrow::Cow;
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, s};
 use rgsafemath_core::ndarray_ext::gemm_dot2_nd;
-use rgsafemath_core::{blue_norm2, exact_dot_f64, exact_sum_f64, ln_certified};
+use rgsafemath_core::{blue_norm2, ln_certified, repro_dot, repro_sum};
 
 use crate::error::SaddleError;
 use crate::exact_eigh;
@@ -198,8 +198,8 @@ impl SegmentChain {
         let dimension = require_links(segments)?;
         let log_det_l_terms: Vec<_> = segments.iter().map(|link| link.log_det_l).collect();
         let duration_terms: Vec<_> = segments.iter().map(|link| link.duration).collect();
-        let log_det_l = exact_sum_f64(&log_det_l_terms);
-        let duration = exact_sum_f64(&duration_terms);
+        let log_det_l = repro_sum(&log_det_l_terms);
+        let duration = repro_sum(&duration_terms);
         let mut pivots: Vec<Pivot> = Vec::with_capacity(segments.len().saturating_sub(1));
         let mut scales = Vec::with_capacity(segments.len().saturating_sub(1));
         let mut off_diagonal = Vec::new();
@@ -252,7 +252,7 @@ impl SegmentChain {
                 off_diagonal.push(-&segments[i + 1].l);
             }
         }
-        let log_abs_det_k = exact_sum_f64(&log_abs_det_k_terms);
+        let log_abs_det_k = repro_sum(&log_abs_det_k_terms);
         if !(duration.is_finite() && log_det_l.is_finite() && log_abs_det_k.is_finite()) {
             return Err(SaddleError::NonFinite("composed determinant"));
         }
@@ -429,13 +429,13 @@ impl SegmentChain {
             Some(slice) => Cow::Borrowed(slice),
             None => Cow::Owned(inverse.iter().copied().collect()),
         };
-        let quadratic = exact_dot_f64(&normal_buf, &inverse_buf);
+        let quadratic = repro_dot(&normal_buf, &inverse_buf);
         let abs_terms: Vec<f64> = normal_buf
             .iter()
             .zip(inverse_buf.iter())
             .map(|(&a, &b)| (a * b).abs())
             .collect();
-        let absolute = exact_sum_f64(&abs_terms);
+        let absolute = repro_sum(&abs_terms);
         if !quadratic.is_finite() {
             return Err(SaddleError::NonFinite("restriction quadratic"));
         }

@@ -13,8 +13,8 @@
 use crate::error::SaddleError;
 use crate::lineb::LinebPath;
 use rgsafemath_core::{
-    asinh_certified, exact_sum_f64, exp_certified, ln_certified, log_add_exp_certified,
-    log_sinh_positive, log1mexp, pow_certified, sin_certified, sincospi_certified, sinpi_certified,
+    asinh_certified, exp_certified, ln_certified, log_add_exp_certified, log_sinh_positive,
+    log1mexp, pow_certified, repro_sum, sin_certified, sincospi_certified, sinpi_certified,
 };
 
 /// Exact two-moment Abel–Dunham sextic perturbation ratio canceling `(17 a_4² + 20 a_6)`:
@@ -95,7 +95,7 @@ fn gauss_jacobi_chebyshev_nodes_weights(n: usize) -> Result<(Vec<f64>, Vec<f64>)
 /// `s(ϑ) = ½(s_L + s_R) − ½(s_R − s_L) cos ϑ`, `ds = ½(s_R − s_L) sin ϑ dϑ`,
 /// which analytically cancels the `1/√(V − E) ∝ 1/sin ϑ` turning-point singularity
 /// and yields geometric (`O(e^{−2ρ M})`) convergence for all moments at zero extra
-/// potential evaluations, with exact IEEE-754 summation via [`rgsafemath_core::exact_sum_f64`].
+/// potential evaluations, with exact IEEE-754 summation via [`rgsafemath_core::repro_sum`].
 pub fn desingularized_turning_quadrature(
     s_left: f64,
     s_right: f64,
@@ -115,7 +115,7 @@ pub fn desingularized_turning_quadrature(
 
 /// Evaluate `W(E)`, `τ_half(E)`, `I_3(E)`, and `I_5(E)` across a turning bracket
 /// `[s_left, s_right]` with an explicit [`TurningQuadratureRule`], accumulating
-/// all four Abel–WKB moments with [`rgsafemath_core::exact_sum_f64`].
+/// all four Abel–WKB moments with [`rgsafemath_core::repro_sum`].
 pub fn desingularized_turning_quadrature_with_rule(
     s_left: f64,
     s_right: f64,
@@ -220,10 +220,10 @@ pub fn desingularized_turning_quadrature_with_rule(
         }
     }
 
-    let w_sum = exact_sum_f64(&w_terms);
-    let tau_sum = exact_sum_f64(&tau_terms);
-    let i3_sum = exact_sum_f64(&i3_terms);
-    let i5_sum = exact_sum_f64(&i5_terms);
+    let w_sum = repro_sum(&w_terms);
+    let tau_sum = repro_sum(&tau_terms);
+    let i3_sum = repro_sum(&i3_terms);
+    let i5_sum = repro_sum(&i5_terms);
     Ok(TurningQuadrature {
         one_way_action: w_sum,
         bounce_action: 2.0 * w_sum,
@@ -288,9 +288,9 @@ fn deep_tunnelling_endpoint_tail_moments(
             }
         }
         (
-            exact_sum_f64(&tau_terms),
-            exact_sum_f64(&w_terms),
-            exact_sum_f64(&i3_terms),
+            repro_sum(&tau_terms),
+            repro_sum(&w_terms),
+            repro_sum(&i3_terms),
         )
     } else {
         let sx = x.sqrt();
@@ -535,11 +535,11 @@ fn factor(input: &GoswamiInput, path: Option<PathDefect>) -> Result<GoswamiFacto
         }
     }
 
-    let dw_tail_total = exact_sum_f64(&dw_tails);
-    let one_way_action_corr = exact_sum_f64(&[input.one_way_action, dw_tails[0], dw_tails[1]]);
+    let dw_tail_total = repro_sum(&dw_tails);
+    let one_way_action_corr = repro_sum(&[input.one_way_action, dw_tails[0], dw_tails[1]]);
     let bounce_action_raw = 2.0 * input.one_way_action;
     let bounce_action_corrected = 2.0 * one_way_action_corr;
-    let half_period_corrected = exact_sum_f64(&[input.half_period, dtau_tails[0], dtau_tails[1]]);
+    let half_period_corrected = repro_sum(&[input.half_period, dtau_tails[0], dtau_tails[1]]);
     let delta_e_top = input.barrier_energy - input.energy;
     let delta_e_reactant = input.energy - input.reactant_energy;
     let eps = (delta_e_top / delta_v_barrier).clamp(f64::EPSILON, 1.0);
@@ -571,7 +571,7 @@ fn factor(input: &GoswamiInput, path: Option<PathDefect>) -> Result<GoswamiFacto
                 "goswami_factor requires finite positive moment_i3 and action".into(),
             ));
         }
-        let i3_corr = exact_sum_f64(&[i3, di3_tails[0], di3_tails[1]]);
+        let i3_corr = repro_sum(&[i3, di3_tails[0], di3_tails[1]]);
         let eta2 = i3_corr / (3.0 * delta_e_top * one_way_action_corr);
         if !(eta2.is_finite() && eta2 > SHAPE_CONVEXITY_MIN && eta2 < SHAPE_CONVEXITY_MAX) {
             return Err(SaddleError::Invalid(format!(
@@ -617,7 +617,7 @@ fn factor(input: &GoswamiInput, path: Option<PathDefect>) -> Result<GoswamiFacto
                     -(std::f64::consts::PI * std::f64::consts::PI) / (d_eff + 2.0 * b0);
                 let cosh_tail = 2.0 * log_add_exp_certified(0.0, -d_eff);
                 let sinh_tail = if alpha_e <= 16.0 {
-                    exact_sum_f64(&[
+                    repro_sum(&[
                         2.0 * alpha_e,
                         -2.0 * log_sinh_alpha,
                         -2.0 * std::f64::consts::LN_2,
@@ -625,7 +625,7 @@ fn factor(input: &GoswamiInput, path: Option<PathDefect>) -> Result<GoswamiFacto
                 } else {
                     -2.0 * log1mexp(2.0 * alpha_e)
                 };
-                exact_sum_f64(&[d_minus_2b0, cosh_tail, sinh_tail])
+                repro_sum(&[d_minus_2b0, cosh_tail, sinh_tail])
             } else {
                 // Thin-barrier analytic continuation: cosh(½ √(4 b_0² − π²))
                 // becomes cos(½ √(π² − 4 b_0²)) when 4 b_0² < π². The sine of the
@@ -636,7 +636,7 @@ fn factor(input: &GoswamiInput, path: Option<PathDefect>) -> Result<GoswamiFacto
                         "thin-barrier Eckart continuation encountered non-positive cosine".into(),
                     ));
                 }
-                exact_sum_f64(&[
+                repro_sum(&[
                     2.0 * ln_certified(c),
                     -2.0 * log_sinh_alpha,
                     -s0_corr_over_hbar,
@@ -650,15 +650,15 @@ fn factor(input: &GoswamiInput, path: Option<PathDefect>) -> Result<GoswamiFacto
         0.0
     };
 
-    let sigma_eff = exact_sum_f64(&[s0_corr_over_hbar, delta_sigma_dunham]);
+    let sigma_eff = repro_sum(&[s0_corr_over_hbar, delta_sigma_dunham]);
     let tail_over_hbar = (2.0 * dw_tail_total) / input.hbar;
 
     let log_one_plus_exp = log_add_exp_certified(0.0, sigma_eff);
     let log_g = if sigma_eff >= 0.0 {
         let tail = log_add_exp_certified(0.0, -sigma_eff);
-        exact_sum_f64(&[-tail_over_hbar, -delta_sigma_dunham, -tail])
+        repro_sum(&[-tail_over_hbar, -delta_sigma_dunham, -tail])
     } else {
-        exact_sum_f64(&[s0_raw_over_hbar, -log_one_plus_exp])
+        repro_sum(&[s0_raw_over_hbar, -log_one_plus_exp])
     };
     let g = exp_certified(log_g);
     let transmission = exp_certified(-log_one_plus_exp);

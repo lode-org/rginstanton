@@ -43,7 +43,7 @@
 use ndarray::{Array1, Array2, ArrayView2, Axis, s};
 use rgmin::vecops::nrm2;
 use rgsafemath_core::ndarray_ext::gemm_dot2_nd;
-use rgsafemath_core::{exact_sum_f64, exp_certified, expm1_certified, ln_certified};
+use rgsafemath_core::{exp_certified, expm1_certified, ln_certified, repro_sum};
 
 use crate::arc_tail::{ArcQuadrature, ArcTailAction};
 use crate::cyclic_chain::require_normals;
@@ -378,7 +378,7 @@ impl<'a> HarmonicPathCorrection<'a> {
             constraint,
             vectors,
             values,
-            log_ratio: (unresolved == 0).then(|| exact_sum_f64(&logarithms)),
+            log_ratio: (unresolved == 0).then(|| repro_sum(&logarithms)),
             inertia: Inertia {
                 positive,
                 negative,
