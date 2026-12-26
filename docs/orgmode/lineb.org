@@ -127,7 +127,7 @@ To read an interior image's perpendicular action gradient in force units, take i
 - =turning_width= :: Multiplies the height of the highest starting image above =E= to set the momentum width. Default: 0.001, strictly between 0 and 1. Set from: Rust, Python, C.
 - =hbar= :: Enters the temperature. The path is unchanged. Default: 1, finite and > 0. Set from: Rust, Python, C.
 - =boltzmann= :: Boltzmann constant in that temperature. Default: 1, finite and > 0. Set from: Rust, Python, C.
-- =quadrature_pairs= :: Simpson pairs on each chord of the period integral. Default: 4, at least 1. Set from: Rust, Python, C.
+- =quadrature_pairs= :: Simpson pairs on each chord of the period integral. Default: 4, from 1 to 4096. Set from: Rust, Python, C.
 - =method= :: Default: FIRE 2.0 (=fire2=). Also =fire=, =lbfgs=, =bb= (Barzilai-Borwein), =quickmin=, =ode12r=, and =projected-verlet=. Set from: Rust =LinebConfig::with_method=, Python =method=, C ~rginstanton_lineb_solve_optimizer~ (~rginstanton_lineb_optimizer_t~).
 - =lbfgs_memory= :: Correction pairs kept by L-BFGS (at least 1). Default: 10. Set from: Rust =Method::lbfgs_with_memory=, Python =lbfgs_memory=, C ~rginstanton_lineb_optimizer_t.lbfgs_memory~.
 - =lbfgs_h0= :: Fixed initial inverse-Hessian scale for L-BFGS. Default: unset (Nocedal-Wright scaling). Set from: Rust =with_lbfgs_h0=, Python =lbfgs_h0=, C ~rginstanton_lineb_optimizer_t.lbfgs_h0~.
@@ -139,7 +139,7 @@ To read an interior image's perpendicular action gradient in force units, take i
 - =gradient_end_tangents= :: Unit mass-weighted endpoint tangents. On the default spline, not-a-knot ends apply only with at least four knots, and a three-image band has zero end curvature. Default: false. Set from: Rust.
 - =linear_seed= :: Straight line between the two energy crossings. Default: false. Set from: Rust continuation and =from_seed_with_interpolation=, Python, C ~RGINSTANTON_LINEB_LINEAR_SEED~.
 - =max_steps= :: A level still running at this count is an error. Default: 1000. Set from: Python argument, =Continuation::new=; Rust =run= takes the count.
-- =beads= :: =0= returns the path. Otherwise at least 2. Default: 0. Set from: Python, C.
+- =beads= :: =0= returns the path. Otherwise from 2 to 65536. Default: 0. Set from: Python, C.
 - =molecular= :: False expands each atom mass to three coordinates. Default: false. Set from: Python. C uses 0, 1 or 2.
 - =adjacent_alignment= :: Fit each image of a molecule to the preceding aligned image, not to the first image. Default: true for a molecule. Set from: Python; Rust =Masses::with_adjacent_alignment=. C has no default: ~molecular~ 2 selects this fit and 1 the fit to the first image.
 - =return_orbit= :: Keep bead positions and gradients. Default: false. Set from: Python, Rust =hqtst_rate_with_orbit=, C ~rginstanton_lineb_solve_counted_orbit~.
@@ -263,7 +263,7 @@ Here $Q_{\mathrm{vib},r}^{(P)}$ is the finite-bead harmonic partition function o
 * Troubleshooting
 An unconverged search returns ~RGINSTANTON_STALLED~ in C and raises that status in Python, after writing the last images. ~rginstanton_last_error()~ on the calling thread reports the force residuals and the tolerances when the iteration budget is exhausted. Raise =max_steps= or loosen the two tolerances and run again from the same seed. A stiff action needs a smaller =time_step= than 0.1.
 
-The band needs at least three images and one mass per coordinate. =Masses::molecule= needs at least two atoms. =beads= is 0 for the path, or at least 2 for the rate. =turning_width= lies strictly between zero and one. =spring=, =time_step=, =hbar= and =boltzmann= are finite and positive. =opt_tol=, =perp_tol= and =max_move= are finite and non-negative. A vanishing endpoint force has no equipotential direction, and the step returns that error.
+The band needs at least three images and one mass per coordinate. =Masses::molecule= needs at least two atoms. =beads= is 0 for the path, or from 2 to 65536 for the rate. A smaller ring can still need too much memory: the rate from bead Hessians keeps =(3 N beads)^2= numbers, and so does the one from image Hessians where its elimination bead by bead is ill-conditioned. Before it starts, it asks for that memory and ends with an error if there is not enough. =turning_width= lies strictly between zero and one. =spring=, =time_step=, =hbar= and =boltzmann= are finite and positive. =opt_tol=, =perp_tol= and =max_move= are finite and non-negative. A vanishing endpoint force has no equipotential direction, and the step returns that error.
 
 The error =the forces do not match the energies= gives the work of the forces along the path over the change of the energy. Callbacks return the gradient in the units of the energies and positions, and the ratio is then 1. It is 27.2 for a gradient in eV with energies in hartree, 1.89 for one per angstrom with positions in bohr, 0.53 for the reverse, and -1 for forces in place of the gradient. A ratio off by more than 0.2 ends the run, because the rate would be wrong. Errors of a few 1e-4 hartree/bohr in the forces pass.
 

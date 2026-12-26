@@ -14,7 +14,7 @@ use super::{
 use crate::error::SaddleError;
 use crate::lineb::hqtst_rate_interpolated_hessian_observed;
 use crate::lineb::{
-    LinebConfig, LinebSession, LinebStatus, Masses, hqtst_rate, hqtst_rate_with_orbit,
+    LinebConfig, LinebSession, LinebStatus, Masses, check_beads, hqtst_rate, hqtst_rate_with_orbit,
 };
 use crate::{BandSurface, PointSurface};
 
@@ -1257,6 +1257,11 @@ unsafe fn solve_inner(
             "bead count exceeds addressable memory",
         );
     };
+    if beads_usize > 0
+        && let Err(err) = check_beads(beads_usize)
+    {
+        return fail(&err);
+    }
     let dof = match n_atoms_usize.checked_mul(3) {
         Some(dof) => dof,
         None => {
@@ -1627,6 +1632,15 @@ pub unsafe extern "C" fn rginstanton_lineb_rate_from_hessians(
     ) else {
         return reject(RGINSTANTON_SHAPE, "dimension exceeds addressable memory");
     };
+    if let Err(err) = check_beads(n_beads) {
+        return fail(&err);
+    }
+    if n_sup > n_img {
+        return reject(
+            RGINSTANTON_INVALID_PARAMETER,
+            "there cannot be more support indices than images",
+        );
+    }
     let Some(dof) = n_at.checked_mul(3) else {
         return reject(RGINSTANTON_SHAPE, "dof overflow");
     };
@@ -1639,6 +1653,12 @@ pub unsafe extern "C" fn rginstanton_lineb_rate_from_hessians(
     let Some(n_h) = n_sup.checked_mul(h_stride) else {
         return reject(RGINSTANTON_SHAPE, "Hessian buffer overflow");
     };
+    if std::alloc::Layout::array::<f64>(n_pos.max(n_h)).is_err() {
+        return reject(
+            RGINSTANTON_SHAPE,
+            "positions or Hessians exceed addressable memory",
+        );
+    }
 
     let cfg = unsafe { &*cfg };
     let pos_slice = unsafe { slice::from_raw_parts(positions, n_pos) };
