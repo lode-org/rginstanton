@@ -1,9 +1,12 @@
 //! Which forces move the images of a fixed-energy band.
 
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
+use ndarray::{Array1, Array2, ArrayRef1, ArrayView1, ArrayView2, Zip};
 pub(super) use rgmin::vecops::nrm2 as norm;
 
-use super::{LineNebConfig, MeasuredBand, evaluate, improved_tangent, max_abs, segments, upwind};
+use super::{
+    LineNebConfig, MeasuredBand, evaluate, improved_tangent, max_abs, normalize_tangent, segments,
+    upwind_weights,
+};
 use crate::SaddleError;
 use crate::mass_metric::{MassMetric, MetricCovector};
 
@@ -152,7 +155,7 @@ impl LineNebRule {
         &self,
         q: ArrayView2<'_, f64>,
         energies: ArrayView1<'_, f64>,
-        links: &[Array1<f64>],
+        links: ArrayView2<'_, f64>,
     ) -> Result<Array2<f64>, SaddleError> {
         if let Some(controls) = self.smoothed() {
             return nonoscillatory_tangents(q, energies, controls.tangent_order);
@@ -160,7 +163,7 @@ impl LineNebRule {
         let mut tangents = Array2::zeros(q.raw_dim());
         for j in 1..q.nrows() - 1 {
             let tangent = if *self == Self::EqualArc {
-                bisector(&links[j - 1], &links[j])?
+                bisector(&links.row(j - 1), &links.row(j))?
             } else {
                 improved_tangent(
                     q.row(j - 1),
@@ -178,7 +181,7 @@ impl LineNebRule {
 }
 
 /// Unit vector halfway between two unit vectors.
-fn bisector(left: &Array1<f64>, right: &Array1<f64>) -> Result<Array1<f64>, SaddleError> {
+fn bisector(left: &ArrayRef1<f64>, right: &ArrayRef1<f64>) -> Result<Array1<f64>, SaddleError> {
     // The sum of two opposite links is rounding error, not a direction.
     const FOLDED: f64 = 1.0e-12;
     let sum = left + right;
@@ -262,16 +265,20 @@ pub fn nonoscillatory_tangents(
     for l in 1..=order {
         let lower = &differences[l - 1];
         let mut next = Array2::zeros((images - l, path.ncols()));
-        for (i, mut row) in next.rows_mut().into_iter().enumerate() {
-            row.assign(&((&lower.row(i + 1) - &lower.row(i)) / (arc[i + l] - arc[i])));
+        for (i, row) in next.rows_mut().into_iter().enumerate() {
+            let span = arc[i + l] - arc[i];
+            Zip::from(row)
+                .and(lower.row(i + 1))
+                .and(lower.row(i))
+                .for_each(|next, &after, &before| *next = (after - before) / span);
         }
         differences.push(next);
     }
     // Derivative of the polynomial of `link` at its image `at`. A Newton term
     // of degree l vanishes at the l images before it, `at` among them, so only
     // the factor that is zero there is differentiated.
-    let slope = |link: usize, at: usize| {
-        let mut slope = differences[1].row(link).to_owned();
+    let differentiate = |slope: &mut Array1<f64>, link: usize, at: usize| {
+        slope.assign(&differences[1].row(link));
         let mut first = link;
         for (l, candidates) in differences.iter().enumerate().skip(2) {
             let factor: f64 = (first..first + l)
@@ -284,25 +291,26 @@ pub fn nonoscillatory_tangents(
             first -= usize::from(leftwards);
             slope.scaled_add(factor, &candidates.row(first));
         }
-        slope
     };
     let last = images - 1;
+    let mut slope = Array1::zeros(path.ncols());
     let mut tangents = Array2::zeros(path.raw_dim());
-    for j in 0..images {
-        let tangent = if j == 0 || j == last {
-            let slope = slope(j.min(last - 1), j);
+    for (j, mut tangent) in tangents.rows_mut().into_iter().enumerate() {
+        if j == 0 || j == last {
+            differentiate(&mut slope, j.min(last - 1), j);
             let length = norm(slope.view());
-            slope / length
-        } else {
-            upwind(
-                slope(j - 1, j),
-                slope(j, j),
-                energies[j - 1],
-                energies[j],
-                energies[j + 1],
-            )?
-        };
-        tangents.row_mut(j).assign(&tangent);
+            slope /= length;
+            tangent.assign(&slope);
+            continue;
+        }
+        let weights = upwind_weights(energies[j - 1], energies[j], energies[j + 1]);
+        for (link, weight) in [j - 1, j].into_iter().zip(weights) {
+            if weight != 0.0 {
+                differentiate(&mut slope, link, j);
+                tangent.scaled_add(weight, &slope);
+            }
+        }
+        normalize_tangent(tangent)?;
     }
     if !tangents.iter().all(|v: &f64| v.is_finite()) {
         return Err(SaddleError::NonFinite("LI-NEB tangents"));

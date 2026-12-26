@@ -48,7 +48,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, ArrayViewMut1, Zip};
 use rgmin::root::{RootError, brent};
 use rgmin::{Control, Method, Oracle, Solver};
 
@@ -626,21 +626,44 @@ fn action_weights(
     Ok(xi)
 }
 
-fn segments(q: ArrayView2<'_, f64>) -> Result<(Vec<Array1<f64>>, Array1<f64>), SaddleError> {
-    let mut unit = Vec::with_capacity(q.nrows() - 1);
+/// The links between neighbouring images: their directions, one unit vector
+/// per row, and their lengths.
+fn segments(q: ArrayView2<'_, f64>) -> Result<(Array2<f64>, Array1<f64>), SaddleError> {
+    let mut unit = Array2::zeros((q.nrows() - 1, q.ncols()));
     let mut lengths = Array1::zeros(q.nrows() - 1);
-    for i in 0..q.nrows() - 1 {
-        let displacement = &q.row(i + 1) - &q.row(i);
-        let length = norm(displacement.view());
+    for (i, mut link) in unit.rows_mut().into_iter().enumerate() {
+        difference(q.row(i + 1), q.row(i), link.view_mut());
+        let length = norm(link.view());
         if !(length.is_finite() && length > 0.0) {
             return Err(SaddleError::Invalid(format!(
                 "LI-NEB segment {i} must have positive finite length"
             )));
         }
-        unit.push(displacement / length);
+        link /= length;
         lengths[i] = length;
     }
     Ok((unit, lengths))
+}
+
+/// `out = to - from`.
+fn difference(to: ArrayView1<'_, f64>, from: ArrayView1<'_, f64>, out: ArrayViewMut1<'_, f64>) {
+    Zip::from(out)
+        .and(to)
+        .and(from)
+        .for_each(|out, &to, &from| *out = to - from);
+}
+
+/// Writes the part of `vector` that is normal to the unit vector `direction`.
+fn normal_part(
+    vector: ArrayView1<'_, f64>,
+    direction: ArrayView1<'_, f64>,
+    out: ArrayViewMut1<'_, f64>,
+) {
+    let along = vector.dot(&direction);
+    Zip::from(out)
+        .and(vector)
+        .and(direction)
+        .for_each(|out, &v, &d| *out = v - along * d);
 }
 
 /// Trapezoidal discretization of the fixed-energy abbreviated action.
@@ -784,7 +807,7 @@ pub fn linear_potential_action(
         }
     }
     let (action, traversal_time, mut gradient) =
-        linear_potential_q(q.view(), energies, gradient_q.view(), energy)?;
+        linear_potential_q(&segments(q.view())?, energies, gradient_q.view(), energy)?;
     for mut row in gradient.rows_mut() {
         for c in 0..root_mass.len() {
             row[c] *= root_mass[c] / reduced_planck;
@@ -838,24 +861,24 @@ fn linear_link(i: usize, a: f64, b: f64) -> Result<LinearLink, SaddleError> {
 }
 
 /// Action, traversal time and action gradient of a potential linear on each
-/// link, all in the mass-scaled chart and without the factor `1 / hbar`.
+/// of the `links`, all in the mass-scaled chart and without the factor
+/// `1 / hbar`.
 fn linear_potential_q(
-    q: ArrayView2<'_, f64>,
+    (unit, lengths): &(Array2<f64>, Array1<f64>),
     energies: ArrayView1<'_, f64>,
     gradient_q: ArrayView2<'_, f64>,
     energy: f64,
 ) -> Result<(f64, f64, Array2<f64>), SaddleError> {
-    let (unit, lengths) = segments(q)?;
     let mut action = 0.0;
     let mut traversal_time = 0.0;
-    let mut gradient = Array2::<f64>::zeros(q.raw_dim());
+    let mut gradient = Array2::<f64>::zeros(gradient_q.raw_dim());
     for i in 0..lengths.len() {
         let link = linear_link(i, energies[i] - energy, energies[i + 1] - energy)?;
         let length = lengths[i];
         action += length * link.momentum;
         traversal_time += length * link.slowness;
-        for c in 0..q.ncols() {
-            let along = link.momentum * unit[i][c];
+        for c in 0..unit.ncols() {
+            let along = link.momentum * unit[[i, c]];
             gradient[[i, c]] += -along + length * link.slopes[0] * gradient_q[[i, c]];
             gradient[[i + 1, c]] += along + length * link.slopes[1] * gradient_q[[i + 1, c]];
         }
@@ -888,13 +911,15 @@ fn trapezoid_action(
     Ok(action)
 }
 
+/// Negative gradient of the trapezoidal action over the links, one row per
+/// image, with zeros in those of the two end images.
 fn action_force_q(
-    q: ArrayView2<'_, f64>,
+    (unit, lengths): &(Array2<f64>, Array1<f64>),
     xi: &Array1<f64>,
     force_q: ArrayView2<'_, f64>,
     reduced_planck: f64,
 ) -> Result<Array2<f64>, SaddleError> {
-    if force_q.raw_dim() != q.raw_dim() {
+    if force_q.dim() != (unit.nrows() + 1, unit.ncols()) {
         return Err(SaddleError::Shape(
             "LI-NEB force shape must match positions".into(),
         ));
@@ -902,9 +927,8 @@ fn action_force_q(
     if !force_q.iter().all(|v| v.is_finite()) {
         return Err(SaddleError::NonFinite("LI-NEB physical force"));
     }
-    let (unit, lengths) = segments(q)?;
-    let mut force = Array2::zeros(q.raw_dim());
-    for j in 1..q.nrows() - 1 {
+    let mut force = Array2::zeros(force_q.raw_dim());
+    for j in 1..unit.nrows() {
         // A row without weight has no potential term: its image lies below
         // the fixed energy.
         let response = if xi[j] > 0.0 {
@@ -912,9 +936,14 @@ fn action_force_q(
         } else {
             0.0
         };
-        let physical = force_q.row(j).to_owned() * response;
-        let curvature = &unit[j] * (xi[j + 1] + xi[j]) - &unit[j - 1] * (xi[j] + xi[j - 1]);
-        force.row_mut(j).assign(&(0.5 * (physical + curvature)));
+        let (ahead, behind) = (xi[j + 1] + xi[j], xi[j] + xi[j - 1]);
+        Zip::from(force.row_mut(j))
+            .and(force_q.row(j))
+            .and(unit.row(j))
+            .and(unit.row(j - 1))
+            .for_each(|force, &physical, &next, &previous| {
+                *force = 0.5 * (physical * response + (next * ahead - previous * behind));
+            });
     }
     if !force.iter().all(|v| v.is_finite()) {
         return Err(SaddleError::NonFinite("LI-NEB action force"));
@@ -961,7 +990,8 @@ pub fn fixed_energy_action_force(
         BelowEndpoint::Refuse,
         false,
     )?;
-    let force = action_force_q(q.view(), &xi, force_q.view(), reduced_planck)?;
+    let links = segments(q.view())?;
+    let force = action_force_q(&links, &xi, force_q.view(), reduced_planck)?;
     metric.unweight_covector_rows(force.view())
 }
 
@@ -992,56 +1022,50 @@ fn improved_tangent(
     current_energy: f64,
     next_energy: f64,
 ) -> Result<Array1<f64>, SaddleError> {
-    upwind(
-        &current - &previous,
-        &next - &current,
-        previous_energy,
-        current_energy,
-        next_energy,
-    )
+    let [backward, forward] = upwind_weights(previous_energy, current_energy, next_energy);
+    let mut tangent = Array1::zeros(current.len());
+    Zip::from(&mut tangent)
+        .and(previous)
+        .and(current)
+        .and(next)
+        .for_each(|tangent, &previous, &current, &next| {
+            *tangent = (current - previous) * backward + (next - current) * forward;
+        });
+    normalize_tangent(tangent.view_mut())?;
+    Ok(tangent)
 }
 
-/// Unit vector along `forward` where the energy rises, along `backward` where
-/// it falls, and along both weighted by the energy differences at an
-/// extremum.
-fn upwind(
-    backward: Array1<f64>,
-    forward: Array1<f64>,
-    previous_energy: f64,
-    current_energy: f64,
-    next_energy: f64,
-) -> Result<Array1<f64>, SaddleError> {
-    let mut tangent = if next_energy > current_energy && current_energy > previous_energy {
-        forward
-    } else if next_energy < current_energy && current_energy < previous_energy {
-        backward
-    } else {
-        let forward_difference = (next_energy - current_energy).abs();
-        let backward_difference = (previous_energy - current_energy).abs();
-        let large = if forward_difference > backward_difference {
-            forward_difference
-        } else {
-            backward_difference
-        };
-        let small = if forward_difference < backward_difference {
-            forward_difference
-        } else {
-            backward_difference
-        };
-        match next_energy.partial_cmp(&previous_energy) {
-            Some(std::cmp::Ordering::Greater) => forward * large + backward * small,
-            Some(std::cmp::Ordering::Less) => forward * small + backward * large,
-            _ => forward + backward,
-        }
-    };
-    let norm = norm(tangent.view());
-    if !(norm.is_finite() && norm > 0.0) {
+/// Weights of the directions to the previous and to the next image in a
+/// tangent. The one towards higher energy counts alone on a slope, both by the
+/// energy differences at an extremum, and both alike between neighbours of the
+/// same energy.
+fn upwind_weights(previous: f64, current: f64, next: f64) -> [f64; 2] {
+    use std::cmp::Ordering::{Greater, Less};
+    if next > current && current > previous {
+        return [0.0, 1.0];
+    }
+    if next < current && current < previous {
+        return [1.0, 0.0];
+    }
+    let (behind, ahead) = ((previous - current).abs(), (next - current).abs());
+    let (small, large) = (behind.min(ahead), behind.max(ahead));
+    match next.partial_cmp(&previous) {
+        Some(Greater) => [small, large],
+        Some(Less) => [large, small],
+        _ => [1.0, 1.0],
+    }
+}
+
+/// Scales `tangent` to unit length.
+fn normalize_tangent(mut tangent: ArrayViewMut1<'_, f64>) -> Result<(), SaddleError> {
+    let length = norm(tangent.view());
+    if !(length.is_finite() && length > 0.0) {
         return Err(SaddleError::Invalid(
             "LI-NEB tangent has no direction: the neighbouring images coincide".into(),
         ));
     }
-    tangent /= norm;
-    Ok(tangent)
+    tangent /= length;
+    Ok(())
 }
 
 /// Forces of `config` on the images `q` with the surface values of `band`.
@@ -1067,6 +1091,7 @@ fn evaluate(
         smoothed.is_some(),
     )?;
     let force_q = metric.weight_force_rows(band.gradients.view())?;
+    let links = segments(q)?;
     let (action, action_force) = match config.action {
         LineNebAction::MomentumTrapezoid => {
             let mut driving = force_q.clone();
@@ -1077,7 +1102,7 @@ fn evaluate(
             }
             (
                 trapezoid_action(band.positions.view(), metric, &xi)?,
-                action_force_q(q, &xi, driving.view(), config.reduced_planck)?,
+                action_force_q(&links, &xi, driving.view(), config.reduced_planck)?,
             )
         }
         LineNebAction::LinearPotential => {
@@ -1088,19 +1113,16 @@ fn evaluate(
             contour[last] = config.energy;
             let gradient_q = force_q.mapv(|v: f64| -v);
             let (action, _, gradient) =
-                linear_potential_q(q, contour.view(), gradient_q.view(), config.energy)?;
+                linear_potential_q(&links, contour.view(), gradient_q.view(), config.energy)?;
             let mut action_force = gradient.mapv(|v: f64| -v / config.reduced_planck);
             action_force.row_mut(0).fill(0.0);
             action_force.row_mut(last).fill(0.0);
             (action / config.reduced_planck, action_force)
         }
     };
-    let (links, lengths) = segments(q)?;
-    let tangents = config.rule.tangents(q, energies, &links)?;
-    let drive = match smoothed {
-        Some(_) => average_sizes(&action_force),
-        None => action_force.clone(),
-    };
+    let (unit, lengths) = links;
+    let tangents = config.rule.tangents(q, energies, unit.view())?;
+    let averaged = smoothed.map(|_| average_sizes(&action_force));
     let spring_k = match config.rule {
         LineNebRule::EqualArc => 0.0,
         LineNebRule::Nudged | LineNebRule::Smoothed(_) => config.spring_k,
@@ -1110,22 +1132,24 @@ fn evaluate(
     let mut max_interior_perpendicular = 0.0_f64;
     let mut max_interior_spring = 0.0_f64;
     let mut transverse_force_sum = 0.0;
+    let mut driven = Array1::zeros(q.ncols());
 
     for j in 1..last {
         let tangent = tangents.row(j);
-        let raw = action_force.row(j);
-        let perpendicular = &raw - raw.dot(&tangent) * &tangent;
-        max_interior_perpendicular = max_abs(
-            perpendicular
+        normal_part(action_force.row(j), tangent, driven.view_mut());
+        max_interior_perpendicular =
+            max_abs(driven.iter().copied().chain([max_interior_perpendicular]));
+        transverse_force_sum += norm(driven.view());
+        if let Some(averaged) = &averaged {
+            normal_part(averaged.row(j), tangent, driven.view_mut());
+        }
+        let stretch = spring_k * (lengths[j] - lengths[j - 1]);
+        max_interior_spring = max_abs(
+            tangent
                 .iter()
-                .copied()
-                .chain([max_interior_perpendicular]),
+                .map(|t| stretch * t)
+                .chain([max_interior_spring]),
         );
-        transverse_force_sum += norm(perpendicular.view());
-        let spring = spring_k * (lengths[j] - lengths[j - 1]) * &tangent;
-        max_interior_spring = max_abs(spring.iter().copied().chain([max_interior_spring]));
-        let driven = drive.row(j);
-        let driven = &driven - driven.dot(&tangent) * &tangent;
         let scale = if config.geometric_scaling {
             if xi[j] <= 0.0 {
                 return Err(SaddleError::Invalid(format!(
@@ -1136,8 +1160,15 @@ fn evaluate(
         } else {
             1.0
         };
-        search_force.row_mut(j).assign(&(scale * &driven + &spring));
-        force.row_mut(j).assign(&(driven + spring));
+        Zip::from(search_force.row_mut(j))
+            .and(force.row_mut(j))
+            .and(&driven)
+            .and(tangent)
+            .for_each(|search, force, &driven, &tangent| {
+                let spring = stretch * tangent;
+                *search = scale * driven + spring;
+                *force = driven + spring;
+            });
     }
 
     let last_kappa = config.endpoint_kappa_last.unwrap_or(config.endpoint_kappa);
@@ -1146,29 +1177,27 @@ fn evaluate(
     for (endpoint, neighbour, kappa) in
         [(0, 1, config.endpoint_kappa), (last, last - 1, last_kappa)]
     {
-        let fq = force_q.row(endpoint).to_owned();
-        let force_norm = norm(fq.view());
+        let mut force_hat = force_q.row(endpoint).to_owned();
+        let force_norm = norm(force_hat.view());
         if !(force_norm.is_finite() && force_norm > 0.0) {
             return Err(SaddleError::Invalid(format!(
                 "LI-NEB endpoint {endpoint} needs a nonzero physical force"
             )));
         }
-        let force_hat = fq / force_norm;
-        let link = &q.row(neighbour) - &q.row(endpoint);
-        enters_barrier &= link.dot(&force_hat) < 0.0;
-        let pull = if smoothed.is_some() {
-            &link * (norm(drive.row(neighbour)) / norm(link.view()))
-        } else {
-            config.spring_k * &link
+        force_hat /= force_norm;
+        let mut pull = &q.row(neighbour) - &q.row(endpoint);
+        enters_barrier &= pull.dot(&force_hat) < 0.0;
+        let strength = match &averaged {
+            Some(averaged) => norm(averaged.row(neighbour)) / norm(pull.view()),
+            None => config.spring_k,
         };
-        let pull_perpendicular = &pull - pull.dot(&force_hat) * &force_hat;
+        pull *= strength;
         let excess = energies[endpoint] - config.energy;
         endpoint_energy_error = endpoint_energy_error.max(excess.abs());
-        let restraint = kappa * excess * force_hat;
-        force
-            .row_mut(endpoint)
-            .assign(&(pull_perpendicular + restraint));
-        search_force.row_mut(endpoint).assign(&force.row(endpoint));
+        let mut row = force.row_mut(endpoint);
+        normal_part(pull.view(), force_hat.view(), row.view_mut());
+        row.scaled_add(kappa * excess, &force_hat);
+        search_force.row_mut(endpoint).assign(&row);
     }
 
     if !force.iter().chain(&search_force).all(|v| v.is_finite()) {
