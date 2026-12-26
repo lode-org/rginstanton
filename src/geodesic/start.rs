@@ -140,8 +140,12 @@ pub struct ThermalInstantonStart {
     /// [`MetastableWell::ring_rate`](crate::MetastableWell::ring_rate) tells.
     /// None where up to 16 times the usual number do not follow the motion.
     pub enough_nodes: Option<usize>,
-    /// The largest change of the energy along [`Self::nodes`], over the height
-    /// that they climb. A start with more than 0.6 is an error.
+    /// The largest change of the energy along the motion of [`Self::nodes`],
+    /// over the height that they climb. A start with more than 0.6 is an
+    /// error, because its links are too long. Where slow coordinates are held,
+    /// it is that of the motion in [`Self::basis`]. The small motion of the
+    /// held ones can change the energy by more than that, and a search from
+    /// the ring takes it out.
     pub energy_spread: f64,
     pub period: f64,
     pub reduced_planck: f64,

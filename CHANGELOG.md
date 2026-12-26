@@ -15,7 +15,7 @@ This release takes a harmonic bath out of the rate, in Rust only, and fits each 
 - The rate over a parabolic barrier that is coupled to a harmonic bath, above the crossover temperature: `log_escape_rate`, `wolynes_factor` and `crossover_temperature`, for the ohmic and the Drude friction of `MemoryFriction`. At and below the crossover they return an error. `log_escape_rate_with_kernel` takes any other bath, and `discretize_drude` gives the oscillators of a Drude bath.
 - `MetastableWell::require_orbit` refuses a ring that is no orbit of the surface, and `require_orbit` does so for the energies and momenta of any path. `RingRate` and `ArcRate` have the field `energy_spread`.
 - `ThermalJacobiPeriod::inner_turning_point`, where the motion turns beside the minimum.
-- `ThermalInstantonStart::enough_nodes`, the number of nodes that follow the motion. A search from a ring with fewer nodes may find no orbit. Its `energy_spread` is the change of the energy along the nodes, over the height that they climb.
+- `ThermalInstantonStart::enough_nodes`, the number of nodes that follow the motion. A search from a ring with fewer nodes may find no orbit. Its `energy_spread` is the change of the energy along the nodes, over the height that they climb, without the small motion of held coordinates.
 - `ThermalInstantonStart::origin` and `basis` place the geodesic of the start: its point `x` is `origin + basis . x`.
 
 ### Changed
