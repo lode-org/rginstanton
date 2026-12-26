@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A molecular band converges to the path of least action by default when the molecule turns far along it. Each image is now fitted to the one before it (`adjacent_alignment`), where it was fitted to the first image. The old fit left a rotation between neighboring images, and the action stayed too large for any number of images.
+  - Other numbers come from Rust with `Masses::molecule`, and from Python with `molecular=True` in `lineb_solve`, `lineb_rate_from_hessians` and `lineb_solve_from_ini`, where `adjacent_alignment` is not set. Runs with one mass per coordinate keep their numbers.
+  - The change is small for a molecule that hardly turns: 4e-4 in `ln k` for a slightly bent transfer of an atom. For an atom of mass 1 that swings around a diatomic of masses 12 and 14, the action at a fifth of the barrier goes from 46.912 to 45.386, where 45.386 is exact, and the rate at 120 K rises by a factor of 4.0. At 100 K the factor is 52.
+  - The C interface has no default and keeps its numbers. `molecular` 0, 1 and 2 mean what they meant. C callers with `molecular` 1 (`RGINSTANTON_LINEB_MASSES_MOLECULE`) still get the fit to the first image and should pass 2 (`RGINSTANTON_LINEB_MASSES_MOLECULE_ADJACENT`).
+  - `Masses::with_adjacent_alignment(false)` in Rust and `adjacent_alignment=False` in Python select the old fit.
+
 ## [0.9.1] - 2026-12-25
 
 ### Fixed

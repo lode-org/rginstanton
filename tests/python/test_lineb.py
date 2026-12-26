@@ -474,3 +474,43 @@ def test_gpridge_multipass_oie_active_learning_python():
     assert res.surface_calls["total"] > 0
 
 
+def swinging_atom():
+    """An atom of mass 1 that swings around a diatomic, at a fifth of the barrier."""
+    dalton, barrier = 1822.888, 0.05
+    a, b = 12 / 26, 14 / 26
+
+    def surface(x):
+        p = x.reshape(3, 3)
+        bond, arm = p[1] - p[0], p[2] - a * p[0] - b * p[1]
+        r, q = np.linalg.norm(bond), np.linalg.norm(arm)
+        c = bond @ arm / (r * q)
+        energy = 0.5 * (r - 2.2) ** 2 + 0.2 * (q - 2.6) ** 2 + barrier * (1 - c * c)
+        turn = -2 * barrier * c
+        along_bond = bond * ((r - 2.2) / r - turn * c / r**2) + arm * turn / (r * q)
+        along_arm = arm * (0.4 * (q - 2.6) / q - turn * c / q**2) + bond * turn / (r * q)
+        gradient = np.concatenate([-along_bond - a * along_arm, along_bond - b * along_arm, along_arm])
+        return np.array([energy]), gradient.reshape(x.shape)
+
+    angle = np.linspace(0.1, np.pi - 0.1, 17)
+    seed = np.zeros((17, 9))
+    seed[:, 0], seed[:, 3] = -1.1, 1.1
+    seed[:, 6], seed[:, 7] = 2.6 * np.cos(angle), 2.6 * np.sin(angle)
+    energy = 0.2 * barrier
+    width, root = 5 * np.sqrt(dalton), np.sqrt(energy)
+    options = dict(
+        opt_tol=1e-5 * root, perp_tol=1e-5 * root, molecular=True, max_steps=60000,
+        endpoint_convergence=True, spring=0.3 * root / width, endpoint_scale=0.3 * root / width,
+        time_step=0.1 * np.sqrt(width / root), max_move=0.05 * width,
+    )
+    return surface, seed, dalton * np.array([12.0, 14.0, 1.008]), energy, options
+
+
+def test_a_molecule_that_turns_far_takes_the_least_action_by_default() -> None:
+    surface, seed, masses, energy, options = swinging_atom()
+    default = lineb_solve(surface, seed, masses, energy, **options)
+    # The minimum over the internal coordinates, without rotation.
+    assert default.action == pytest.approx(45.38555, abs=1e-3)
+    adjacent = lineb_solve(surface, seed, masses, energy, adjacent_alignment=True, **options)
+    np.testing.assert_array_equal(default.positions, adjacent.positions)
+    first = lineb_solve(surface, seed, masses, energy, adjacent_alignment=False, **options)
+    assert first.action == pytest.approx(46.913, abs=1e-2)

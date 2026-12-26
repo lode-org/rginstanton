@@ -841,10 +841,9 @@ impl PointSurface for BentAsymmetricTransfer {
     }
 }
 
-/// Default molecular alignment (`adjacent_alignment = false`) must converge
-/// cleanly on nonlinear asymmetric molecules without stalling on rigid torques.
+/// Both molecular alignments must converge cleanly on nonlinear asymmetric molecules without stalling on rigid torques.
 #[test]
-fn default_molecular_alignment_converges_on_nonlinear_asymmetric_molecule() {
+fn both_molecular_alignments_converge_on_nonlinear_asymmetric_molecule() {
     let e_level = 0.4_f64;
     let s_turn = (1.0 / e_level).sqrt().acosh();
     let n_img = 9;

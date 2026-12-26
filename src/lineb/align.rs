@@ -24,9 +24,9 @@ pub(crate) struct Placement {
 }
 
 /// Remove the rigid motion between images. Rows hold `3 * atoms`
-/// mass-weighted coordinates. Every image is fitted to image 0, or with
-/// `adjacent` to its aligned predecessor, so every chord has its minimum
-/// mass-weighted length.
+/// mass-weighted coordinates. With `adjacent` every image is fitted to its
+/// aligned predecessor, so every chord has its minimum mass-weighted length.
+/// Without it every image is fitted to image 0.
 pub(crate) fn align_images(
     images: ArrayView2<f64>,
     metric: &MassMetric,

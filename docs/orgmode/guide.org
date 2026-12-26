@@ -210,9 +210,11 @@ Here =eckart=, =images= and =np= come from the Python barrier example.
 The =eonLegacyIni= profile supplies its ħ and Boltzmann constant for
 energies in eV, lengths in Å and masses in amu. A direct
 =lineb_solve= call uses its explicit numerical constants and supports
-reduced units. A molecular calculation can select adjacent-image fits
-with =adjacent_alignment=True=. Molecular alignment requires a molecular
-mass mode. A configured zero =endpoint_kappa= or =image_hessian_step=
+reduced units. A molecular calculation fits each image to the one before
+it. An INI file with =adjacent_alignment = false= fits every image to the
+first one instead, and an INI file without that key takes the default of
+=lineb_solve=, not the one of the profile. Molecular alignment requires a
+molecular mass mode. A configured zero =endpoint_kappa= or =image_hessian_step=
 selects the solver default. With zero beads the solve measures the
 optimized path and leaves the rate unavailable. The callback receives
 no rate geometries. A nonempty =result_cache= is passed to the provider

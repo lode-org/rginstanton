@@ -144,9 +144,8 @@ fn masses_from_c(atom_masses: &[f64], molecular: i32) -> Result<Masses, i32> {
             }
             Masses::coordinates(expanded.view()).map_err(|err| fail(&err))
         }
-        1 => Masses::molecule(atom_masses).map_err(|err| fail(&err)),
-        2 => Masses::molecule(atom_masses)
-            .map(|masses| masses.with_adjacent_alignment(true))
+        1 | 2 => Masses::molecule(atom_masses)
+            .map(|masses| masses.with_adjacent_alignment(molecular == 2))
             .map_err(|err| fail(&err)),
         _ => Err(reject(
             RGINSTANTON_INVALID_PARAMETER,

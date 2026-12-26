@@ -122,9 +122,11 @@ rginstanton_status_t rginstanton_lineb_config_default(double opt_tol, double per
  * quantum TST rate. Positions are contiguous image, atom,
  * xyz (n_images * n_atoms * 3). atom_masses holds n_atoms positive
  * masses: molecular 0 expands each mass to the three Cartesian
- * coordinates without rigid alignment; molecular 1 aligns every image
- * of the molecule to the first by a quaternion fit; molecular 2 aligns
- * each image to its neighbour. beads 0 returns the path only and writes NaN into
+ * coordinates without rigid alignment; molecular 2 aligns each image of
+ * the molecule to the one before it by a quaternion fit, the default of
+ * the Rust and Python interfaces; molecular 1 aligns every image to the
+ * first, which makes the action too large when the molecule turns far
+ * along the band. beads 0 returns the path only and writes NaN into
  * log_rate_over_reactant; beads must be 0 or at least 2. An unconverged
  * path returns RGINSTANTON_STALLED after writing the last images into
  * optimized_positions. Reuses the host surface callback through
@@ -155,7 +157,8 @@ rginstanton_status_t rginstanton_lineb_solve_with_kappa(const rginstanton_lineb_
 #define RGINSTANTON_LINEB_LINEAR_SEED (1u << 0)
 #define RGINSTANTON_LINEB_ENDPOINT_CONVERGENCE (1u << 1)
 #define RGINSTANTON_LINEB_PROJECTED_VERLET (1u << 2)
-/* Values of the molecular argument of the LI-NEB entry points. */
+/* Values of the molecular argument of the LI-NEB entry points. Take
+ * RGINSTANTON_LINEB_MASSES_MOLECULE_ADJACENT for a free molecule. */
 #define RGINSTANTON_LINEB_MASSES_COORDINATES 0
 #define RGINSTANTON_LINEB_MASSES_MOLECULE 1
 #define RGINSTANTON_LINEB_MASSES_MOLECULE_ADJACENT 2
