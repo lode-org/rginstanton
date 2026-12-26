@@ -5,7 +5,7 @@ use std::slice;
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
-use super::stencil::{clear_last_error, fail, set_last_error};
+use super::stencil::{clear_last_error, fail, set_energy_noise, set_last_error};
 use super::{
     CSurface, RGINSTANTON_ABI_MISMATCH, RGINSTANTON_INVALID_PARAMETER, RGINSTANTON_NULL_REPORT,
     RGINSTANTON_NULL_SURFACE, RGINSTANTON_OK, RGINSTANTON_SHAPE, RGINSTANTON_STALLED,
@@ -1158,6 +1158,7 @@ unsafe fn solve_inner(
     let counts = counts.unwrap_or(&mut discarded);
     *counts = RginstantonLinebCounts::default();
     clear_last_error();
+    set_energy_noise(None);
     #[cfg(feature = "gpridge")]
     let mut unused_diagnostics = crate::gpridge::SearchDiagnostics::default();
     #[cfg(feature = "gpridge")]
@@ -1462,7 +1463,7 @@ unsafe fn solve_inner(
         Err(err) => return fail(&err),
     };
     if report.status != LinebStatus::Converged {
-        let hint = session.force_hint(&cs);
+        let hint = session.failure_hint(&cs);
         out.optimizer_calls = as_i64(cs.callback.rows.load(std::sync::atomic::Ordering::Relaxed));
         set_last_error(&format!(
             "LI-NEB exhausted {} iterations: nudged force {} (tolerance {}), perpendicular force {} (tolerance {}){}",
@@ -1499,6 +1500,7 @@ unsafe fn solve_inner(
     counts.preparation = as_i64(path.calls.preparation);
     counts.quadrature = as_i64(path.calls.quadrature());
     counts.dynamics = as_i64(path.calls.dynamics);
+    set_energy_noise(path.energy_noise);
     out.action = path.action;
     out.half_period = path.half_period;
     out.half_period_dynamics = path.half_period_dynamics;
@@ -1594,6 +1596,7 @@ pub unsafe extern "C" fn rginstanton_lineb_rate_from_hessians(
     modes: *mut i64,
 ) -> i32 {
     clear_last_error();
+    set_energy_noise(None);
     let mut neg_out = unsafe { negative_modes.as_mut() };
     let mut modes_out = unsafe { modes.as_mut() };
     if let Some(v) = neg_out.as_deref_mut() {
@@ -1744,6 +1747,7 @@ pub unsafe extern "C" fn rginstanton_lineb_rate_from_hessians(
         Ok(p) => p,
         Err(err) => return fail(&err),
     };
+    set_energy_noise(path.energy_noise);
     out.action = path.action;
     out.half_period = path.half_period;
     out.half_period_dynamics = path.half_period_dynamics;

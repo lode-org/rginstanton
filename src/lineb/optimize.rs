@@ -27,6 +27,19 @@ use crate::minmode::PointSurface;
 /// the fourth power of the panel width and reaches rounding long before that.
 pub const MAX_QUADRATURE_PAIRS: usize = 1 << 12;
 
+/// Each time this many steps bring no smaller nudged force, [`LinebSession::run`]
+/// asks whether the noise of the energies keeps it above the tolerance.
+const STEPS_WITHOUT_GAIN: usize = 100;
+
+/// Force that the noise leaves on an end image, in tolerances, from which on
+/// the search is stopped. Below it, chance brings both ends under the tolerance
+/// within about a thousand steps.
+const HOPELESS: f64 = 30.0;
+
+/// Tested force, in forces that the noise leaves, above which something else
+/// keeps the search from its tolerance.
+const NOT_NOISE: f64 = 10.0;
+
 /// Controls for a fixed-energy optimal tunneling path.
 ///
 /// The spring `k` and the endpoint scale are the values of appendix A
@@ -151,6 +164,16 @@ impl LinebConfig {
     pub fn with_quickmin_adapt(mut self, adapt: bool) -> Self {
         self.quickmin_adapt = Some(adapt);
         self
+    }
+
+    /// The force that `opt_tol` stops: the one of the ends with
+    /// `endpoint_convergence`, and that of the whole band without.
+    fn tested(&self, whole: f64, ends: f64) -> f64 {
+        if self.endpoint_convergence {
+            ends
+        } else {
+            whole
+        }
     }
 
     fn endpoint_restraint(&self) -> action::EndpointRestraint {
@@ -388,6 +411,10 @@ pub struct LinebPath<D = f64> {
     pub temperature: f64,
     /// `ℏ / (k_B τ)` from [`Self::half_period_dynamics`].
     pub temperature_dynamics: D,
+    /// Standard deviation of the noise in the energies, where it decided how
+    /// finely the half period could be measured near an end of the path. `None`
+    /// where the energies were smooth enough for the usual tolerance.
+    pub energy_noise: Option<f64>,
     /// Surface evaluations by phase.
     pub calls: LinebCalls,
     pub(crate) weighted: Array2<f64>,
@@ -860,11 +887,7 @@ impl LinebSession {
         self.iteration += 1;
         self.held = Some(assembly.clone());
         self.first_force_scale = self.first_force_scale.or(assembly.force_scale);
-        let tested_force = if config.endpoint_convergence {
-            assembly.endpoint_max
-        } else {
-            assembly.opt_max
-        };
+        let tested_force = config.tested(assembly.opt_max, assembly.endpoint_max);
         let converged = assembly.perp_max <= config.perp_tol && tested_force <= config.opt_tol;
         if (displacement <= 0.0 || displacement.is_nan()) && !converged {
             return Err(SaddleError::Stalled(format!(
@@ -893,18 +916,15 @@ impl LinebSession {
     }
 
     /// Step until the tolerances are met or `max_steps` steps have been
-    /// taken. The report of the last step is returned either way.
+    /// taken. The report of the last step is returned either way. A search
+    /// that noise in the energies keeps far above the tolerance is an error.
     pub fn run<S: PointSurface>(
         &mut self,
         surface: &S,
         max_steps: usize,
     ) -> Result<LinebReport, SaddleError> {
         if let Some(assembly) = &self.held {
-            let tested_force = if self.config.endpoint_convergence {
-                assembly.endpoint_max
-            } else {
-                assembly.opt_max
-            };
+            let tested_force = self.config.tested(assembly.opt_max, assembly.endpoint_max);
             if assembly.perp_max <= self.config.perp_tol && tested_force <= self.config.opt_tol {
                 return Ok(LinebReport {
                     status: LinebStatus::Converged,
@@ -917,6 +937,7 @@ impl LinebSession {
                 });
             }
         }
+        let (mut least, mut since) = (f64::INFINITY, 0_usize);
         loop {
             match self.step(surface) {
                 Ok(report)
@@ -924,29 +945,77 @@ impl LinebSession {
                 {
                     return Ok(report);
                 }
-                Ok(_) => {}
+                Ok(report) => {
+                    let force = self.config.tested(report.opt_max, report.endpoint_max);
+                    since += 1;
+                    if force < least {
+                        (least, since) = (force, 0);
+                    } else if since.is_multiple_of(STEPS_WITHOUT_GAIN)
+                        && let Some(noise) = self.noise_above_tolerance(surface, force, HOPELESS)?
+                    {
+                        return Err(SaddleError::Stalled(format!(
+                            "the tunneling path at energy {} stopped after {} iterations with the tested nudged force at {least} or above{noise}",
+                            self.energy, self.iteration
+                        )));
+                    }
+                }
                 Err(SaddleError::Stalled(reason)) => {
-                    return Err(SaddleError::Stalled(reason + &self.force_hint(surface)));
+                    return Err(SaddleError::Stalled(reason + &self.failure_hint(surface)));
                 }
                 Err(err) => return Err(err),
             }
         }
     }
 
-    /// What to add to the message of a search that failed: empty, unless the
-    /// forces do not match the energies along its last band. The images alone
-    /// measure that roughly, so the surface is asked between them only when
-    /// the first band looked wrong.
-    pub(crate) fn force_hint<S: PointSurface>(&self, surface: &S) -> String {
-        if !self.first_force_scale.is_some_and(force_scale::is_wrong) {
-            return String::new();
-        }
-        let scale = path::Curve::with_end_tangents(self.weighted.view(), None)
-            .and_then(|curve| path::force_scale_along(surface, &self.masses, &curve, self.energy));
-        match scale {
-            Ok(Some(scale)) if force_scale::is_wrong(scale) => {
-                format!("; {}", force_scale::mismatch(scale, "the last band"))
+    /// What the noise of the energies does to the ends of the band, when the
+    /// force that it leaves there exceeds the tolerance `times` over and can be
+    /// the `tested` one.
+    fn noise_above_tolerance<S: PointSurface>(
+        &self,
+        surface: &S,
+        tested: f64,
+        times: f64,
+    ) -> Result<Option<String>, SaddleError> {
+        let counted = crate::lineb::Counted {
+            surface,
+            calls: &self.evaluations,
+        };
+        let ends = path::end_noise(&counted, &self.masses, self.weighted.view(), self.energy)?;
+        let restraint = self.config.endpoint_restraint();
+        let (force, noise) = ends
+            .iter()
+            .map(|end| (restraint.coefficient(end.force) * end.energy, end.energy))
+            .fold((0.0, 0.0), |a: (f64, f64), b| if b.0 > a.0 { b } else { a });
+        let decides = force > times * self.config.opt_tol && tested <= NOT_NOISE * force;
+        Ok(decides.then(|| {
+            format!(
+                "; the energies carry noise of about {noise:.1e}, which alone leaves a force of about {force:.1e} on an end image. Converge the energies more tightly, or set the tolerance of the nudged force ({:e}) above that",
+                self.config.opt_tol
+            )
+        }))
+    }
+
+    /// What to add to the message of a search that failed: forces that do not
+    /// match the energies along its last band, noise of the energies above the
+    /// tolerance, or nothing. The images alone measure the forces roughly, so
+    /// the surface is asked between them only when the first band looked wrong.
+    pub(crate) fn failure_hint<S: PointSurface>(&self, surface: &S) -> String {
+        if self.first_force_scale.is_some_and(force_scale::is_wrong) {
+            let scale =
+                path::Curve::with_end_tangents(self.weighted.view(), None).and_then(|curve| {
+                    path::force_scale_along(surface, &self.masses, &curve, self.energy)
+                });
+            if let Ok(Some(scale)) = scale
+                && force_scale::is_wrong(scale)
+            {
+                return format!("; {}", force_scale::mismatch(scale, "the last band"));
             }
+        }
+        let tested = self.held.as_ref().map_or(0.0, |held| {
+            self.config.tested(held.opt_max, held.endpoint_max)
+        });
+        match self.noise_above_tolerance(surface, tested, 1.0) {
+            Ok(Some(noise)) => noise,
             _ => String::new(),
         }
     }
@@ -1128,18 +1197,25 @@ impl LinebSession {
         };
         let curve = path::Curve::with_end_tangents(weighted.view(), end_tangents.as_ref())?;
         let pairs = self.config.quadrature_pairs;
-        let (action, half_period, time_table, turning, shape) =
+        let (action, half_period, time_table, turning, shape, energy_noise) =
             if self.config.interpolated_force_clock {
                 let (action, shape) =
                     path::action_only(&measured, &self.masses, &curve, self.energy, pairs)?;
                 let (half, table, turning) =
                     path::force_clock(&dynamics, &self.masses, &curve, self.energy, pairs)?;
-                (action, half, table, Some(turning), shape)
+                (action, half, table, Some(turning), shape, None)
             } else {
-                let (action, half, mut table, shape) =
+                let mut found =
                     path::quadrature(&measured, &self.masses, &curve, self.energy, pairs)?;
-                table.linear = self.config.linear_replica_clock;
-                (action, half, table, None, shape)
+                found.time_table.linear = self.config.linear_replica_clock;
+                (
+                    found.action,
+                    found.half_period,
+                    found.time_table,
+                    None,
+                    found.shape,
+                    found.energy_noise,
+                )
             };
         let mut time_table = time_table;
         time_table.end_tangents = end_tangents;
@@ -1155,6 +1231,7 @@ impl LinebSession {
             turning,
             temperature: path::temperature(half_period, self.config.hbar, self.config.boltzmann)?,
             temperature_dynamics,
+            energy_noise,
             calls: LinebCalls {
                 seed: self.seed_evaluations,
                 seed_in_optimizer: self.seed_evaluations,
