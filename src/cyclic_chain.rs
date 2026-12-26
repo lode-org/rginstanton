@@ -932,7 +932,7 @@ mod tests {
 
     /// The chain opens on the first node. A link there that is far shorter
     /// than the one that arrives has much larger blocks, and the constraint
-    /// scale has to follow the softer end.
+    /// scale has to balance the border against the interior response.
     #[test]
     fn a_short_opening_link_keeps_its_determinant() {
         let hessian = array![[1.5]];
