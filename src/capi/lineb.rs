@@ -1472,7 +1472,7 @@ unsafe fn solve_inner(
             cfg.opt_tol,
             report.perp_max,
             cfg.perp_tol,
-            session.force_hint()
+            session.force_hint(&cs)
         ));
         return RGINSTANTON_STALLED;
     }

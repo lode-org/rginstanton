@@ -4,6 +4,10 @@
 /// hartree per bohr on barriers from 0.002 hartree moved it by less than 0.02.
 pub(super) const LIMIT: f64 = 0.2;
 
+pub(super) fn is_wrong(scale: f64) -> bool {
+    (scale - 1.0).abs() > LIMIT
+}
+
 /// Work per change of the energy: 1 for forces that are the gradient.
 ///
 /// It is `k` of the least-squares fit `work = k V + b λ + c` over the images.

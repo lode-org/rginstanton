@@ -13,14 +13,24 @@ pub(in crate::lineb) fn action_only<S: PointSurface>(
     pairs: usize,
 ) -> Result<(f64, Option<Shape>), SaddleError> {
     let (action, nodes) = action_nodes(surface, masses, curve, energy, pairs)?;
-    refuse_wrong_scale(curve, &nodes, 2 * pairs)?;
+    let level = Level {
+        surface,
+        masses,
+        curve,
+        energy,
+    };
+    refuse_wrong_scale(&level, &nodes, 2 * pairs)?;
     Ok((action, Shape::new(curve, &nodes)))
 }
 
-/// The work of the forces comes from the Simpson nodes of the action. The
-/// trapezoidal rule on the same nodes shows how well they resolve it, so a band
-/// that is too coarse to tell passes.
-fn refuse_wrong_scale(curve: &Curve, nodes: &[Node], intervals: usize) -> Result<(), SaddleError> {
+/// The work of the forces comes from the Simpson nodes of the action, and from
+/// the trapezoidal rule on the same nodes, which shows whether they resolve it.
+/// Both only raise a doubt, and [`force_scale_along`] settles it.
+fn refuse_wrong_scale<S: PointSurface>(
+    level: &Level<'_, S>,
+    nodes: &[Node],
+    intervals: usize,
+) -> Result<(), SaddleError> {
     let mut heights = vec![nodes[0].gap()];
     let mut works = [vec![0.0], vec![0.0]];
     for chord in nodes.chunks(intervals + 1) {
@@ -35,16 +45,18 @@ fn refuse_wrong_scale(curve: &Curve, nodes: &[Node], intervals: usize) -> Result
             work.push(work[work.len() - 1] + gained);
         }
     }
-    // One Simpson pair for each chord resolves only a gross mismatch.
-    let limit = if intervals > 2 {
-        force_scale::LIMIT
-    } else {
-        1.0
-    };
     let [simpson, trapezoid] =
-        works.map(|work| force_scale::force_scale(&curve.knots, &heights, &work));
-    if let (Some(scale), Some(rough)) = (simpson, trapezoid)
-        && (scale - 1.0).abs() > limit + 3.0 * (scale - rough).abs()
+        works.map(|work| force_scale::force_scale(&level.curve.knots, &heights, &work));
+    let doubt = match (simpson, trapezoid) {
+        (Some(scale), Some(rough)) => {
+            force_scale::is_wrong(scale) || (scale - rough).abs() > 0.5 * force_scale::LIMIT
+        }
+        _ => false,
+    };
+    if doubt
+        && let Some(scale) =
+            force_scale_along(level.surface, level.masses, level.curve, level.energy)?
+        && force_scale::is_wrong(scale)
     {
         return Err(SaddleError::Invalid(force_scale::mismatch(
             scale, "the path",
@@ -52,6 +64,66 @@ fn refuse_wrong_scale(curve: &Curve, nodes: &[Node], intervals: usize) -> Result
     }
     Ok(())
 }
+
+/// [`force_scale::force_scale`] with the work along the spline. The panels of
+/// each chord are halved until two estimates agree on the distance from 1, and `None` stands for a
+/// spline where they do not.
+pub(in crate::lineb) fn force_scale_along<S: PointSurface>(
+    surface: &S,
+    masses: &Masses,
+    curve: &Curve,
+    energy: f64,
+) -> Result<Option<f64>, SaddleError> {
+    let level = Level {
+        surface,
+        masses,
+        curve,
+        energy,
+    };
+    let ends = curve
+        .knots
+        .iter()
+        .map(|&knot| level.sample(knot))
+        .collect::<Result<Vec<_>, _>>()?;
+    let heights: Vec<f64> = ends.iter().map(|end| end.gap).collect();
+    let chords: Vec<(f64, f64)> = curve
+        .knots
+        .windows(2)
+        .map(|x| (x[0], x[1] - x[0]))
+        .collect();
+    let mut trapezoid: Vec<f64> = chords
+        .iter()
+        .zip(ends.windows(2))
+        .map(|((_, length), end)| 0.5 * length * (end[0].slope + end[1].slope))
+        .collect();
+    let mut last = f64::NAN;
+    for halving in 0..FORCE_SCALE_HALVINGS {
+        let panels = 1 << halving;
+        let mut work = vec![0.0];
+        for (sum, (start, length)) in trapezoid.iter_mut().zip(&chords) {
+            let width = length / panels as f64;
+            let mut middle = 0.0;
+            for i in 0..panels {
+                middle += level.sample(start + width * (i as f64 + 0.5))?.slope;
+            }
+            let finer = 0.5 * (*sum + width * middle);
+            work.push(work[work.len() - 1] + (4.0 * finer - *sum) / 3.0);
+            *sum = finer;
+        }
+        let Some(scale) = force_scale::force_scale(&curve.knots, &heights, &work) else {
+            return Ok(None);
+        };
+        if halving > 2 && (scale - last).abs() <= 0.1 * (scale - 1.0).abs().max(force_scale::LIMIT)
+        {
+            return Ok(Some(scale));
+        }
+        last = scale;
+    }
+    Ok(None)
+}
+
+/// The last halving leaves 512 panels in each chord.
+const FORCE_SCALE_HALVINGS: usize = 9;
 
 /// The action and its Simpson nodes, `2 pairs + 1` for each chord, in the order
 /// of the path.

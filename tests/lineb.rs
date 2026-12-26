@@ -1545,6 +1545,82 @@ fn forces_in_wrong_units_are_an_error() {
     assert!(path(true, 17, 1.0, 0.1).is_ok());
 }
 
+/// `sech^2` with a width of 1 on the left and 15 on the right, and its forces
+/// multiplied by a factor.
+struct Lopsided(f64);
+
+impl PointSurface for Lopsided {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let width = if x[0] < 0.0 { 1.0 } else { 15.0 };
+        let height = (x[0] / width).cosh().powi(-2);
+        let slope = -2.0 * height * (x[0] / width).tanh() / width;
+        Ok((height, Array1::from_elem(1, self.0 * slope)))
+    }
+}
+
+/// Few images do not resolve the steep side of such a barrier. The check of the
+/// forces has to tell that from forces in a wrong unit.
+#[test]
+fn a_coarse_band_does_not_make_right_forces_wrong() {
+    let path = |factor, images: usize, pairs, energy: f64| {
+        let turn = energy.recip().sqrt().acosh();
+        let seed = Array2::from_shape_fn((images, 1), |(i, _)| {
+            turn * (16.0 * i as f64 / (images - 1) as f64 - 1.0)
+        });
+        let config = LinebConfig::new(1e-6, 1e-6).with_quadrature_pairs(pairs);
+        let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
+        LinebSession::new(config, masses, seed, energy)
+            .unwrap()
+            .path(&Lopsided(factor))
+            .map_err(|refused| refused.to_string())
+    };
+    let blames = |refused: &str| refused.contains("do not match the energies");
+    for energy in [0.003, 0.01, 0.03, 0.1, 0.25] {
+        for images in 3..=9 {
+            for pairs in [1, 2, 4] {
+                let case = format!("{energy}, {images} images, {pairs} pairs");
+                if let Err(refused) = path(1.0, images, pairs, energy) {
+                    assert!(!blames(&refused), "{case}: {refused}");
+                }
+                assert!(
+                    path(27.211, images, pairs, energy).is_err_and(|e| blames(&e)),
+                    "{case}"
+                );
+            }
+            assert!(path(1.0, images, 4, energy).is_ok());
+            for factor in [0.52918, 1.8897] {
+                assert!(path(factor, images, 4, energy).is_err_and(|e| blames(&e)));
+            }
+        }
+    }
+}
+
+/// One Simpson pair for each chord is enough to see a wrong unit of length.
+#[test]
+fn one_quadrature_pair_shows_forces_in_wrong_units() {
+    let turn = 2.0_f64.acosh();
+    for factor in [0.52918, 1.8897] {
+        for images in [5, 9, 17] {
+            let seed = Array2::from_shape_fn((images, 1), |(i, _)| {
+                turn * (2.0 * i as f64 / (images - 1) as f64 - 1.0)
+            });
+            let config = LinebConfig::new(1e-6, 1e-6).with_quadrature_pairs(1);
+            let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
+            let refused = LinebSession::new(config, masses, seed, 0.25)
+                .unwrap()
+                .path(&Scaled(factor, 0.0))
+                .map(|path| path.action)
+                .map_err(|refused| refused.to_string());
+            assert!(
+                refused
+                    .as_ref()
+                    .is_err_and(|e| e.contains("do not match the energies")),
+                "{factor}, {images} images: {refused:?}"
+            );
+        }
+    }
+}
+
 /// A difference of gradients over a step that the coordinates cannot resolve
 /// is zero, or noise.
 #[cfg(feature = "lineb-interpolated-hessian")]

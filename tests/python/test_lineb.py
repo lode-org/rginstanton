@@ -411,6 +411,28 @@ def test_forces_that_do_not_match_the_energies_are_named(factor: float) -> None:
         lineb_solve(scaled, positions, np.array([1.0]), energy, tol, tol, max_steps=500)
 
 
+@pytest.mark.parametrize(("factor", "blamed"), [(1.0, False), (-1.0, True), (27.2114, True)])
+def test_a_stopped_search_blames_only_wrong_forces(factor: float, blamed: bool) -> None:
+    """The images alone give right forces a scale of 0.3 on this barrier."""
+    energy = 0.003
+    turn = math.acosh(1.0 / math.sqrt(energy))
+
+    def lopsided(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        place = np.asarray(x, dtype=np.float64).reshape(-1, 3)
+        width = np.where(place[:, 0] < 0.0, 1.0, 5.0)
+        height = np.cosh(place[:, 0] / width) ** -2
+        gradient = 2.0 * place
+        gradient[:, 0] = -2.0 * height * np.tanh(place[:, 0] / width) / width
+        return height + place[:, 1] ** 2 + place[:, 2] ** 2, factor * gradient
+
+    seed = np.zeros((7, 3))
+    seed[:, 0] = np.linspace(-turn, 5.0 * turn, 7)
+    seed[:, 1] = 0.1 * np.sin(np.linspace(0.0, np.pi, 7))
+    with pytest.raises(RuntimeError, match="LI-NEB exhausted") as stopped:
+        lineb_solve(lopsided, seed, np.array([1.0]), energy, 1e-9, 1e-9, max_steps=1)
+    assert ("do not match the energies" in str(stopped.value)) == blamed
+
+
 def test_rgmin_method_validation_errors():
     positions, energy, tol = eckart_seed()
     with pytest.raises(ValueError, match="unknown LI-NEB method"):
