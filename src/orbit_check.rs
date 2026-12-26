@@ -126,8 +126,9 @@ pub(crate) fn refuse_wrong_forces(
 }
 
 /// Images from which on the links of a band tell the work of its forces. With
-/// exact forces on 2754 random barriers, 6 images missed it by more than the
-/// limit on 6 of them, 7 images on 2, and 8 or more on none.
+/// exact forces on 2754 random barriers in bent valleys, 6 images were refused
+/// on 15 of them, 7 images on 5, and 8 or more on none. A band with only one or
+/// two images in the upper half of its barrier can still be refused.
 const FEWEST_IMAGES: usize = 8;
 
 /// Refuse a stationary band whose forces do not match its energies. The energies
