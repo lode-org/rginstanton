@@ -1,7 +1,11 @@
 name: policy
 
 on:
+  # A topic branch is checked by its pull request. A run of its push belongs to no
+  # pull request, so closing one could not cancel it.
   push:
+    branches: [main, develop, "release/**"]
+    tags: ["**"]
   pull_request:
     types: [opened, synchronize, reopened, closed]
   schedule:
