@@ -24,10 +24,20 @@ Its version is 0.10.0 and not 0.9.2, because `log_rate` of `RingRate` and `ArcRa
 - `thermal_instanton_start` has a start near the crossover temperature. It returned the error "Thermal period is too short for this harmonic-cut branch" there, because no motion that comes near the minimum has such a period. The start is now a small oscillation about the saddle, where the geodesic gives none and the temperature is above a third of the crossover temperature.
   - On 453 model valleys at 1.02 to 3 times the crossover period, 2059 of 2350 runs that ended in an error now lead to an orbit with one unstable direction. The starts that worked before are the same.
   - Where no small orbit exists, as in most valleys that bend strongly just below the crossover temperature, it is still an error, which says so.
-- `optimize_ring` tries once more by itself with more nodes when the links of a reflected ring without constraints are too long for the fastest vibration along the path. It takes as many nodes as this vibration needs, and at most `RingSearchOptions::maximum_nodes`, 1024 by default. With 0 there is no second try.
+- `optimize_ring` tries once more by itself with more nodes when the links of a reflected ring without constraints are too long. It takes as many nodes as the fastest vibration along the path needs, and at most `RingSearchOptions::maximum_nodes`, 1024 by default. With 0 there is no second try.
   - `RingSearch` has the new field `ring`, the ring of the path that was found. Give this ring to `MetastableWell::ring_rate`: the ring of the caller has too few nodes after a second try, and the rate refuses it.
-  - On 3000 bent model wells with the default start, 128 first tries stopped this way. All 128 now have a rate, on 134 to 370 nodes, and each agrees with that on 1024 nodes within its error. The second try took 1096 evaluations and 848 Hessians in the median, against 5936 and 1024 of the first.
-  - A search that converges, or stops for another reason, is the same as before and takes the same calls. `optimize_learned_ring` has no second try.
+  - It does so when the search stops at a singular step or at its limit of iterations while the links are too long for this vibration, and when it converges on a path that is no orbit and has no rate. The check of the path takes no evaluation.
+  - On 3000 bent model wells with the default start, 2403 have a rate after the first try, and 2984 with the second, 2 of them from a first path that was small but not at rest. A search whose first path has a rate gives the same numbers as before and takes the same calls. `optimize_learned_ring` has no second try.
+
+    | First try | Wells | With a rate now | Evaluations and Hessians, first try | Second try |
+    |---|---|---|---|---|
+    | Singular step | 128 | 128 | 5936, 1024 | 1096, 848 |
+    | Limit of iterations | 44 | 44 | 10944, 2048 | 1080, 840 |
+    | No orbit | 408 | 407 | 224, 192 | 700, 522 |
+
+    The costs are medians. The well that is left has an orbit, and its rate asks for 424 nodes instead of 349.
+  - The rates of the last two groups agree with those on 256 nodes within their error. Against 1024 nodes 3 of 453 are off by up to 1.1 times their error.
+  - A ring that has come to rest in one point is not tried again.
 
 ### Changed
 
