@@ -6,8 +6,8 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, array, s};
 use rginstanton::{
     ArcQuadrature, ArcRate, ArcSearchOptions, ArcTailAction, MassMetric, MetastableWell,
     PathConstraints, PathSurface, PointSurface, PotentialEvaluation, ReferenceDiscretization,
-    RigidMotion, RingAction, RingClosure, RingRate, RingState, SaddleError, StationaryPoint,
-    WeightedSurface, optimize_arc, reflect_outgoing,
+    RigidMotion, RingAction, RingClosure, RingRate, RingSearch, RingSearchOptions, RingState,
+    SaddleError, StationaryPoint, WeightedSurface, optimize_arc, optimize_ring, reflect_outgoing,
 };
 
 #[path = "common/molecule.rs"]
@@ -395,6 +395,84 @@ fn a_ring_that_its_mesh_holds_has_no_rate() {
     }
     let spreads = found.each_ref().map(|rate| rate.energy_spread);
     assert!(spreads[1] < 0.02 && (spreads[0] / spreads[1] - 4.0).abs() < 0.3);
+}
+
+/// A search with the default options up to small forces, its rate and the node
+/// numbers of its tries.
+fn searched(
+    ring: &RingAction,
+    start: &[Array1<f64>],
+    surface: &impl PathSurface,
+) -> (RingSearch, Result<RingRate, SaddleError>, Vec<usize>) {
+    let mut tries = Vec::new();
+    let options = RingSearchOptions::default().with_force_tolerance(1e-11);
+    let found = optimize_ring(ring, start, None, surface, &options, |state| {
+        tries.push(state.path.len());
+    })
+    .unwrap();
+    tries.dedup();
+    let well = stationary(Array1::zeros(ring.dimension()), surface);
+    let well = MetastableWell::new(well, RigidMotion::Held, HBAR).unwrap();
+    let state = &found.state;
+    let bent = hessians(&state.path, surface);
+    let rate = well.ring_rate(&found.ring, &state.path, &state.native, &bent);
+    (found, rate, tries)
+}
+
+/// The rings of [`a_ring_that_its_mesh_holds_has_no_rate`], when the search may
+/// choose the nodes.
+#[test]
+fn a_ring_that_its_mesh_holds_gets_more_nodes() {
+    let free = array![[0.0]];
+    let kind = ReferenceDiscretization::default();
+    let ring = RingAction::new(free.view(), kind, cold(), 32, RingClosure::Reflected).unwrap();
+    for shape in [[1.8, 4.0], [0.7, 2.0], [1.6, 3.0]] {
+        let start: Vec<_> = times(&ring).iter().map(|t| pulse(*t, shape)).collect();
+        let (found, rate, tries) = searched(&ring, &start, &Tilted);
+        assert!(found.converged(), "{:?}", found.status);
+        assert!(tries.len() == 2 && tries[1] > 100, "{tries:?}");
+        assert_eq!(found.ring.nodes(), tries[1]);
+        let rate = rate.unwrap();
+        let error = (rate.log_rate + 26.897_11).abs();
+        assert!(error < 0.02 && error < rate.log_rate_error, "{rate:?}");
+    }
+}
+
+/// Forces 27.2 times too large make no orbit on any ring. The search tries once
+/// more, and the error then names the forces.
+#[test]
+fn a_ring_that_more_nodes_do_not_cure_has_one_second_try() {
+    let free = array![[0.0]];
+    let kind = ReferenceDiscretization::default();
+    let ring = RingAction::new(free.view(), kind, PERIOD, 40, RingClosure::Reflected).unwrap();
+    let factor = 27.2_f64;
+    let start: Vec<_> = times(&ring)
+        .iter()
+        .map(|t| array![bounce(factor.sqrt() * t)])
+        .collect();
+    let (found, rate, tries) = searched(&ring, &start, &Scaled(factor));
+    assert!(found.converged(), "{:?}", found.status);
+    assert!(tries.len() == 2 && tries[1] > 200, "{tries:?}");
+    let error = rate.unwrap_err().to_string();
+    assert!(error.contains("forces do not match"), "{error}");
+}
+
+/// A ring at rest in the well or on the barrier rests there on any mesh.
+#[test]
+fn a_ring_at_rest_has_one_try() {
+    let free = array![[0.0]];
+    let kind = ReferenceDiscretization::default();
+    let ring = RingAction::new(free.view(), kind, 6.0, 4, RingClosure::Reflected).unwrap();
+    for (centre, end) in [(0.05, 0.0), (0.6, 2.0 / 3.0)] {
+        let start: Vec<_> = times(&ring)
+            .iter()
+            .map(|t| array![centre + 0.02 * (PI * t / 3.0).cos()])
+            .collect();
+        let (found, _, tries) = searched(&ring, &start, &Cubic);
+        assert!(found.converged() && found.state.counts.steps > 0);
+        assert!((found.state.path[0][0] - end).abs() < 1e-9);
+        assert_eq!(tries, [4]);
+    }
 }
 
 /// [`Cubic`] with its forces and Hessians in another unit than its energies.

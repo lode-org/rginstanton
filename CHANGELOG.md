@@ -23,10 +23,20 @@ Its version is 0.10.0 and not 0.9.2, because `log_rate` of `RingRate` and `ArcRa
 - `thermal_instanton_start` has a start near the crossover temperature. It returned the error "Thermal period is too short for this harmonic-cut branch" there, because no motion that comes near the minimum has such a period. The start is now a small oscillation about the saddle, where the geodesic gives none and the temperature is above a third of the crossover temperature.
   - On 453 model valleys at 1.02 to 3 times the crossover period, 2059 of 2350 runs that ended in an error now lead to an orbit with one unstable direction. The starts that worked before are the same.
   - Where no small orbit exists, as in most valleys that bend strongly just below the crossover temperature, it is still an error, which says so.
-- `optimize_ring` tries once more by itself with more nodes when the links of a reflected ring without constraints are too long for the fastest vibration along the path. It takes as many nodes as this vibration needs, and at most `RingSearchOptions::maximum_nodes`, 1024 by default. With 0 there is no second try.
+- `optimize_ring` tries once more by itself with more nodes when the links of a reflected ring without constraints are too long. It takes as many nodes as the fastest vibration along the path needs, and at most `RingSearchOptions::maximum_nodes`, 1024 by default. With 0 there is no second try.
   - `RingSearch` has the new field `ring`, the ring of the path that was found. Give this ring to `MetastableWell::ring_rate`: the ring of the caller has too few nodes after a second try, and the rate refuses it.
-  - On 3000 bent model wells with the default start, 128 first tries stopped this way. All 128 now have a rate, on 134 to 370 nodes, and each agrees with that on 1024 nodes within its error. The second try took 1096 evaluations and 848 Hessians in the median, against 5936 and 1024 of the first.
-  - A search that converges, or stops for another reason, is the same as before and takes the same calls. `optimize_learned_ring` has no second try.
+  - It does so when the search stops at a singular step or at its limit of iterations while the links are too long for this vibration, and when it converges on a path that is no orbit and has no rate. The check of the path takes no evaluation.
+  - On 3000 bent model wells with the default start, 2403 have a rate after the first try, and 2984 with the second, 2 of them from a first path that was small but not at rest. A search whose first path has a rate gives the same numbers as before and takes the same calls. `optimize_learned_ring` has no second try.
+
+    | First try | Wells | With a rate now | Evaluations and Hessians, first try | Second try |
+    |---|---|---|---|---|
+    | Singular step | 128 | 128 | 5936, 1024 | 1096, 848 |
+    | Limit of iterations | 44 | 44 | 10944, 2048 | 1080, 840 |
+    | No orbit | 408 | 407 | 224, 192 | 700, 522 |
+
+    The costs are medians. The well that is left has an orbit, and its rate asks for 424 nodes instead of 349.
+  - The rates of the last two groups agree with those on 256 nodes within their error. Against 1024 nodes 3 of 453 are off by up to 1.1 times their error.
+  - A ring that has come to rest in one point is not tried again.
 
 ### Changed
 
@@ -46,7 +56,7 @@ Its version is 0.10.0 and not 0.9.2, because `log_rate` of `RingRate` and `ArcRa
 - `thermal_instanton_start` takes 37 to 183 calls and no Hessian on the wells of its guide, where it took 250 to 310 calls and two or three Hessians for each image. In straight valleys between a light and a heavy coordinate, with mass ratios from 1 to 1836, half of the starts take fewer than 200 calls. It estimates the curvature along the path from the gradients it has and the Hessians at the minimum and the saddle.
 - `thermal_instanton_start` refuses a `ring_nodes` that is too small to follow the motion, with the number that it takes. By default it takes more nodes in valleys that bend toward a heavy coordinate and where a light coordinate crosses fast.
 - The rules `GaussLegendre` and `GaussJacobi` of `TurningQuadratureRule` take their nodes and weights from the pure-Rust module `rules` of `gauss-jacobi-quad` 0.6.1, which rounds each number once. On two model barriers with 4 to 512 nodes, the actions and periods from them change by at most 1.3e-15, and the Goswami factors by at most 8e-14. The default rule keeps all its digits.
-- Every run-time call of `exp`, `ln`, `exp_m1`, `ln_1p` and `acos` goes to `rgsafemath-core`. Its results have the same bits on every CPU, while those of the system `libm` depend on whether the CPU has fused multiply-add. Results can change in their last digits. The power-of-two scale of a closed chain comes from the exponent of a number and needs no logarithm.
+- Every run-time call of `exp`, `ln`, `exp_m1`, `ln_1p`, `acos` and `atan` goes to `rgsafemath-core`. Its results have the same bits on every CPU, while those of the system `libm` depend on whether the CPU has fused multiply-add. Results can change in their last digits. The power-of-two scale of a closed chain comes from the exponent of a number and needs no logarithm.
 - Sines and cosines of a multiple of pi come from the half-turn kernels of `rgsafemath-core`, which reduce the angle without rounding: the turning-point quadratures of `goswami` and the cosine series of the start near the crossover temperature.
 - The Euclidean norms of paths and forces come from `rgmin::vecops`, which compensates the rounding of the sum. The four private copies are gone.
 - The distance and the speed along the tail of a geodesic come from one set of exponentials, and the logarithms of the amplitudes are taken once. With the exponentials and logarithms above, the test programs of the geodesic clock and of `thermal_instanton_start` run 2.9 and 1.7 times faster, and the one of the geodesics through valleys 1.4 times.
