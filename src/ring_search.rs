@@ -380,7 +380,7 @@ impl RingSearch {
         state.counts = search.counts;
         if status == PathSearchStatus::Converged
             && extent(&state.path) > AT_REST * extent(&self.state.path)
-            && !search.misses_orbit(&state)?
+            && (search.hessians.is_empty() || !search.misses_orbit(&state)?)
         {
             *self = Self {
                 ring,
@@ -1310,6 +1310,29 @@ mod tests {
             assert!(held.converged() && held.ring == action);
             assert_eq!((&held.state.path, held.state.counts.steps), (path, 1));
         }
+    }
+
+    /// Neither part of the search takes a step, and there are no Hessians.
+    #[test]
+    fn a_path_at_rest_on_both_rings_needs_no_hessians() {
+        let surface = Valley::new(cubic);
+        let plain = ring(None, 60, RingClosure::Reflected);
+        let start = bounce(&plain, 1.3);
+        let orbit = optimize_ring(&plain, &start, None, &surface, &tight(), |_| ()).unwrap();
+        let action = RingAction::new(
+            array![[1e-9, 0.0], [0.0, 1e-9]].view(),
+            ReferenceDiscretization::default(),
+            PERIOD,
+            60,
+            RingClosure::Reflected,
+        )
+        .unwrap();
+        let loose = tight().with_force_tolerance(1e-6);
+        let path = &orbit.state.path;
+        let found = optimize_ring(&action, path, None, &surface, &loose, |_| ()).unwrap();
+        assert!(found.converged() && found.ring == plain);
+        assert_eq!(&found.state.path, path);
+        assert_eq!(found.state.counts.search_hessians, 0);
     }
 
     /// The new nodes lie on the same curve, and the same nodes come back.
