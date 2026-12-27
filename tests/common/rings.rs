@@ -81,7 +81,8 @@ pub fn relaxed(
     relaxed_within(ring, start, planes, surface, 1e-11)
 }
 
-/// The stationary ring next to `start`, up to forces of `bound`.
+/// The stationary ring next to `start`, up to forces of `bound`, on the nodes
+/// of `ring`.
 pub fn relaxed_within(
     ring: &RingAction,
     start: &[Array1<f64>],
@@ -89,7 +90,9 @@ pub fn relaxed_within(
     surface: &impl PathSurface,
     bound: f64,
 ) -> RingState {
-    let options = RingSearchOptions::default().with_force_tolerance(bound);
+    let options = RingSearchOptions::default()
+        .with_force_tolerance(bound)
+        .with_maximum_nodes(0);
     let found = optimize_ring(ring, start, planes, surface, &options, |_| ()).unwrap();
     let residuals = &found.state.residuals;
     assert!(found.converged(), "{:?} {residuals:?}", found.status);
