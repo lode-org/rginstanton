@@ -65,6 +65,7 @@
 
 use ndarray::{Array1, Array2, ArrayView1, Axis};
 use rgmin::krylov::{Fgmres, fgmres};
+use std::f64::consts::PI;
 
 use crate::arc_newton::constrained_step;
 use crate::cyclic_chain::{CyclicChain, apply_links};
@@ -84,6 +85,11 @@ const REFINEMENT_PRODUCTS: usize = 24;
 /// Longest link, in units of `1 / omega` of the fastest vibration along the
 /// path, that is not blamed for a search that stalls.
 const LONGEST_LINK: f64 = 1.0;
+
+/// Length of the links of a second try in the same units. Of 128 model wells
+/// whose first links were too long, all led to a rate with links of 0.45 and
+/// 123 with links of 0.5.
+const FINER_LINK: f64 = 0.3;
 
 /// Tolerances, step limits and variants of [`optimize_ring`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -112,6 +118,10 @@ pub struct RingSearchOptions {
     /// Longest displacement of a node in the differences that stand in for
     /// Hessian-vector products of a surface without them.
     pub hessian_step: f64,
+    /// Most stored nodes of a second try, which a reflected ring without
+    /// constraints gets when its links are too long; see [`optimize_ring`].
+    /// With zero there is no second try.
+    pub maximum_nodes: usize,
 }
 
 impl Default for RingSearchOptions {
@@ -126,6 +136,7 @@ impl Default for RingSearchOptions {
             full_stationarity: true,
             refine_above: None,
             hessian_step: 5e-5,
+            maximum_nodes: 1024,
         }
     }
 }
@@ -140,6 +151,7 @@ with_setters!(RingSearchOptions {
     with_full_stationarity => full_stationarity: val bool,
     with_refine_above => refine_above: opt f64,
     with_hessian_step => hessian_step: val f64,
+    with_maximum_nodes => maximum_nodes: val usize,
 });
 
 impl RingSearchOptions {
@@ -216,6 +228,9 @@ pub struct RingState {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct RingSearch {
+    /// The ring of `state`. It has more nodes than the given one when a second
+    /// try has converged.
+    pub ring: RingAction,
     pub state: RingState,
     pub status: PathSearchStatus,
 }
@@ -241,6 +256,9 @@ pub(crate) struct Search<'a, S: ?Sized> {
     /// Fractions of one step that are tried.
     pub(crate) trials: usize,
     pub(crate) counts: PathSearchCounts,
+    /// Nodes with links short enough for the motion, once the search has
+    /// stopped because its own are too long.
+    enough_nodes: Option<usize>,
 }
 
 /// Find a stationary path of `action` near `initial`.
@@ -250,20 +268,88 @@ pub(crate) struct Search<'a, S: ?Sized> {
 /// reflected ring none. `observe` sees the first state and every accepted one,
 /// for a checkpoint or a log. A search that ends early returns its last state
 /// with the reason; an error is one of the surface or of the input.
+///
+/// A reflected ring without constraints that stops because its links are too
+/// long for the fastest vibration along the path is tried once more, from the
+/// first path on as many nodes as this vibration needs, up to
+/// [`RingSearchOptions::maximum_nodes`]. When that converges,
+/// [`RingSearch::ring`] is the ring with more nodes, and the rate takes this
+/// ring and not `action`. Otherwise the outcome is that of the first try. The
+/// counts are those of both tries, `observe` sees the states of both, and
+/// [`RingSearchOptions::maximum_iterations`] holds for each.
 pub fn optimize_ring<S: PathSurface + ?Sized>(
     action: &RingAction,
     initial: &[Array1<f64>],
     constraints: Option<&PathConstraints>,
     surface: &S,
     options: &RingSearchOptions,
-    observe: impl FnMut(&RingState),
+    mut observe: impl FnMut(&RingState),
 ) -> Result<RingSearch, SaddleError> {
     let none = PathConstraints::none(action.nodes() * action.dimension());
     let constraints = constraints.unwrap_or(&none);
     let (mut search, first) = Search::begin(action, constraints, surface, *options, initial)?;
-    let (mut state, status) = search.run(first, options.maximum_iterations, observe)?;
+    let (mut state, mut status) = search.run(first, options.maximum_iterations, &mut observe)?;
     state.counts = search.counts;
-    Ok(RingSearch { state, status })
+    let more = search
+        .enough_nodes
+        .filter(|nodes| (action.nodes() + 1..=options.maximum_nodes).contains(nodes));
+    if let (Some(nodes), RingClosure::Reflected, None) =
+        (more, action.closure(), constraints.planes())
+    {
+        let ring = action.with_nodes(nodes)?;
+        let path = reflected_path_on(initial, nodes);
+        let none = PathConstraints::none(nodes * ring.dimension());
+        let (mut second, mut first) = Search::begin(&ring, &none, surface, *options, &path)?;
+        second.counts.add(&state.counts);
+        first.counts = second.counts;
+        let (mut found, end) = second.run(first, options.maximum_iterations, &mut observe)?;
+        let counts = second.counts;
+        if end == PathSearchStatus::Converged {
+            found.counts = counts;
+            return Ok(RingSearch {
+                ring,
+                state: found,
+                status: end,
+            });
+        }
+        state.counts = counts;
+        if let PathSearchStatus::Unresolved(reason) = &mut status {
+            reason.push_str(&format!(
+                ". A second try with {nodes} nodes did not converge: {end:?}"
+            ));
+        }
+    }
+    Ok(RingSearch {
+        ring: action.clone(),
+        state,
+        status,
+    })
+}
+
+/// The path of a reflected ring on another number of nodes. Such a path is
+/// even about both of its ends, so it is a sum of cosines.
+fn reflected_path_on(path: &[Array1<f64>], nodes: usize) -> Vec<Array1<f64>> {
+    let given = path.len();
+    let wave = |k: usize, j: usize, n: usize| (PI * k as f64 * (j as f64 + 0.5) / n as f64).cos();
+    let amplitudes: Vec<_> = (0..given)
+        .map(|k| {
+            let share = if k == 0 { 1.0 } else { 2.0 } / given as f64;
+            let mut sum = Array1::zeros(path[0].len());
+            for (j, point) in path.iter().enumerate() {
+                sum.scaled_add(share * wave(k, j, given), point);
+            }
+            sum
+        })
+        .collect();
+    (0..nodes)
+        .map(|j| {
+            let mut point = Array1::zeros(path[0].len());
+            for (k, amplitude) in amplitudes.iter().enumerate() {
+                point.scaled_add(wave(k, j, nodes), amplitude);
+            }
+            point
+        })
+        .collect()
 }
 
 impl<'a, S: PathSurface + ?Sized> Search<'a, S> {
@@ -306,6 +392,7 @@ impl<'a, S: PathSurface + ?Sized> Search<'a, S> {
             error: None,
             trials: options.maximum_backtracks,
             counts: PathSearchCounts::default(),
+            enough_nodes: None,
         };
         let state = search.measure(path)?;
         Ok((search, state))
@@ -414,7 +501,7 @@ impl<'a, S: PathSurface + ?Sized> Search<'a, S> {
     /// with an almost free direction. The path can move along it and keep its
     /// force, as it does when its turn has left the end of half a ring.
     fn stall(
-        &self,
+        &mut self,
         state: &RingState,
         hessians: &[Array2<f64>],
         error: &SaddleError,
@@ -426,8 +513,10 @@ impl<'a, S: PathSurface + ?Sized> Search<'a, S> {
         }
         let length = self.action.step() * stiffest.sqrt();
         let cause = if length > LONGEST_LINK {
+            let enough = (nodes as f64 * length / FINER_LINK).ceil() as usize;
+            self.enough_nodes = Some(enough);
             format!(
-                "The links are too long for the motion: each lasts {length:.1} times 1/omega of the fastest vibration along the path; use more than {nodes} nodes"
+                "The links are too long for the motion: each lasts {length:.1} times 1/omega of the fastest vibration along the path; use about {enough} nodes instead of {nodes}"
             )
         } else if let Some(turn) = self.inner_turn(&state.path) {
             format!(
@@ -589,7 +678,6 @@ mod tests {
     use crate::path_search::separation;
     use crate::ring::RingClosure;
     use ndarray::{ArrayView2, array};
-    use std::f64::consts::PI;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// What the search Hessians are.
@@ -927,9 +1015,9 @@ mod tests {
         assert_eq!(still.state.evaluation.action, 0.0);
     }
 
-    /// Why the search ends from a bounce around `centre`, on half a ring, of
-    /// the height at which one direction gets free.
-    fn reason(nodes: usize, centre: f64) -> String {
+    /// Half a ring and a bounce on it around `centre`, of the height at which
+    /// one direction gets free.
+    fn free_bounce(nodes: usize, centre: f64) -> (RingAction, Vec<Array1<f64>>) {
         let surface = Valley::new(cubic);
         let action = ring(
             Some(ReferenceDiscretization::default()),
@@ -957,8 +1045,18 @@ mod tests {
                 &mut low
             }) = middle;
         }
-        let found = optimize_ring(&action, &path(high), None, &surface, &tight(), |_| ()).unwrap();
+        let start = path(high);
+        (action, start)
+    }
+
+    /// Why a single try from [`free_bounce`] ends.
+    fn reason(nodes: usize, centre: f64) -> String {
+        let (action, start) = free_bounce(nodes, centre);
+        let once = tight().with_maximum_nodes(0);
+        let surface = Valley::new(cubic);
+        let found = optimize_ring(&action, &start, None, &surface, &once, |_| ()).unwrap();
         assert_eq!(found.state.counts.steps, 0);
+        assert_eq!(found.ring, action);
         match found.status {
             PathSearchStatus::Unresolved(reason) => reason,
             status => panic!("{status:?}"),
@@ -969,11 +1067,74 @@ mod tests {
     fn a_ring_with_a_free_direction_names_the_cause() {
         let long = reason(20, 0.0);
         assert!(long.contains("each lasts 1.5 times 1/omega"), "{long}");
-        assert!(long.contains("use more than 20 nodes"), "{long}");
+        assert!(long.contains("use about 100 nodes instead of 20"), "{long}");
         let turned = reason(60, 0.25 * PERIOD);
         assert!(turned.contains("turns back at node 30 of 60"), "{turned}");
         let far = reason(60, 0.0);
         assert!(far.contains("Start from a path closer"), "{far}");
+    }
+
+    #[test]
+    fn links_that_are_too_long_get_a_second_try() {
+        let (action, start) = free_bounce(20, 0.0);
+        let run = |options: RingSearchOptions, constraints: Option<&PathConstraints>| {
+            let surface = Valley::new(cubic);
+            let mut seen = Vec::new();
+            let watch = |state: &RingState| seen.push((state.path.len(), state.counts));
+            let found = optimize_ring(&action, &start, constraints, &surface, &options, watch);
+            let found = found.unwrap();
+            let used = surface.evaluations.load(Ordering::Relaxed);
+            assert_eq!(found.state.counts.evaluations, used);
+            assert_eq!(found.ring.nodes(), found.state.path.len());
+            (found, seen)
+        };
+        let (found, seen) = run(tight(), None);
+        assert!(found.converged(), "{:?}", found.status);
+        let ring = &found.ring;
+        assert_eq!((ring.nodes(), ring.duration()), (100, PERIOD));
+        assert_eq!(ring.reference().curvature(), action.reference().curvature());
+        assert_eq!((seen[0].0, seen[1].0), (20, 100));
+        assert_eq!(seen[1].1.evaluations, 120);
+        assert_eq!(seen.last().unwrap().1, found.state.counts);
+
+        // Not when it takes too many nodes, and not on constraint planes.
+        let mut normal = Array2::zeros((40, 1));
+        normal[(39, 0)] = 1.0;
+        let plane = PathConstraints::new(normal, array![0.0]).unwrap();
+        for (options, constraints) in [
+            (tight().with_maximum_nodes(99), None),
+            (tight(), Some(&plane)),
+        ] {
+            let (once, seen) = run(options, constraints);
+            assert!(!once.converged());
+            assert_eq!((once.ring.nodes(), seen.len()), (20, 1));
+        }
+
+        // A second try that fails leaves the outcome of the first.
+        let (failed, seen) = run(tight().with_maximum_iterations(1), None);
+        assert_eq!((failed.ring.nodes(), seen.len()), (20, 3));
+        match &failed.status {
+            PathSearchStatus::Unresolved(reason) => {
+                assert!(reason.contains("instead of 20"), "{reason}");
+                assert!(reason.contains("with 100 nodes did not"), "{reason}");
+            }
+            status => panic!("{status:?}"),
+        }
+    }
+
+    /// The new nodes lie on the same curve, and the same nodes come back.
+    #[test]
+    fn a_reflected_path_keeps_its_curve_on_more_nodes() {
+        let curve = |t: f64| array![1.0 + 0.5 * t.cos() - 0.2 * (3.0 * t).cos(), (2.0 * t).cos()];
+        let on = |n: usize| -> Vec<_> {
+            (0..n)
+                .map(|j| curve(PI * (j as f64 + 0.5) / n as f64))
+                .collect()
+        };
+        for nodes in [8, 9, 50] {
+            let moved = reflected_path_on(&on(8), nodes);
+            assert!(separation(&moved, &on(nodes)) < 1e-14);
+        }
     }
 
     #[test]

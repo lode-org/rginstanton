@@ -23,6 +23,10 @@ Its version is 0.10.0 and not 0.9.2, because `log_rate` of `RingRate` and `ArcRa
 - `thermal_instanton_start` has a start near the crossover temperature. It returned the error "Thermal period is too short for this harmonic-cut branch" there, because no motion that comes near the minimum has such a period. The start is now a small oscillation about the saddle, where the geodesic gives none and the temperature is above a third of the crossover temperature.
   - On 453 model valleys at 1.02 to 3 times the crossover period, 2059 of 2350 runs that ended in an error now lead to an orbit with one unstable direction. The starts that worked before are the same.
   - Where no small orbit exists, as in most valleys that bend strongly just below the crossover temperature, it is still an error, which says so.
+- `optimize_ring` tries once more by itself with more nodes when the links of a reflected ring without constraints are too long for the fastest vibration along the path. It takes as many nodes as this vibration needs, and at most `RingSearchOptions::maximum_nodes`, 1024 by default. With 0 there is no second try.
+  - `RingSearch` has the new field `ring`, the ring of the path that was found. Give this ring to `MetastableWell::ring_rate`: the ring of the caller has too few nodes after a second try, and the rate refuses it.
+  - On 3000 bent model wells with the default start, 128 first tries stopped this way. All 128 now have a rate, on 134 to 370 nodes, and each agrees with that on 1024 nodes within its error. The second try took 1096 evaluations and 848 Hessians in the median, against 5936 and 1024 of the first.
+  - A search that converges, or stops for another reason, is the same as before and takes the same calls. `optimize_learned_ring` has no second try.
 
 ### Changed
 
@@ -84,7 +88,7 @@ Its version is 0.10.0 and not 0.9.2, because `log_rate` of `RingRate` and `ArcRa
   - Errors of real forces pass. Errors of 3e-4 hartree/bohr moved that ratio by less than 2 % on barriers of 0.002 to 0.02 hartree, and a constant error does not count.
   - With the wrong sign the search often does not converge. Its error now says that the forces of the last band do not match the energies.
 - `optimize_ring` names the cause when it stops at a ring that can move without a force. It said "closed-chain response misses its equations", as if the solution were wrong. The solution was right to about 1e-6 or better, but the equations were almost singular.
-  - With links that are too long for the fastest vibration along the path, the error gives their length and asks for more nodes. On 3000 bent model wells with the default start, 128 searches stopped this way, and all of them have a rate with 128 to 264 nodes.
+  - With links that are too long for the fastest vibration along the path, the error gives their length and the number of nodes to use. On 3000 bent model wells with the default start, 128 searches stopped this way, and all of them have a rate with 128 to 264 nodes.
   - Where the links are short and the path of a reflected ring turns back between its ends, the error names the node.
   - `CyclicChain::solve` says that the chain is almost singular. Its bounds are the same.
   - A response that does miss its equations, because a small pivot cost digits, is solved once more for what is left. All other responses are the same.

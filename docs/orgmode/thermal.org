@@ -64,6 +64,8 @@ A periodic path may start anywhere on its orbit. One constraint has to hold that
 | =IterationLimit=, =TrustBoundary= | The search used its steps, or reached the displacement it was allowed. |
 | =Unresolved= | The equations of a step were singular, or so close to it that rounding decides the step. For a ring the text names the cause: links that are too long for the fastest vibration along the path, or a reflected ring that turns back between its ends. |
 
+When the links of a reflected ring are too long, =optimize_ring= tries once more by itself, from the first path on as many nodes as the fastest vibration needs. Only these searches cost more. The outcome then has another ring than the one you gave: take =RingSearch::ring= for the rate. =RingSearchOptions::maximum_nodes= limits the second try to 1024 nodes, and 0 turns it off. A ring with constraints has no second try, because its planes belong to its nodes, and neither has =optimize_learned_ring=.
+
 Just below the crossover temperature the instanton is a small orbit around the saddle, and a plain search may end at rest on the saddle instead. [[file:geodesic.org][thermal_instanton_start]] gives a ring of the right amplitude there. =optimize_ring_amplitude= searches on planes of constant amplitude and finds the orbit from the way the force depends on it @@rst::cite:`grabertCrossoverThermalHopping1984`@@.
 
 * The rate

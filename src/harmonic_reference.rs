@@ -151,7 +151,7 @@ pub fn frequency_fitted_kinetic(
 }
 
 /// A fixed link construction over one duration.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct HarmonicReference {
     curvature: Array2<f64>,
     kernel: GaussianSegment,
@@ -210,6 +210,15 @@ impl HarmonicReference {
     /// The reference blocks of the link.
     pub fn kernel(&self) -> &GaussianSegment {
         &self.kernel
+    }
+
+    /// The construction of the link.
+    pub(crate) fn discretization(&self) -> ReferenceDiscretization {
+        if self.fitted {
+            ReferenceDiscretization::FrequencyFittedKinetic
+        } else {
+            ReferenceDiscretization::SymmetricResidual
+        }
     }
 
     /// The reference curvature, after any clipping.
