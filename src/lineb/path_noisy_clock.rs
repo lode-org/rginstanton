@@ -8,6 +8,8 @@
 
 use std::f64::consts::SQRT_2;
 
+use rgsafemath_core::atan_certified;
+
 use super::{EndChord, Level, Sample, TimeKnot, end_rate, energy_roundoff};
 use crate::error::SaddleError;
 use crate::minmode::PointSurface;
@@ -272,7 +274,7 @@ impl TurnPanel {
         } else if bend > 0.0 {
             turned.atanh() / turned
         } else {
-            turned.atan() / turned
+            atan_certified(turned) / turned
         };
         let speed = (turn.speed + 4.0 * middle.speed + inner.speed) / 6.0;
         let miss = (middle.gap - at_middle).abs();
