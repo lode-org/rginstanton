@@ -56,16 +56,22 @@ fn main() -> Result<(), SaddleError> {
     let options = RingSearchOptions::default().with_force_tolerance(1e-9);
     let found = optimize_ring(&ring, &start, None, &Cubic, &options, |_| ())?;
     assert!(found.converged(), "{:?}", found.status);
-    let state = found.state;
 
-    // 3. Its rate, relative to the well at the same temperature.
+    // 3. Its rate, relative to the well at the same temperature. The ring is
+    //    the one the search found: a second try has more nodes than `ring`.
     let minimum = StationaryPoint {
         position: array![0.0],
         energy: 0.0,
         hessian: curvature.clone(),
     };
     let well = MetastableWell::new(minimum, RigidMotion::Held, hbar)?;
-    let rate = well.ring_rate(&ring, &state.path, &state.native, &hessians(&state.path))?;
+    let state = &found.state;
+    let rate = well.ring_rate(
+        &found.ring,
+        &state.path,
+        &state.native,
+        &hessians(&state.path),
+    )?;
     println!(
         "ring: action {:.6}, ln k {:.4} +- {:.4}, {} evaluations in {} batches, {} Hessians",
         state.evaluation.action,

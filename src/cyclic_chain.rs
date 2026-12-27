@@ -227,7 +227,7 @@ const CLEAR_PIVOT: f64 = 1e-6;
 /// all their combinations, is longest. A single node of `d` coordinates holds no
 /// more than `d` directions, and the first node stays unless another one gains
 /// a factor of two in the square. The second is the longest one beyond the hill
-/// that the first is on.
+/// that the first is on. A flat top belongs to that hill.
 fn openings(normals: ArrayView2<'_, f64>, d: usize) -> Result<Vec<usize>, SaddleError> {
     let k = normals.ncols();
     if k == 0 {
@@ -252,8 +252,8 @@ fn openings(normals: ArrayView2<'_, f64>, d: usize) -> Result<Vec<usize>, Saddle
         top = next;
     }
     let at = |step: usize| (top + step) % nodes;
-    let falling = |step: &usize| held[at(*step)] < held[at(*step - 1)];
-    let rising = |step: &usize| held[at(*step)] < held[at(*step + 1)];
+    let falling = |step: &usize| held[at(*step)] <= held[at(*step - 1)];
+    let rising = |step: &usize| held[at(*step)] <= held[at(*step + 1)];
     let after = (1..nodes).take_while(falling).count();
     let before = (1..nodes).rev().take_while(rising).count();
     let second = (after + 1..nodes - before)
@@ -1153,6 +1153,33 @@ mod tests {
                     assert!(solution.values.iter().all(|v| v.is_finite()));
                 }
             }
+        }
+    }
+
+    /// Two nodes share the top of the hill. The other opening lies past that
+    /// level stretch, on every rotation of the heights.
+    #[test]
+    fn a_level_top_opens_beyond_its_hill() {
+        let heights = [0.1, 5.0, 5.0, 1.0, 0.01, 3.0, 4.0, 2.0];
+        let nodes = heights.len();
+        for shift in 0..nodes {
+            let mut normals = Array2::zeros((nodes, 1));
+            let mut level = Vec::new();
+            for j in 0..nodes {
+                let height = heights[(j + shift) % nodes];
+                normals[(j, 0)] = height;
+                if height == 5.0 {
+                    level.push(j);
+                }
+            }
+            let found = openings(normals.view(), 1).unwrap();
+            assert_eq!(found.len(), 2, "shift {shift}: {found:?}");
+            assert_ne!(found[0], found[1], "shift {shift}");
+            let both = level.contains(&found[0]) && level.contains(&found[1]);
+            assert!(
+                !both,
+                "shift {shift}: {found:?} are both nodes of the level top {level:?}"
+            );
         }
     }
 

@@ -64,7 +64,7 @@ static rginstanton_status_t held_pair(void *user, rginstanton_surface_request_t 
   return RGINSTANTON_OK;
 }
 
-/* The energies of surface with an error of up to 1e-7 that changes at each point. */
+/* Energies from surface, with an error of at most 1e-7 that changes at each point. */
 static rginstanton_status_t noisy(void *user, rginstanton_surface_request_t *req) {
   const rginstanton_status_t status = surface(user, req);
   const int64_t rows =

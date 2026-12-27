@@ -98,7 +98,7 @@ Its version is 0.10.0 and not 0.9.2, because `log_rate` of `RingRate` and `ArcRa
   - Errors of real forces pass. Errors of 3e-4 hartree/bohr moved that ratio by less than 2 % on barriers of 0.002 to 0.02 hartree, and a constant error does not count.
   - With the wrong sign the search often does not converge. Its error now says that the forces of the last band do not match the energies.
 - `optimize_ring` names the cause when it stops at a ring that can move without a force. It said "closed-chain response misses its equations", as if the solution were wrong. The solution was right to about 1e-6 or better, but the equations were almost singular.
-  - With links that are too long for the fastest vibration along the path, the error gives their length and the number of nodes to use. On 3000 bent model wells with the default start, 128 searches stopped this way, and all of them have a rate with 128 to 264 nodes.
+  - With links that are too long for the fastest vibration along the path, the error gives their length and the number of nodes to use.
   - Where the links are short and the path of a reflected ring turns back between its ends, the error names the node.
   - `CyclicChain::solve` says that the chain is almost singular. Its bounds are the same.
   - A response that does miss its equations, because a small pivot cost digits, is solved once more for what is left. All other responses are the same.

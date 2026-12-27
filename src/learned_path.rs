@@ -89,7 +89,7 @@
 //! let found = optimize_learned_ring(&ring, &start, None, &surface, &options, |_| ())?;
 //! assert!(found.converged());
 //! let error = found.state.evaluation.action - 8.0 / 15.0;
-//! assert!((error / (ring.step().powi(2) / 63.0) + 1.0).abs() < 0.01);
+//! assert!((error / (found.ring.step().powi(2) / 63.0) + 1.0).abs() < 0.01);
 //! # Ok::<(), SaddleError>(())
 //! ```
 
