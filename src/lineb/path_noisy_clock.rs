@@ -8,7 +8,7 @@
 
 use std::f64::consts::SQRT_2;
 
-use rgsafemath_core::atan_certified;
+use rgsafemath_core::{atan_certified, atanh_certified};
 
 use super::{EndChord, Level, Sample, TimeKnot, end_rate, energy_roundoff};
 use crate::error::SaddleError;
@@ -272,7 +272,7 @@ impl TurnPanel {
         let bent = if turned < 1e-8 {
             1.0
         } else if bend > 0.0 {
-            turned.atanh() / turned
+            atanh_certified(turned) / turned
         } else {
             atan_certified(turned) / turned
         };
