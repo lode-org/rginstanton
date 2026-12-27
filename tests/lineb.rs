@@ -900,6 +900,122 @@ fn both_molecular_alignments_converge_on_nonlinear_asymmetric_molecule() {
     );
 }
 
+/// What acts on [`BentAsymmetricTransfer`] from outside.
+#[derive(Clone, Copy, Debug)]
+enum Outside {
+    Nothing,
+    /// A soft trap for the centre of mass, where the molecule rests and feels no
+    /// force. It can turn.
+    Trap,
+    /// A uniform field on three charges with the sum zero. It can move.
+    Field,
+    /// A wall that attracts from afar and repels nearby.
+    Wall,
+}
+
+struct Placed(Outside);
+
+const PLACED_MASSES: [f64; 3] = [1.0, 16.0, 2.0];
+
+impl PointSurface for Placed {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let (mut energy, mut g) = BentAsymmetricTransfer.eval(x)?;
+        match self.0 {
+            Outside::Nothing => {}
+            Outside::Trap => {
+                let share = PLACED_MASSES.map(|m| m / PLACED_MASSES.iter().sum::<f64>());
+                for k in 0..3 {
+                    let com: f64 = (0..3).map(|a| share[a] * x[3 * a + k]).sum();
+                    energy += 0.01 * com * com;
+                    for a in 0..3 {
+                        g[3 * a + k] += 0.02 * share[a] * com;
+                    }
+                }
+            }
+            Outside::Field => {
+                for (a, charge) in [0.05, -0.1, 0.05].into_iter().enumerate() {
+                    energy += charge * x[3 * a + 1];
+                    g[3 * a + 1] += charge;
+                }
+            }
+            Outside::Wall => {
+                for a in 0..3 {
+                    let near = (-(x[3 * a + 2] + 1.0)).exp();
+                    energy += 0.1 * near * (near - 2.0 * (-1.0_f64).exp());
+                    g[3 * a + 2] -= 0.2 * near * (near - (-1.0_f64).exp());
+                }
+            }
+        }
+        Ok((energy, g))
+    }
+}
+
+/// The path of [`Placed`] from a seed whose centre of mass is at the origin.
+fn placed_path(outside: Outside, masses: Masses) -> rginstanton::LinebPath {
+    let level = 0.4_f64;
+    let turn = (1.0 / level).sqrt().acosh();
+    let seed = Array2::from_shape_fn((9, 9), |(i, k)| {
+        let s = 0.7 * turn * (i as f64 / 4.0 - 1.0);
+        let (u, v, w) = (2.0 + s, 2.0 - s, 3.2);
+        let along = (u * u + w * w - v * v) / (2.0 * w);
+        let x = [
+            0.0,
+            0.0,
+            0.0,
+            along,
+            (u * u - along * along).sqrt(),
+            0.0,
+            w,
+            0.0,
+            0.0,
+        ];
+        let com = (0..3)
+            .map(|a| PLACED_MASSES[a] * x[3 * a + k % 3])
+            .sum::<f64>()
+            / PLACED_MASSES.iter().sum::<f64>();
+        x[k] - com
+    });
+    let config = LinebConfig::new(1e-3, 1e-3)
+        .with_spring(0.2)
+        .with_time_step(0.05);
+    let mut session = LinebSession::new(config, masses, seed, level).unwrap();
+    let report = session.run(&Placed(outside), 5000).unwrap();
+    assert_eq!(report.status, LinebStatus::Converged, "{outside:?}");
+    session.path(&Placed(outside)).unwrap()
+}
+
+/// Without [`Masses::molecule`] the six rigid motions of a free molecule count
+/// as vibrations without a frequency. The rate says so, and only then.
+#[test]
+fn the_rate_of_a_free_molecule_without_alignment_is_marked() {
+    let coordinates = || {
+        let each = Array1::from_shape_fn(9, |i| PLACED_MASSES[i / 3]);
+        Masses::coordinates(each.view()).unwrap()
+    };
+    for (outside, masses, marked) in [
+        (Outside::Nothing, coordinates(), true),
+        (
+            Outside::Nothing,
+            Masses::molecule(&PLACED_MASSES).unwrap(),
+            false,
+        ),
+        (Outside::Trap, coordinates(), false),
+        (Outside::Field, coordinates(), false),
+        (Outside::Wall, coordinates(), false),
+    ] {
+        let path = placed_path(outside, masses);
+        for beads in [16, 17] {
+            let rate = hqtst_rate(&Placed(outside), &path, beads).unwrap();
+            assert_eq!(rate.free_molecule, marked, "{outside:?}, {beads} beads");
+            #[cfg(feature = "lineb-interpolated-hessian")]
+            {
+                let rate = hqtst_rate_interpolated_hessian(&Placed(outside), &path, beads).unwrap();
+                assert_eq!(rate.free_molecule, marked, "{outside:?}, {beads} beads");
+            }
+        }
+    }
+}
+
 /// Measuring a path whose unrefined endpoints still sit strictly above `E`
 /// must not trigger a bisection storm at `u = 0`.
 #[test]

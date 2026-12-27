@@ -79,6 +79,7 @@ mod action;
 mod align;
 mod continue_energy;
 pub(crate) mod force_scale;
+mod free;
 mod mass;
 mod optimize;
 mod path;

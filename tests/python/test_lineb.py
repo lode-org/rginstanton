@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import warnings
 import zlib
 
 import numpy as np
@@ -209,6 +210,39 @@ def test_molecule_on_a_fixed_surface_is_refused(adjacent: bool) -> None:
         lineb_rate_from_hessians(
             lambda x: surface(x, 1.0), positions, masses, 0.25, 8, np.zeros((9, 6, 6)), **aligned
         )
+
+
+def test_a_rate_of_a_free_molecule_without_alignment_warns() -> None:
+    masses = np.array([4.0, 1.0])
+
+    def surface(x: np.ndarray, field: float) -> tuple[np.ndarray, np.ndarray]:
+        first, second = x.reshape(2, 3)
+        bond = np.linalg.norm(second - first)
+        height = 1 / np.cosh(bond - 2) ** 2
+        pull = -2 * height * np.tanh(bond - 2) * (second - first) / bond
+        energy = height + field * (first**2).sum() / 2
+        return np.array([energy]), np.concatenate([field * first - pull, pull]).reshape(1, 6)
+
+    positions = np.zeros((9, 6))
+    positions[:, 3] = 2 + 0.9 * np.linspace(-np.arccosh(2), np.arccosh(2), 9)
+
+    def solve(field: float, **options) -> LinebResult:
+        return lineb_solve(
+            lambda x: surface(x, field), positions, masses, 0.25, 1e-2, 1e-2,
+            endpoint_convergence=True, **options,
+        )
+
+    for options in ({}, {"interpolated_hessian": True}):
+        with pytest.warns(RuntimeWarning, match="molecular=True") as seen:
+            solve(0.0, beads=8, **options)
+        assert seen[0].filename == __file__
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        solve(0.0)
+        solve(0.0, beads=8, molecular=True)
+        solve(0.1, beads=8)
+        with pytest.raises(RuntimeWarning, match="molecular=True"):
+            solve(0.0, beads=8)
 
 
 def test_lineb_fixed_endpoint_coefficient() -> None:

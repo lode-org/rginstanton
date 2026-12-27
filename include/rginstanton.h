@@ -128,7 +128,9 @@ rginstanton_status_t rginstanton_lineb_config_default(double opt_tol, double per
  * first, which makes the action too large when the molecule turns far
  * along the band. With 1 and 2 a surface whose energy changes when the
  * whole molecule moves or turns is RGINSTANTON_INVALID_PARAMETER; use 0
- * there. beads 0 returns the path only and writes NaN into
+ * there. A rate of a free molecule with 0 is wrong, and
+ * rginstanton_lineb_free_molecule tells so after the call.
+ * beads 0 returns the path only and writes NaN into
  * log_rate_over_reactant; beads must be 0 or from 2 to
  * RGINSTANTON_LINEB_MAX_BEADS. An unconverged
  * path returns RGINSTANTON_STALLED after writing the last images into
@@ -414,6 +416,13 @@ rginstanton_status_t rginstanton_lineb_solve_configured_optimizer(const rginstan
  * energies. NaN when that call met none or did not measure a path. */
 #define RGINSTANTON_HAS_LINEB_ENERGY_NOISE 1
 double rginstanton_lineb_energy_noise(void);
+
+/** 1 when the last LI-NEB call of this thread gave a rate with molecular 0 on
+ * the surface of a free molecule, and 0 otherwise. The energy then doesn't
+ * change when the molecule moves or turns, log_rate_over_reactant counts these
+ * six motions as vibrations and is wrong, and the call needs molecular 2. */
+#define RGINSTANTON_HAS_LINEB_FREE_MOLECULE 1
+int32_t rginstanton_lineb_free_molecule(void);
 
 /** Evaluate the harmonic quantum TST rate on an already-converged path using
  * externally supplied Cartesian Hessians at a strictly increasing subset of

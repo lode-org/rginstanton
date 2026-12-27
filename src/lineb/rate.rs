@@ -42,6 +42,7 @@ use ndarray::ArrayView2;
 use ndarray::{Array1, Array2, ArrayView1, s};
 
 use super::action::l2;
+use super::free::is_free_molecule;
 use super::mass::Masses;
 use super::optimize::LinebPath;
 use super::path;
@@ -130,6 +131,11 @@ pub struct HqtstRate {
     pub image_hessian_displacement: Option<f64>,
     /// How many eigenvalues that sum keeps.
     pub modes: usize,
+    /// True when the energy does not change as the molecule moves or turns, and
+    /// the masses are those of [`Masses::coordinates`]. The rigid motions are
+    /// then counted as vibrations without a frequency, and the rate is wrong.
+    /// Use [`Masses::molecule`].
+    pub free_molecule: bool,
     /// Log flux with the chosen gauge directions projected out. Free molecules
     /// require rigid-body factors and reactant normalization for an absolute rate.
     pub log_rate_over_reactant: f64,
@@ -253,6 +259,7 @@ fn hqtst_rate_observed<S: PointSurface>(
     let distinct = beads / 2 + 1;
     let mut energies = vec![0.0; beads];
     let mut blocks = Vec::with_capacity(distinct);
+    let mut free_molecule = true;
     for bead in 0..distinct {
         let cartesian = path.masses.to_cartesian(replicas.weighted.row(bead))?;
         let (energy, gradient) = counted.eval(cartesian.view())?;
@@ -262,13 +269,18 @@ fn hqtst_rate_observed<S: PointSurface>(
         observe(bead, cartesian.view(), gradient.view());
         energies[bead] = energy;
         energies[(beads - bead) % beads] = energy;
-        blocks.push(weighted_block(
+        let block = weighted_block(
             &counted,
             &path.masses,
             cartesian.view(),
             gradient.view(),
             step,
-        )?);
+        )?;
+        if bead == 0 || 2 * bead == beads {
+            free_molecule &=
+                is_free_molecule(&path.masses, cartesian.view(), gradient.view(), &block);
+        }
+        blocks.push(block);
     }
     let gauges = gauge_modes(&replicas.weighted, &path.masses)?;
     let spectrum = deflated_log_abs_det(beads * dof, &gauges, kappa, |vector| {
@@ -290,11 +302,11 @@ fn hqtst_rate_observed<S: PointSurface>(
     })?;
     finish(
         path,
-        &replicas.weighted,
+        &replicas,
         &energies,
-        replicas.period,
         spectrum,
         None,
+        free_molecule,
         RateWork {
             curvature: calls.load(Ordering::Relaxed) - distinct,
             beads: distinct,
@@ -653,9 +665,16 @@ fn interpolated_rate_on_supports<S: PointSurface>(
     let observations = checked::eval_batch(surface, coordinates.view())?;
     let mut energies = Vec::with_capacity(beads);
     let mut gradients = return_orbit.then(|| Array2::zeros(coordinates.dim()));
+    let mut free_molecule = true;
     for (i, (energy, gradient)) in observations.into_iter().enumerate() {
         if !energy.is_finite() || gradient.iter().any(|component| !component.is_finite()) {
             return Err(SaddleError::NonFinite("ring-polymer replica"));
+        }
+        if i == 0 || 2 * i == beads {
+            let mut block = blocks[i].clone();
+            block.diag_mut().mapv_inplace(|value| value - 2.0 * kappa);
+            free_molecule &=
+                is_free_molecule(&path.masses, coordinates.row(i), gradient.view(), &block);
         }
         if let Some(rows) = gradients.as_mut() {
             rows.row_mut(i).assign(&gradient);
@@ -664,11 +683,11 @@ fn interpolated_rate_on_supports<S: PointSurface>(
     }
     let rate = finish(
         path,
-        &replicas.weighted,
+        &replicas,
         &energies,
-        replicas.period,
         spectrum,
         step,
+        free_molecule,
         RateWork {
             curvature: setup_evaluations,
             beads,
@@ -687,13 +706,14 @@ struct RateWork {
 
 fn finish(
     path: &LinebPath<impl Sized>,
-    beads: &Array2<f64>,
+    replicas: &path::Replicas,
     energies: &[f64],
-    period: f64,
     spectrum: FluctuationSpectrum,
     image_hessian_displacement: Option<f64>,
+    free_molecule: bool,
     work: RateWork,
 ) -> Result<HqtstRate, SaddleError> {
+    let (beads, period) = (&replicas.weighted, replicas.period);
     let FluctuationSpectrum {
         log_abs_det,
         negative_modes,
@@ -711,6 +731,7 @@ fn finish(
         negative_modes,
         image_hessian_displacement,
         modes,
+        free_molecule,
         log_rate_over_reactant: log_rate,
         rate_over_reactant: if log_rate > f64::MAX.ln() {
             f64::INFINITY

@@ -5,7 +5,7 @@ use std::slice;
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
-use super::stencil::{clear_last_error, fail, set_energy_noise, set_last_error};
+use super::stencil::{clear_last_error, fail, set_energy_noise, set_free_molecule, set_last_error};
 use super::{
     CSurface, RGINSTANTON_ABI_MISMATCH, RGINSTANTON_INVALID_PARAMETER, RGINSTANTON_NULL_REPORT,
     RGINSTANTON_NULL_SURFACE, RGINSTANTON_OK, RGINSTANTON_SHAPE, RGINSTANTON_STALLED,
@@ -1159,6 +1159,7 @@ unsafe fn solve_inner(
     *counts = RginstantonLinebCounts::default();
     clear_last_error();
     set_energy_noise(None);
+    set_free_molecule(false);
     #[cfg(feature = "gpridge")]
     let mut unused_diagnostics = crate::gpridge::SearchDiagnostics::default();
     #[cfg(feature = "gpridge")]
@@ -1551,6 +1552,7 @@ unsafe fn solve_inner(
                 d.bead_evaluations = as_i64(rate.bead_evaluations);
                 d.image_hessian_step = rate.image_hessian_displacement.unwrap_or(f64::NAN);
             }
+            set_free_molecule(rate.free_molecule);
             out.log_rate_over_reactant = rate.log_rate_over_reactant;
             out.rate_calls = as_i64(rate.evaluations);
             counts.rate = out.rate_calls;
@@ -1597,6 +1599,7 @@ pub unsafe extern "C" fn rginstanton_lineb_rate_from_hessians(
 ) -> i32 {
     clear_last_error();
     set_energy_noise(None);
+    set_free_molecule(false);
     let mut neg_out = unsafe { negative_modes.as_mut() };
     let mut modes_out = unsafe { modes.as_mut() };
     if let Some(v) = neg_out.as_deref_mut() {
@@ -1758,6 +1761,7 @@ pub unsafe extern "C" fn rginstanton_lineb_rate_from_hessians(
 
     match crate::lineb::hqtst_rate_from_support_hessians(&cs, &path, n_beads, &sup_idx, &blocks) {
         Ok(rate) => {
+            set_free_molecule(rate.free_molecule);
             out.log_rate_over_reactant = rate.log_rate_over_reactant;
             out.rate_calls = as_i64(rate.evaluations);
             if let Some(v) = neg_out {

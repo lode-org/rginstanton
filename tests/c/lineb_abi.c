@@ -40,9 +40,10 @@ static rginstanton_status_t wrong_unit(void *user, rginstanton_surface_request_t
   return status;
 }
 
-/* A bond that stretches over a barrier, with its first atom held at the origin. */
+/* A bond that stretches over a barrier. Its first atom is held at the origin
+ * with the force constant in user, which is 1 without one. */
 static rginstanton_status_t held_pair(void *user, rginstanton_surface_request_t *req) {
-  (void)user;
+  const double field = user ? *(const double *)user : 1.;
   const int64_t rows =
       (req->flags & RGINSTANTON_REQ_ONE_IMAGE) ? 1 : req->n_images;
   for (int64_t r = 0; r < rows; ++r) {
@@ -51,14 +52,14 @@ static rginstanton_status_t held_pair(void *user, rginstanton_surface_request_t 
     double bond = 0., held = 0.;
     for (int k = 0; k < 3; ++k) {
       bond += (p[3 + k] - p[k]) * (p[3 + k] - p[k]);
-      held += 0.5 * p[k] * p[k];
+      held += 0.5 * field * p[k] * p[k];
     }
     bond = sqrt(bond);
     const double s = 1. / cosh(bond - 2.);
     req->energies[r] = s * s + held;
     for (int k = 0; k < 3; ++k) {
       g[3 + k] = -2. * s * s * tanh(bond - 2.) * (p[3 + k] - p[k]) / bond;
-      g[k] = p[k] - g[3 + k];
+      g[k] = field * p[k] - g[3 + k];
     }
   }
   return RGINSTANTON_OK;
@@ -452,6 +453,23 @@ int main(void) {
     if (aligned != RGINSTANTON_INVALID_PARAMETER || isfinite(result.action) ||
         !strstr(rginstanton_last_error(), "molecular 0 in C"))
       return fail("aligned molecule on a fixed surface", aligned);
+  }
+
+  double field = 0.;
+  const int32_t alignments[] = {RGINSTANTON_LINEB_MASSES_COORDINATES,
+                                RGINSTANTON_LINEB_MASSES_COORDINATES,
+                                RGINSTANTON_LINEB_MASSES_MOLECULE_ADJACENT};
+  for (int i = 0; i < 3; ++i) {
+    field = i == 1 ? 0.1 : 0.;
+    const rginstanton_status_t rated = rginstanton_lineb_solve(
+        &cfg, N_IMAGES, 2, pair, pair_masses, alignments[i], 0.25, 2000, 8,
+        held_pair, &field, pair_out, &result);
+    if (rated != RGINSTANTON_OK || rginstanton_lineb_free_molecule() != (i == 0)) {
+      fprintf(stderr, "alignment %d in a field of %g: %s, free %d, %s\n", alignments[i], field,
+              rginstanton_status_name(rated), rginstanton_lineb_free_molecule(),
+              rginstanton_last_error());
+      return 1;
+    }
   }
 
   const int64_t large[] = {RGINSTANTON_LINEB_MAX_BEADS + 1, (int64_t)1 << 40, INT64_MAX};
