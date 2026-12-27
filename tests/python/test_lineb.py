@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import zlib
 
 import numpy as np
 import pytest
@@ -75,6 +76,23 @@ def test_lineb_solve_path_only_returns_nan_rate() -> None:
     slack = math.sqrt(spacing / (8.0**4) / slope)
     assert abs(result.action - exact_action) <= slack
     assert abs(result.half_period - exact_half) <= slack
+
+
+def test_noise_that_decides_the_period_is_reported() -> None:
+    positions, energy, _ = eckart_seed()
+    masses = np.array([1.0])
+
+    def noisy(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        value, gradient = eckart(x)
+        draw = np.random.default_rng(zlib.crc32(np.ascontiguousarray(x).tobytes()))
+        return value + 1e-7 * draw.normal(), gradient
+
+    exact = lineb_solve(eckart, positions, masses, energy, 1e-5, 1e-5)
+    assert exact.energy_noise is None
+    result = lineb_solve(noisy, positions, masses, energy, 1e-5, 1e-5)
+    assert result.energy_noise == pytest.approx(1e-7, rel=0.95)
+    assert result.action == pytest.approx(exact.action, rel=1e-5)
+    assert result.surface_calls["quadrature"] < 3000
 
 
 def test_lineb_batches_callback_rows_without_changing_the_solution() -> None:

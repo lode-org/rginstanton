@@ -84,6 +84,12 @@ Its version is 0.10.0 and not 0.9.2, because `log_rate` of `RingRate` and `ArcRa
   - Set `molecular=False` (`molecular` 0, `Masses::coordinates`) on such a surface.
   - Two more evaluations at the start of each run compare the energy of the highest image with that of two moved and turned copies. A change above 2 % of the height of that image above the tunneling energy is refused. Weaker surfaces pass; they changed the action by less than 1 % in the case tested.
   - Forces with errors do not trigger it.
+- `lineb_solve`, `rginstanton_lineb_solve` and `LinebSession::path` give the half period when the energies carry noise. Next to a turning point the noise hides how far the energy lies above `E`, and the integral of the half period halved its step without end. The run failed after the whole search with "the tunneling momentum vanishes before the end of the path", or went on calling the surface. For H + CH4 with 16 images and noise of 1e-8 hartree this stopped the runs at all of 10 energies, and noise of 1e-14 stopped 6.
+  - All releases up to 0.9.1 have this fault. It affects every surface whose energies are not smooth to rounding, such as electronic-structure programs, with the default clock. `interpolated_force_clock` does not use this integral.
+  - The noise is measured from the energies, and only where the integral does not settle. With exact energies the results do not change in any bit. With noise of 1e-8 hartree all 10 energies now have their action to within 2e-6 of its value and their temperature to within 0.2 %, in 2400 to 5900 calls.
+  - `energy_noise` of `LinebPath` and of the Python result, and `rginstanton_lineb_energy_noise()` in C, give the standard deviation of the noise where it decided how finely the half period was measured.
+  - Noise too large for the rise of the energy between an end of the path and the next image is an error that names it. So is a search whose `opt_tol` lies more than 30 times below the force that the noise leaves on an end image: it stops when the force has not fallen for 100 steps, where it used all of `max_steps`.
+  - The integral of the half period and the motion along the path have an upper limit of calls.
 
 ## [0.9.1] - 2026-12-25
 
