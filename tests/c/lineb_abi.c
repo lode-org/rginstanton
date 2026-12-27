@@ -64,6 +64,23 @@ static rginstanton_status_t held_pair(void *user, rginstanton_surface_request_t 
   return RGINSTANTON_OK;
 }
 
+/* The energies of surface with an error of up to 1e-7 that changes at each point. */
+static rginstanton_status_t noisy(void *user, rginstanton_surface_request_t *req) {
+  const rginstanton_status_t status = surface(user, req);
+  const int64_t rows =
+      (req->flags & RGINSTANTON_REQ_ONE_IMAGE) ? 1 : req->n_images;
+  for (int64_t r = 0; r < rows; ++r) {
+    double x = req->positions[r * DOF], fraction;
+    uint64_t bits;
+    memcpy(&bits, &x, sizeof bits);
+    bits = (bits ^ (bits >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
+    bits = (bits ^ (bits >> 27)) * UINT64_C(0x94d049bb133111eb);
+    fraction = (double)((bits ^ (bits >> 31)) >> 11) / 9007199254740992.;
+    req->energies[r] += 1e-7 * (2. * fraction - 1.);
+  }
+  return status;
+}
+
 static int fail(const char *msg, rginstanton_status_t st) {
   fprintf(stderr, "%s (%s)\n", msg, rginstanton_status_name(st));
   return 1;
@@ -194,6 +211,25 @@ int main(void) {
             result.temperature, result.temperature_dynamics,
             result.log_rate_over_reactant, (long long)result.rate_calls,
             (long long)result.iterations);
+    return 1;
+  }
+
+  if (!isnan(rginstanton_lineb_energy_noise())) {
+    fprintf(stderr, "noise in smooth energies: %g\n", rginstanton_lineb_energy_noise());
+    return 1;
+  }
+
+  rginstanton_lineb_config_t tight;
+  if (rginstanton_lineb_config_default(1e-5, 1e-5, &tight) != RGINSTANTON_OK) {
+    return fail("tight config", RGINSTANTON_SOLVER);
+  }
+  const rginstanton_status_t rough =
+      rginstanton_lineb_solve(&tight, N_IMAGES, N_ATOMS, pos, masses, 0, 0.25, 2000, 0,
+                           noisy, NULL, out_pos, &result);
+  const double noise = rginstanton_lineb_energy_noise();
+  if (rough != RGINSTANTON_OK || !(noise > 1e-9 && noise < 1e-6)) {
+    fprintf(stderr, "noisy energies: %s, noise %g: %s\n", rginstanton_status_name(rough),
+            noise, rginstanton_last_error());
     return 1;
   }
 

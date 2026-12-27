@@ -598,3 +598,52 @@ fn an_oscillation_with_forces_in_a_wrong_unit_is_refused() {
         assert!(start.is_err(), "{factor}");
     }
 }
+
+/// The 32 nodes of the default start follow the slow motion, and their links
+/// are too long for the vibration across this valley.
+#[test]
+fn a_stiff_bent_valley_has_a_rate_with_the_default_nodes() {
+    let (hbar, period) = (0.05, 24.0);
+    let shape = Shape::Parabola {
+        stiffness: 16.0,
+        bend: 0.6,
+    };
+    let valley = Valley::new(shape, 1.0);
+    let (minimum, saddle) = valley.ends();
+    let well = MetastableWell::new(minimum.clone(), RigidMotion::Held, hbar).unwrap();
+    let rate = |nodes: usize, search: RingSearchOptions| {
+        let options = ThermalStartOptions::default().with_ring_nodes(nodes);
+        let start =
+            thermal_instanton_start(&minimum, &saddle, period, hbar, &valley, &options).unwrap();
+        let kind = ReferenceDiscretization::default();
+        let nodes = start.nodes.len();
+        let curvature = minimum.hessian.view();
+        let ring = RingAction::new(curvature, kind, period, nodes, RingClosure::Reflected).unwrap();
+        let found = optimize_ring(&ring, &start.nodes, None, &valley, &search, |_| {}).unwrap();
+        if !found.converged() {
+            return Err(format!("{:?}", found.status));
+        }
+        let state = &found.state;
+        let hessians: Vec<_> = state
+            .path
+            .iter()
+            .map(|node| valley.hessian(node.view()))
+            .collect();
+        let rate = well.ring_rate(&found.ring, &state.path, &state.native, &hessians);
+        let rate = rate.unwrap();
+        Ok((
+            nodes,
+            found.ring.nodes(),
+            rate.log_rate,
+            rate.log_rate_error,
+        ))
+    };
+    let once = rate(0, RingSearchOptions::default().with_maximum_nodes(0)).unwrap_err();
+    assert!(once.contains("too long"), "{once}");
+    let (given, used, found, error) = rate(0, RingSearchOptions::default()).unwrap();
+    assert!(given == 32 && used > 128, "{given} {used}");
+    let (given, used, fine, own) = rate(512, RingSearchOptions::default()).unwrap();
+    assert_eq!((given, used), (512, 512));
+    assert!(error < 0.2 && own < 0.02, "{error} {own}");
+    assert!((found - fine).abs() < error, "{found} {fine} {error}");
+}

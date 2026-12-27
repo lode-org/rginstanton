@@ -2275,3 +2275,126 @@ fn too_many_beads_are_refused_before_a_surface_call() {
     }
     assert_eq!(surface.0.load(Ordering::Relaxed), 0);
 }
+
+/// [`Eckart`] with normal noise in its energies, drawn anew in each cell of
+/// `cell` or, at zero, at each point.
+struct NoisyEckart {
+    deviation: f64,
+    cell: f64,
+    draw: u64,
+    calls: AtomicUsize,
+}
+
+impl NoisyEckart {
+    fn new(deviation: f64, cell: f64, draw: u64) -> Self {
+        Self {
+            deviation,
+            cell,
+            draw,
+            calls: AtomicUsize::new(0),
+        }
+    }
+
+    fn noise(&self, x: f64) -> f64 {
+        let place = if self.cell > 0.0 {
+            (x / self.cell).round()
+        } else {
+            x
+        };
+        let mut state = place.to_bits() ^ self.draw.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let mut uniform = || {
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            ((z ^ (z >> 31)) >> 11) as f64 / (1_u64 << 53) as f64
+        };
+        let sum: f64 = (0..12).map(|_| uniform()).sum();
+        self.deviation * (sum - 6.0)
+    }
+
+    /// The path at `E = 1/4` with an `opt_tol` of `tolerance`.
+    fn path(&self, tolerance: f64) -> Result<rginstanton::LinebPath, SaddleError> {
+        let end = 0.5 * 2.0_f64.acosh();
+        let images = Array2::from_shape_fn((9, 1), |(i, _)| end * (i as f64 / 4.0 - 1.0));
+        let masses = Masses::coordinates(Array1::ones(1).view())?;
+        let config = LinebConfig::new(tolerance, tolerance);
+        let mut session = LinebSession::new(config, masses, images, 0.25)?;
+        let report = session.run(self, 20_000)?;
+        assert_eq!(report.status, LinebStatus::Converged);
+        session.path(self)
+    }
+}
+
+impl PointSurface for NoisyEckart {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        let (energy, gradient) = Eckart.eval(x)?;
+        Ok((energy + self.noise(x[0]), gradient))
+    }
+}
+
+/// Next to a turning point the noise is all of `V − E`, and a clock that asks
+/// for the usual accuracy there halves its step without end.
+#[test]
+fn noise_in_the_energies_leaves_the_action_and_the_period() {
+    let exact = NoisyEckart::new(0.0, 0.0, 0).path(1e-5).unwrap();
+    assert_eq!(exact.energy_noise, None);
+    for cell in [0.0, 1e-6, 1e-3] {
+        for deviation in [1e-13, 1e-10, 1e-7] {
+            let mut found = 0;
+            for draw in 0..30 {
+                let case = format!("deviation {deviation}, cell {cell}, draw {draw}");
+                let surface = NoisyEckart::new(deviation, cell, draw);
+                let path = surface.path(1e-5).unwrap_or_else(|e| panic!("{case}: {e}"));
+                let off = |a: f64, b: f64| (a / b - 1.0).abs();
+                assert!(off(path.action, exact.action) < 1e-5, "{case}");
+                assert!(off(path.half_period, exact.half_period) < 1e-2, "{case}");
+                let calls = path.calls.measure;
+                assert!(calls < 3_000, "{case}: {calls} calls");
+                if let Some(noise) = path.energy_noise {
+                    found += 1;
+                    assert!(noise < 20.0 * deviation, "{case}: {noise}");
+                    assert!(cell > 0.0 || noise > 0.1 * deviation, "{case}: {noise}");
+                }
+            }
+            if cell == 0.0 && deviation == 1e-7 {
+                assert_eq!(found, 30);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_tolerance_below_the_noise_of_the_energies_is_refused_early() {
+    for draw in 0..10 {
+        let surface = NoisyEckart::new(1e-5, 0.0, draw);
+        let refused = surface.path(1e-8).unwrap_err().to_string();
+        assert!(
+            refused.contains("the energies carry noise of about"),
+            "{refused}"
+        );
+        assert!(refused.contains("tolerance"), "{refused}");
+        let calls = surface.calls.load(Ordering::Relaxed);
+        assert!(calls < 9 * 2_000, "{calls} calls");
+    }
+}
+
+#[test]
+fn noise_that_hides_the_end_of_the_path_is_named() {
+    let turning = 2.0_f64.acosh();
+    for draw in 0..10 {
+        let surface = NoisyEckart::new(5e-3, 0.0, draw);
+        let images = Array2::from_shape_fn((9, 1), |(i, _)| turning * (i as f64 / 4.0 - 1.0));
+        let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
+        let config = LinebConfig::new(0.5, 0.5);
+        let session = LinebSession::new(config, masses, images, 0.25).unwrap();
+        let refused = session.path(&surface).unwrap_err().to_string();
+        assert!(
+            refused.contains("the energies carry noise of about"),
+            "{refused}"
+        );
+        let calls = surface.calls.load(Ordering::Relaxed);
+        assert!(calls < 3_000, "{calls} calls");
+    }
+}
