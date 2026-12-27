@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::ffi::{CString, c_char};
 thread_local! {
     static ENERGY_NOISE: Cell<f64> = const { Cell::new(f64::NAN) };
+    static FREE_MOLECULE: Cell<bool> = const { Cell::new(false) };
     static LAST_ERROR: RefCell<CString> = RefCell::new(c_string(""));
 }
 
@@ -31,6 +32,17 @@ pub(super) fn fail(err: &SaddleError) -> i32 {
 
 pub(super) fn set_energy_noise(noise: Option<f64>) {
     ENERGY_NOISE.set(noise.unwrap_or(f64::NAN));
+}
+
+pub(super) fn set_free_molecule(free: bool) {
+    FREE_MOLECULE.set(free);
+}
+
+/// 1 when the last LI-NEB call of this thread gave the rate of a free molecule
+/// with `molecular` 0, which is wrong, and 0 otherwise.
+#[unsafe(no_mangle)]
+pub extern "C" fn rginstanton_lineb_free_molecule() -> i32 {
+    i32::from(FREE_MOLECULE.get())
 }
 
 /// Standard deviation of the noise in the energies that decided how finely the

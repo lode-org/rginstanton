@@ -166,6 +166,8 @@ In Python, =molecular=False= expands each atom mass to three coordinates. =molec
 
 The fit to the preceding image follows a molecule through any number of turns, as long as two neighboring images differ by less than half a turn. A seed with a larger step between neighbors can converge to a path that turns the other way. Neither fit is valid for a molecule on a fixed surface. Rotation and translation are motions of the system there, so use =Masses::coordinates= (=molecular=False=, ~molecular~ 0).
 
+A free molecule needs the alignment for a rate. Without it the six rigid motions count as vibrations of almost no frequency. For H + CH_4 ~ln k~ was then between -35 and -38, depending on the kind of Hessian. The library sees it from the gradients and Hessians of the rate, without another evaluation, at the ends of the path. Python then gives a =RuntimeWarning= that names =molecular=True=. In Rust the field =HqtstRate::free_molecule= is true, and in C ~rginstanton_lineb_free_molecule()~ returns 1 after the call on the same thread. A molecule that a surface or an outer field holds gives no warning, down to a motion as a whole at about a hundredth of the fastest frequency. Noise in the forces gives the rigid motions a curvature: with 1e-6 hartree/bohr and the default step of the Hessians, H + CH_4 gave no warning.
+
 For the Cu example in the 2018 paper, pass =linear_seed=True= and =endpoint_convergence=True= to =lineb_solve= with a full MEP and the converted =spring= and =endpoint_kappa=. The first flag selects a straight path between the two energy crossings. The second applies the endpoint and perpendicular force tolerances separately. Pass =projected_verlet=True= to select the projected Verlet band integrator.
 
 * Steps, momentum and the turning width

@@ -38,6 +38,11 @@ Its version is 0.10.0 and not 0.9.2, because `log_rate` of `RingRate` and `ArcRa
   - The rates of the last two groups agree with those on 256 nodes within their error. Against 1024 nodes 3 of 453 are off by up to 1.1 times their error.
   - A ring that has come to rest in one point is not tried again.
 
+- The rate of a free molecule without alignment gives a warning. With `molecular=False` its six rigid motions count as vibrations of almost no frequency, and the rate is wrong: for H + CH4 `ln k` was between -35 and -38, depending on the kind of Hessian, where `molecular=True` gives -95.7 for its own quantity with both kinds.
+  - Python gives a `RuntimeWarning` that names `molecular=True`, from `lineb_solve`, `lineb_solve_from_ini` and `lineb_rate_from_hessians`. Rust has the field `HqtstRate::free_molecule`, and C the function `rginstanton_lineb_free_molecule()` with the macro `RGINSTANTON_HAS_LINEB_FREE_MOLECULE`. No number and no count of calls changes.
+  - A molecule that a surface or an outer field holds gives none, and neither does a path without a rate. The gradients and Hessians that the rate has already tell the two apart.
+  - Noise in the forces can hide a free molecule, because it gives the rigid motions a curvature. For H + CH4 it does so at 1e-6 hartree/bohr with the default step of the Hessians.
+
 ### Changed
 
 - An omitted `image_hessian_step` is the cube root of machine epsilon times the Cartesian length of the path, the step that the bead Hessian has. It was a mass-weighted length, which changed with the units and with the distance of the molecule from the origin.

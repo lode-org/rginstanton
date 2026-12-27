@@ -202,6 +202,16 @@ void refuse_large_ring(std::int64_t beads) {
                            ", received " + std::to_string(beads)).c_str());
 }
 
+void warn_free_molecule() {
+  if (PyErr_WarnEx(PyExc_RuntimeWarning,
+                   "the energy doesn't change when the molecule moves or turns, so with "
+                   "molecular=False the rate counts these motions as vibrations and is wrong: "
+                   "set molecular=True",
+                   1) < 0) {
+    throw nb::python_error();
+  }
+}
+
 LinebResultPy lineb_solve_python(nb::callable fn, Matrix positions, Vector atom_masses, double energy,
                                  double opt_tol, double perp_tol, bool molecular, std::int64_t max_steps,
                                  std::int64_t beads, double spring, double endpoint_scale, double time_step,
@@ -319,6 +329,7 @@ LinebResultPy lineb_solve_python(nb::callable fn, Matrix positions, Vector atom_
     {status=std::apply(rginstanton_lineb_solve_optimizer,arguments);}
   }
   const double energy_noise = rginstanton_lineb_energy_noise();
+  const bool free_molecule = rginstanton_lineb_free_molecule() != 0;
   if (ctx.has_error()) {
     try {
       ctx.rethrow_if_set();
@@ -363,6 +374,7 @@ LinebResultPy lineb_solve_python(nb::callable fn, Matrix positions, Vector atom_
   if (negative_modes >= 0) out.negative_modes = negative_modes;
   if (modes >= 0) out.modes = modes;
   if (!std::isnan(energy_noise)) out.energy_noise = energy_noise;
+  if (free_molecule) warn_free_molecule();
   return out;
 }
 
@@ -437,6 +449,7 @@ LinebResultPy lineb_rate_from_hessians_python(
         &modes);
   }
   const double energy_noise = rginstanton_lineb_energy_noise();
+  const bool free_molecule = rginstanton_lineb_free_molecule() != 0;
   if (ctx.has_error()) {
     ctx.rethrow_if_set();
   }
@@ -461,6 +474,7 @@ LinebResultPy lineb_rate_from_hessians_python(
   if (negative_modes >= 0) out.negative_modes = negative_modes;
   if (modes >= 0) out.modes = modes;
   if (!std::isnan(energy_noise)) out.energy_noise = energy_noise;
+  if (free_molecule) warn_free_molecule();
   return out;
 }
 
@@ -589,7 +603,9 @@ NB_MODULE(_core, m) {
           "quadrature_pairs: int = 4, endpoint_kappa: float | None = None, linear_seed: bool = False, endpoint_convergence: bool = False, projected_verlet: bool = False, return_orbit: bool = False, interpolated_force_clock: bool = False, interpolated_hessian: bool = False, image_hessian_step: float | None = None, batch_surface: bool = False, adjacent_alignment: bool | None = None, resolved_fields_json: str | None = None, atomic_numbers: collections.abc.Sequence[int] = (), frozen_atomic_numbers: collections.abc.Sequence[int] = (), frozen_positions: collections.abc.Sequence[float] = (), method: str | None = None, lbfgs_memory: int = 10, lbfgs_h0: float | None = None, fire_variant: str = 'rgmin', quickmin_adapt: bool | None = None) -> LinebResult"),
       "Fixed-energy LI-NEB path and optional harmonic rate. positions is (n_images, 3N). "
       "atom_masses is one positive mass per atom; molecular=False expands them to coordinates, "
-      "molecular=True aligns each image of the free molecule to the one before it. adjacent_alignment=False aligns every image to the first one, which makes the action too large when the molecule turns far along the band. The default callback receives one image. "
+      "molecular=True aligns each image of the free molecule to the one before it. "
+      "A rate of a free molecule with molecular=False is wrong and gives a RuntimeWarning. "
+      "adjacent_alignment=False aligns every image to the first one, which makes the action too large when the molecule turns far along the band. The default callback receives one image. "
       "With batch_surface=True, surface(x) receives (rows, 3N) and returns (rows,) energies "
       "and (rows, 3N) gradients in input order. Call counts count geometries. "
       "beads=0 skips the rate and leaves log_rate_over_reactant as NaN. "
