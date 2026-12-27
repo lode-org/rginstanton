@@ -65,7 +65,7 @@
 
 use ndarray::{Array1, Array2, ArrayView1, Axis};
 use rgmin::krylov::{Fgmres, fgmres};
-use std::f64::consts::PI;
+use rgsafemath_core::cospi_certified;
 
 use crate::arc_newton::constrained_step;
 use crate::cyclic_chain::{CyclicChain, apply_links};
@@ -330,7 +330,8 @@ pub fn optimize_ring<S: PathSurface + ?Sized>(
 /// even about both of its ends, so it is a sum of cosines.
 fn reflected_path_on(path: &[Array1<f64>], nodes: usize) -> Vec<Array1<f64>> {
     let given = path.len();
-    let wave = |k: usize, j: usize, n: usize| (PI * k as f64 * (j as f64 + 0.5) / n as f64).cos();
+    let wave =
+        |k: usize, j: usize, n: usize| cospi_certified(k as f64 * (j as f64 + 0.5) / n as f64);
     let amplitudes: Vec<_> = (0..given)
         .map(|k| {
             let share = if k == 0 { 1.0 } else { 2.0 } / given as f64;
@@ -678,6 +679,7 @@ mod tests {
     use crate::path_search::separation;
     use crate::ring::RingClosure;
     use ndarray::{ArrayView2, array};
+    use std::f64::consts::PI;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// What the search Hessians are.
