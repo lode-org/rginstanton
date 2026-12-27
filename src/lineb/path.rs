@@ -26,6 +26,8 @@ use super::action::l2;
 #[path = "path_force_clock.rs"]
 mod force_integrator;
 pub(super) use force_integrator::{action_only, force_clock, force_scale_along};
+#[path = "path_noisy_clock.rs"]
+mod noisy_clock;
 #[path = "path_shape.rs"]
 mod shape;
 use shape::Node;
@@ -143,6 +145,7 @@ pub(crate) struct TimeTable {
     pub(crate) end_tangents: Option<(Vec<f64>, Vec<f64>)>,
 }
 
+#[derive(Clone, Copy)]
 struct Sample {
     energy: f64,
     gap: f64,
@@ -420,6 +423,15 @@ fn eval_endpoint<S: PointSurface>(
     Ok((potential, gradient))
 }
 
+/// What [`quadrature`] measures along a path.
+pub(super) struct Quadrature {
+    pub(super) action: f64,
+    pub(super) half_period: f64,
+    pub(super) time_table: TimeTable,
+    pub(super) shape: Option<Shape>,
+    pub(super) energy_noise: Option<f64>,
+}
+
 /// Spline action, quadrature half-period, the replica imaginary-time table and
 /// the shape of the barrier. Forces that do not match the energies are an error.
 pub(super) fn quadrature<S: PointSurface>(
@@ -428,7 +440,7 @@ pub(super) fn quadrature<S: PointSurface>(
     curve: &Curve,
     energy: f64,
     pairs: usize,
-) -> Result<(f64, f64, TimeTable, Option<Shape>), SaddleError> {
+) -> Result<Quadrature, SaddleError> {
     if pairs < 1 {
         return Err(SaddleError::Invalid(
             "the period quadrature needs at least one Simpson pair per chord".into(),
@@ -455,7 +467,7 @@ pub(super) fn quadrature<S: PointSurface>(
     );
     let measured = Measured::new(surface, recorder.points.into_inner().unwrap_or_default())?;
     let (action, shape) = action_only(&measured, masses, curve, energy, pairs)?;
-    let (half, table) = integrate(
+    let (half_period, time_table, energy_noise) = integrate(
         &Level {
             surface: &measured,
             masses,
@@ -464,7 +476,13 @@ pub(super) fn quadrature<S: PointSurface>(
         },
         pairs,
     )?;
-    Ok((action, half, table, shape))
+    Ok(Quadrature {
+        action,
+        half_period,
+        time_table,
+        shape,
+        energy_noise,
+    })
 }
 
 fn geometry_key(x: ArrayView1<f64>) -> Vec<u64> {
@@ -545,8 +563,9 @@ impl<S: PointSurface> PointSurface for Measured<'_, S> {
 fn integrate<S: PointSurface>(
     level: &Level<'_, S>,
     pairs: usize,
-) -> Result<(f64, TimeTable), SaddleError> {
+) -> Result<(f64, TimeTable, Option<f64>), SaddleError> {
     let mut half = 0.0;
+    let mut noise: Option<f64> = None;
     let mut table = vec![TimeKnot {
         lambda: 0.,
         time: 0.,
@@ -559,7 +578,11 @@ fn integrate<S: PointSurface>(
         let (left, right) = (knots[j], knots[j + 1]);
         if j == 0 || j + 1 == last {
             let chord = EndChord::new(left, right, j == 0)?;
-            let samples = end_clock(level, chord, pairs)?;
+            let (samples, found) = end_clock(level, chord, pairs)?;
+            noise = match (noise, found) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, b) => a.or(b),
+            };
             let gained = samples.last().map(|knot| knot.time).ok_or_else(|| {
                 SaddleError::Invalid("the end chord produced no period samples".into())
             })?;
@@ -598,6 +621,7 @@ fn integrate<S: PointSurface>(
             linear: false,
             end_tangents: None,
         },
+        noise,
     ))
 }
 
@@ -700,6 +724,24 @@ impl EndChord {
         }
     }
 
+    /// `λ` at the distance `u` from the turning knot.
+    fn inward(&self, u: f64) -> f64 {
+        if self.from_start {
+            self.left + u * u
+        } else {
+            self.right - u * u
+        }
+    }
+
+    /// The slope of the barrier away from the turning knot.
+    fn rise(&self, sample: &Sample) -> f64 {
+        if self.from_start {
+            sample.slope
+        } else {
+            -sample.slope
+        }
+    }
+
     /// `u` at the distance `s` from the chord's path-order start.
     fn u(&self, s: f64) -> f64 {
         if self.from_start { s } else { self.u_max - s }
@@ -731,6 +773,51 @@ fn end_action<S: PointSurface>(
     Ok(action * h / 3.0)
 }
 
+/// Period samples along an end chord, in path order, and the noise of the
+/// energies where that decides how finely the chord can be measured. Energies
+/// without noise never meet the clock that allows for it.
+fn end_clock<S: PointSurface>(
+    level: &Level<'_, S>,
+    chord: EndChord,
+    pairs: usize,
+) -> Result<(Vec<TimeKnot>, Option<f64>), SaddleError> {
+    let refused = match exact_clock(level, chord, pairs)? {
+        Ok(samples) => return Ok((samples, None)),
+        Err(refused) => refused,
+    };
+    match noisy_clock::end_clock(level, chord, pairs, refused.energy_error)? {
+        Some((samples, noise)) => Ok((samples, Some(noise))),
+        None => Err(refused.reason),
+    }
+}
+
+/// Why the clock of an end chord did not settle.
+struct Refused {
+    reason: SaddleError,
+    /// Error in every energy that would explain it, or zero.
+    energy_error: f64,
+}
+
+impl From<SaddleError> for Refused {
+    fn from(reason: SaddleError) -> Self {
+        Self {
+            reason,
+            energy_error: 0.0,
+        }
+    }
+}
+
+/// Pieces, taken or halved, times the first panels of a chord, after which the
+/// clock asks whether noise is what keeps it halving.
+const TRIALS_WITHOUT_DOUBT: usize = 8;
+
+/// Width of a piece, in panels, below which a smooth energy has settled. The
+/// knot itself, where `V` misses `E` by its rounding, needs 2⁻²³.
+const SMOOTH_WIDTH: f64 = 1.0 / (1 << 30) as f64;
+
+/// The trials, times the same number, after which the clock gives up.
+const MOST_TRIALS: usize = 512;
+
 /// Period samples along an end chord, in path order. `s` runs from the
 /// interior of the chord toward the turning knot on the right end, and
 /// from the turning knot inward on the left. A piece no wider than the
@@ -741,12 +828,12 @@ fn end_action<S: PointSurface>(
 /// energies. An error `δV` in `V` moves the integrand `1/σ` by
 /// `δV/σ²` of itself, and once that exceeds the allowance, halving
 /// cannot make the two estimates agree. `δV` is taken as
-/// `ENERGY_ULPS · ε · |E|`.
-fn end_clock<S: PointSurface>(
+/// `ENERGY_ULPS · ε · |E|`. The inner error says why no clock came of it.
+fn exact_clock<S: PointSurface>(
     level: &Level<'_, S>,
     chord: EndChord,
     pairs: usize,
-) -> Result<Vec<TimeKnot>, SaddleError> {
+) -> Result<Result<Vec<TimeKnot>, Refused>, SaddleError> {
     let u_max = chord.u_max;
     let panels = (2 * pairs) as f64;
     let panel = u_max / panels;
@@ -758,40 +845,74 @@ fn end_clock<S: PointSurface>(
         time: 0.,
         velocity: 0.,
     }];
+    let mut trials = 0;
+    let mut noise = None;
+    let stalled = |reason: &str| Ok(Err(SaddleError::Stalled(reason.into()).into()));
     while u_max > s {
         let mut du = panel.min(u_max - s);
         loop {
             if du <= 0.0 || du.is_nan() {
-                return Err(SaddleError::Stalled(
-                    "the end-chord period step underflowed".into(),
-                ));
+                return stalled("the end-chord period step underflowed");
             }
-            let (coarse, coarse_rounding, _) = simpson_s(level, chord, s, s + du)?;
+            trials += 1;
+            if trials > MOST_TRIALS * 2 * pairs {
+                return stalled(
+                    "the energies near an end of the path are too rough for its half period",
+                );
+            }
             let mid = s + 0.5 * du;
-            let (left, left_rounding, _) = simpson_s(level, chord, s, mid)?;
-            let (right, right_rounding, velocity) = simpson_s(level, chord, mid, s + du)?;
-            let fine = left + right;
-            let allowance = tol * du / u_max + coarse_rounding + left_rounding + right_rounding;
-            if (fine - coarse).abs() <= allowance {
+            let coarse = simpson_s(level, chord, s, s + du)?;
+            let left = simpson_s(level, chord, s, mid)?;
+            let right = simpson_s(level, chord, mid, s + du)?;
+            let (coarse, left, right) = match (coarse, left, right) {
+                (Ok(coarse), Ok(left), Ok(right)) => (coarse, left, right),
+                (Err(refused), _, _) | (_, Err(refused), _) | (_, _, Err(refused)) => {
+                    return Ok(Err(refused.into()));
+                }
+            };
+            let fine = left.duration + right.duration;
+            let allowance = tol * du / u_max + coarse.rounding + left.rounding + right.rounding;
+            let miss = (fine - coarse.duration).abs();
+            if miss <= allowance {
                 let next = s + du;
                 if next <= s || next.is_nan() {
-                    return Err(SaddleError::Stalled(
-                        "the end-chord period step stopped advancing".into(),
-                    ));
+                    return stalled("the end-chord period step stopped advancing");
                 }
-                period += fine + (fine - coarse) / 15.0;
+                period += fine + (fine - coarse.duration) / 15.0;
                 s = next;
                 out.push(TimeKnot {
                     lambda: chord.lambda(s),
                     time: period,
-                    velocity,
+                    velocity: right.velocity,
                 });
                 break;
             }
+            let moved = coarse.per_energy + left.per_energy + right.per_energy;
+            if trials > TRIALS_WITHOUT_DOUBT * 2 * pairs {
+                let noise = match noise {
+                    Some(noise) => noise,
+                    None => {
+                        let found = noisy_clock::measured_noise(level, chord, noisy_clock::CLOSE)?;
+                        let rounding = energy_roundoff(level.energy);
+                        *noise.insert(if found > rounding { found } else { 0.0 })
+                    }
+                };
+                if miss <= allowance + noise * moved {
+                    return stalled("the end-chord period step chases the noise of the energies");
+                }
+            }
             du *= 0.5;
+            if du < SMOOTH_WIDTH * panel {
+                return Ok(Err(Refused {
+                    reason: SaddleError::Stalled(
+                        "the energies near an end of the path jump".into(),
+                    ),
+                    energy_error: miss / moved,
+                }));
+            }
         }
     }
-    Ok(out)
+    Ok(Ok(out))
 }
 
 /// Rounding of the energy, in units of `ε |E|`, that the end-chord
@@ -802,18 +923,29 @@ pub(super) fn energy_roundoff(energy: f64) -> f64 {
     ENERGY_ULPS * f64::EPSILON * energy.abs()
 }
 
-/// Simpson on `[s0, s1]`, and the bound on its change from an error of
-/// `ENERGY_ULPS · ε · |E|` in every sampled `V`.
+/// Simpson on a piece of an end chord.
+struct Simpson {
+    duration: f64,
+    /// Bound on the change of `duration` for each unit of error in every
+    /// sampled `V`, and for an error of `ENERGY_ULPS · ε · |E|`.
+    per_energy: f64,
+    rounding: f64,
+    /// `dλ/dt` at the end of the piece.
+    velocity: f64,
+}
+
+/// Simpson on `[s0, s1]`. The inner error is an integrand without a value.
 fn simpson_s<S: PointSurface>(
     level: &Level<'_, S>,
     chord: EndChord,
     s0: f64,
     s1: f64,
-) -> Result<(f64, f64, f64), SaddleError> {
+) -> Result<Result<Simpson, SaddleError>, SaddleError> {
     let delta_v = energy_roundoff(level.energy);
     let mid = 0.5 * (s0 + s1);
     let mut acc = 0.0;
     let mut rounding = 0.0;
+    let mut per_energy = 0.0;
     let mut velocity = 0.;
     for (s, weight) in [(s0, 1.0), (mid, 4.0), (s1, 1.0)] {
         let taken = level.sample(chord.lambda(s))?;
@@ -830,13 +962,55 @@ fn simpson_s<S: PointSurface>(
             chord.u(s)
         };
         velocity = taken.sigma / taken.speed;
-        let rate = end_rate(&taken, u, chord.from_start)?;
+        let rate = match end_rate(&taken, u, chord.from_start) {
+            Ok(rate) => rate,
+            Err(refused) => return Ok(Err(refused)),
+        };
         acc += weight * rate;
         if taken.sigma > 0.0 {
             rounding += weight * rate * delta_v / (taken.sigma * taken.sigma);
+            per_energy += weight * rate / (taken.sigma * taken.sigma);
         }
     }
-    Ok((acc * (s1 - s0) / 6.0, rounding * (s1 - s0) / 6.0, velocity))
+    Ok(Ok(Simpson {
+        duration: acc * (s1 - s0) / 6.0,
+        per_energy: per_energy * (s1 - s0) / 6.0,
+        rounding: rounding * (s1 - s0) / 6.0,
+        velocity,
+    }))
+}
+
+/// Standard deviation of the noise in the energies at an end of a band, in the
+/// coordinate toward its neighbor, and the length of the force there.
+pub(super) struct EndNoise {
+    pub(super) energy: f64,
+    pub(super) force: f64,
+}
+
+pub(super) fn end_noise<S: PointSurface>(
+    surface: &S,
+    masses: &Masses,
+    weighted: ArrayView2<f64>,
+    energy: f64,
+) -> Result<[EndNoise; 2], SaddleError> {
+    let curve = Curve::with_end_tangents(weighted, None)?;
+    let level = Level {
+        surface,
+        masses,
+        curve: &curve,
+        energy,
+    };
+    let knots = &curve.knots;
+    let last = knots.len() - 1;
+    let at = |left: usize, end: usize| {
+        let chord = EndChord::new(knots[left], knots[left + 1], end == 0)?;
+        let (_, gradient) = eval_endpoint(surface, masses, weighted.row(end))?;
+        Ok(EndNoise {
+            energy: noisy_clock::measured_noise(&level, chord, noisy_clock::WIDE)?,
+            force: l2(masses.weighted_force(gradient.view())?.view()),
+        })
+    };
+    Ok([at(0, 0)?, at(last - 1, last)?])
 }
 
 enum Motion {
@@ -860,9 +1034,15 @@ pub(super) fn dynamics<S: PointSurface>(
     expected: f64,
 ) -> Result<f64, SaddleError> {
     let mut trials = 0;
-    let mut last = match dynamics_with(surface, masses, curve, energy, pairs, None, &mut trials) {
+    let longest = LONGEST_MOTION * 2 * pairs * (curve.knots.len() - 1);
+    let mut last = match dynamics_with(surface, masses, curve, energy, pairs, longest, &mut trials)
+    {
         Ok(Motion::Time(time)) => Ok(time),
-        Ok(Motion::TrialLimit) => unreachable!("unlimited first motion cannot hit trial limit"),
+        Ok(Motion::TrialLimit) => {
+            return Err(SaddleError::Stalled(format!(
+                "the motion along the path did not reach its end in {longest} steps. The forces may be too rough for it"
+            )));
+        }
         Err(error) => Err(error),
     };
     let mut refused = 0;
@@ -871,11 +1051,11 @@ pub(super) fn dynamics<S: PointSurface>(
             Ok(time) if (time - expected).abs() <= PERIOD_TOLERANCE * expected => return last,
             Ok(_) => {
                 refused = 0;
-                Some(TRIAL_GROWTH * trials + SHORT_MOTION)
+                TRIAL_GROWTH * trials + SHORT_MOTION
             }
             Err(SaddleError::Invalid(_)) if refused < 2 => {
                 refused += 1;
-                None
+                longest << (2 * refinement)
             }
             Err(_) => return last,
         };
@@ -916,6 +1096,9 @@ const STEP_REFINEMENTS: usize = 4;
 /// not the barrier. A refinement stops at this multiple.
 const TRIAL_GROWTH: usize = 4;
 
+/// Trials that a motion may take, times the Simpson panels of the path.
+const LONGEST_MOTION: usize = 64;
+
 /// Trials that a refinement may take beyond that multiple, for a first motion of
 /// a few steps.
 const SHORT_MOTION: usize = 40;
@@ -941,7 +1124,7 @@ fn dynamics_with<S: PointSurface>(
     curve: &Curve,
     energy: f64,
     pairs: usize,
-    limit: Option<usize>,
+    limit: usize,
     trials: &mut usize,
 ) -> Result<Motion, SaddleError> {
     let length = curve.length();
@@ -981,7 +1164,7 @@ fn dynamics_with<S: PointSurface>(
                 "the half-period step underflowed at parameter {lambda} of {length} with velocity {velocity}"
             )));
         }
-        if limit == Some(*trials) {
+        if *trials == limit {
             return Ok(Motion::TrialLimit);
         }
         *trials += 1;
@@ -1247,7 +1430,9 @@ mod tests {
         let images = array![[-1.], [0.], [1.]];
         let masses = Masses::coordinates(array![1.].view()).unwrap();
         let curve = Curve::new(images.view()).unwrap();
-        let (_, _, table, _) = quadrature(&InvertedOscillator, &masses, &curve, 0., 4).unwrap();
+        let table = quadrature(&InvertedOscillator, &masses, &curve, 0., 4)
+            .unwrap()
+            .time_table;
         for count in [17, 240] {
             let ring = replicas(images.view(), &table, count).unwrap();
             for j in 1..count {
@@ -1262,7 +1447,9 @@ mod tests {
         let images = array![[-1.], [0.], [1.]];
         let masses = Masses::coordinates(array![1.].view()).unwrap();
         let curve = Curve::new(images.view()).unwrap();
-        let (_, _, table, _) = quadrature(&InvertedOscillator, &masses, &curve, 0., 4).unwrap();
+        let table = quadrature(&InvertedOscillator, &masses, &curve, 0., 4)
+            .unwrap()
+            .time_table;
         for beads in [120, 480] {
             let ring = replicas(images.view(), &table, beads).unwrap();
             let dt = ring.period / beads as f64;

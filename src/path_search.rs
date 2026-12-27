@@ -140,6 +140,16 @@ pub struct PathSearchCounts {
     pub steps: usize,
 }
 
+impl PathSearchCounts {
+    pub(crate) fn add(&mut self, other: &Self) {
+        self.evaluations += other.evaluations;
+        self.batches += other.batches;
+        self.search_hessians += other.search_hessians;
+        self.hessian_actions += other.hessian_actions;
+        self.steps += other.steps;
+    }
+}
+
 /// Why a search ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]

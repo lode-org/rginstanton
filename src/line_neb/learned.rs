@@ -634,7 +634,7 @@ where
         let from = &source.positions;
         let mut session = LineNebSession::new(self.on_model.clone(), from.clone())?;
         for _ in 0..self.options.max_model_steps {
-            match admissible(session.step(&self.rows))? {
+            match admissible(session.checked_step(&self.rows, |_| Ok(())))? {
                 Some(report) if report.status == LineNebStatus::Running => (),
                 _ => break,
             }
@@ -802,7 +802,8 @@ where
         session.resume(band)?;
         let mut last = band.clone();
         for _ in 0..self.options.recovery_steps {
-            match session.step(&self.surface) {
+            // `verdict` compares the forces of a band at rest with its energies.
+            match session.checked_step(&self.surface, |_| Ok(())) {
                 Ok(report) => {
                     self.refusals.clear();
                     if let Some(held) = &session.held {

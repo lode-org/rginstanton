@@ -1766,12 +1766,22 @@ impl LineNebSession {
     /// [`SaddleError::Shape`], [`SaddleError::NonFinite`],
     /// [`SaddleError::Solver`], and the errors of [`BandSurface::eval`].
     pub fn step<S: BandSurface>(&mut self, surface: &S) -> Result<LineNebReport, SaddleError> {
+        self.checked_step(surface, refuse_wrong_band_forces)
+    }
+
+    /// [`Self::step`] with `check` in place of the comparison of the forces
+    /// with the energies of a converged band.
+    fn checked_step<S: BandSurface>(
+        &mut self,
+        surface: &S,
+        check: fn(&MeasuredBand) -> Result<(), SaddleError>,
+    ) -> Result<LineNebReport, SaddleError> {
         self.endpoint_violation = None;
         let step = self
             .iteration
             .checked_add(1)
             .ok_or_else(|| SaddleError::Solver("LI-NEB iteration counter overflow".into()))?;
-        let result = self.advance(surface, step);
+        let result = self.advance(surface, step, check);
         if let Err(error) = &result {
             self.solver.forget();
             self.held = None;
@@ -1784,6 +1794,7 @@ impl LineNebSession {
         &mut self,
         surface: &S,
         step: usize,
+        check: fn(&MeasuredBand) -> Result<(), SaddleError>,
     ) -> Result<LineNebReport, SaddleError> {
         let rows = AtomicUsize::new(0);
         let measure = |q: ArrayView2<'_, f64>| -> Result<MeasuredBand, SaddleError> {
@@ -1884,7 +1895,7 @@ impl LineNebSession {
             }
         }
         if converged {
-            refuse_wrong_band_forces(&placed.band)?;
+            check(&placed.band)?;
         }
         if placed.moved {
             self.solver.forget();

@@ -14,7 +14,9 @@
 //! open chain does not know them and is held at the node of the border alone,
 //! so this is the node that such a direction moves most. An instanton that is
 //! opened in its well instead has a pivot as small as the tail of its velocity
-//! there, and the border loses as many digits.
+//! there, and the border loses as many digits. The bounce passes its fastest place
+//! on both sides of its turn, and the chain that opens behind the turn comes
+//! back to it with a pivot as small. The loop is then opened on the other side.
 //!
 //! By Haynsworth's additivity (Linear Algebra Appl. 1, 73 (1968),
 //! doi:10.1016/0024-3795(68)90050-5) the inertia of the loop is that of the
@@ -216,27 +218,50 @@ pub(crate) fn require_normals(
     Ok(normals.to_owned())
 }
 
-/// The node at which a loop with these constraints is opened.
+/// Pivot of an open chain, as a share of its terms, that costs the border no
+/// more than half of its digits.
+const CLEAR_PIVOT: f64 = 1e-6;
+
+/// The nodes at which a loop with these constraints can be opened, the better
+/// one first.
 ///
-/// It is the one where the shortest part of a constrained direction, over all
-/// their combinations, is longest. A single node of `d` coordinates holds no
+/// The first is the one where the shortest part of a constrained direction, over
+/// all their combinations, is longest. A single node of `d` coordinates holds no
 /// more than `d` directions, and the first node stays unless another one gains
-/// a factor of two in the square.
-fn opening(normals: ArrayView2<'_, f64>, d: usize) -> Result<usize, SaddleError> {
+/// a factor of two in the square. The second is the longest one beyond the hill
+/// that the first is on.
+fn openings(normals: ArrayView2<'_, f64>, d: usize) -> Result<Vec<usize>, SaddleError> {
     let k = normals.ncols();
     if k == 0 {
-        return Ok(0);
+        return Ok(vec![0]);
     }
-    let (mut first, mut hold) = (0, 0.0);
-    for (j, block) in normals.axis_chunks_iter(Axis(0), d).enumerate() {
-        let own = exact_eigh(block.t().dot(&block).view())?.0[k.saturating_sub(d)];
-        if j == 0 {
-            hold = 2.0 * own + 64.0 * f64::EPSILON;
-        } else if own > hold {
+    let mut held = Vec::with_capacity(normals.nrows() / d);
+    for block in normals.axis_chunks_iter(Axis(0), d) {
+        held.push(exact_eigh(block.t().dot(&block).view())?.0[k.saturating_sub(d)]);
+    }
+    let (mut first, mut hold) = (0, 2.0 * held[0] + 64.0 * f64::EPSILON);
+    for (j, &own) in held.iter().enumerate().skip(1) {
+        if own > hold {
             (first, hold) = (j, own);
         }
     }
-    Ok(first)
+    let nodes = held.len();
+    let mut top = first;
+    while let Some(next) = [(top + 1) % nodes, (top + nodes - 1) % nodes]
+        .into_iter()
+        .find(|&next| held[next] > held[top])
+    {
+        top = next;
+    }
+    let at = |step: usize| (top + step) % nodes;
+    let falling = |step: &usize| held[at(*step)] < held[at(*step - 1)];
+    let rising = |step: &usize| held[at(*step)] < held[at(*step + 1)];
+    let after = (1..nodes).take_while(falling).count();
+    let before = (1..nodes).rev().take_while(rising).count();
+    let second = (after + 1..nodes - before)
+        .map(at)
+        .max_by(|&i, &j| held[i].total_cmp(&held[j]));
+    Ok(std::iter::once(first).chain(second).collect())
 }
 
 /// The links of a loop from the node `first` to its image.
@@ -266,6 +291,37 @@ fn links_from<'a>(
         .cloned()
         .chain(before.iter().map(image))
         .collect()
+}
+
+/// The first of `nodes` whose open chain has no pivot close to zero, or the one
+/// with the largest smallest pivot, and that chain.
+fn opened(
+    segments: &[GaussianSegment],
+    twist: Option<&Array2<f64>>,
+    nodes: &[usize],
+) -> Result<(usize, SegmentChain), SaddleError> {
+    let mut best: Option<(usize, SegmentChain)> = None;
+    let mut refused = None;
+    for &first in nodes {
+        match SegmentChain::new(&links_from(segments, first, twist)) {
+            Ok(open) => {
+                let clear = open.smallest_pivot() > CLEAR_PIVOT;
+                if best
+                    .as_ref()
+                    .is_none_or(|(_, other)| open.smallest_pivot() > other.smallest_pivot())
+                {
+                    best = Some((first, open));
+                }
+                if clear {
+                    break;
+                }
+            }
+            Err(error) => refused = refused.or(Some(error)),
+        }
+    }
+    best.ok_or_else(|| {
+        refused.unwrap_or_else(|| SaddleError::Invalid("a loop needs a node to open it".into()))
+    })
 }
 
 /// `turn` on the rows of every node.
@@ -310,6 +366,26 @@ fn rows_in_order(x: ArrayView2<'_, f64>, start: usize, twist: Option<&Array2<f64
     concatenate![Axis(0), before, after]
 }
 
+/// What a solution leaves of its equations and constraints.
+struct LeftOver {
+    /// `K X + N Lambda - F`.
+    residual: Array2<f64>,
+    residual_norm: f64,
+    /// Norm of `N^T X`.
+    defect: f64,
+    value_norm: f64,
+    /// The residual relative to the sources.
+    equation: f64,
+    /// The defect relative to the solution.
+    constraint: f64,
+}
+
+impl LeftOver {
+    fn misses(&self) -> bool {
+        exceeds(self.equation, 1e-8) || exceeds(self.constraint, 1e-10)
+    }
+}
+
 impl<'a> CyclicChain<'a> {
     /// Factor the loop of `segments` in path order. `twist` is orthogonal in
     /// the metric of the nodes; without one the loop is periodic. `normals`
@@ -327,10 +403,9 @@ impl<'a> CyclicChain<'a> {
             .transpose()?;
         let normals = require_normals(normals, total)?;
         let k = normals.ncols();
-        let first = opening(normals.view(), d)?;
+        let (first, open) = opened(segments, twist.as_ref(), &openings(normals.view(), d)?)?;
         let links = links_from(segments, first, twist.as_ref());
         let held = rows_from(normals.view(), first * d, twist.as_ref());
-        let open = SegmentChain::new(&links)?;
         let interior = open.interior_dimension();
         let turned = |block: &Array2<f64>| match &twist {
             Some(t) => gemm_dot2_nd(block.view(), t.view()),
@@ -529,7 +604,7 @@ impl<'a> CyclicChain<'a> {
     /// symmetric.
     fn respond(&self, sources: ArrayView2<'_, f64>) -> Result<(CyclicSolution, f64), SaddleError> {
         let d = self.open.block_dimension();
-        let (total, k) = self.normals.dim();
+        let total = self.normals.nrows();
         if sources.nrows() != total || sources.ncols() == 0 {
             return Err(SaddleError::Shape(format!(
                 "nodal sources are {} by {}, the loop has {total} coordinates",
@@ -545,6 +620,63 @@ impl<'a> CyclicChain<'a> {
                 "the restricted closed chain is singular or unresolved".into(),
             ));
         }
+        let source_size = frobenius(sources);
+        let (mut solution, size) = self.eliminate(sources)?;
+        let mut left = self.left_over(&solution, sources)?;
+        // The rounding of `x` alone leaves this much of `K x`.
+        let stiffest = self
+            .segments
+            .iter()
+            .flat_map(|link| [&link.a, &link.l, link.right_endpoint()])
+            .map(magnitude)
+            .fold(0.0, f64::max);
+        let rounding = 64.0 * f64::EPSILON * d as f64 * stiffest;
+        let rounded = |left: &LeftOver| left.residual_norm <= rounding * left.value_norm;
+        if left.misses() && !rounded(&left) {
+            // A small pivot has cost digits. The solution for what is left
+            // brings them back.
+            let (more, _) = self.eliminate(left.residual.view())?;
+            solution.values -= &more.values;
+            solution.multipliers -= &more.multipliers;
+            left = self.left_over(&solution, sources)?;
+        }
+        if left.misses() {
+            let LeftOver {
+                equation,
+                constraint,
+                ..
+            } = left;
+            return Err(SaddleError::Solver(
+                if rounded(&left) && !exceeds(constraint, 1e-10) {
+                    format!(
+                        "the closed chain is almost singular: the curvature along one direction is {:.0e} of the largest, and rounding leaves {equation:.1e} of the source",
+                        source_size / (left.value_norm * stiffest)
+                    )
+                } else {
+                    format!(
+                        "closed-chain response misses its equations by {equation:e} and its constraints by {constraint:e}"
+                    )
+                },
+            ));
+        }
+        // With `R` the residual of the equations, `F^T X` is off from its
+        // transpose by `X^T R - R^T X + Lambda^T (N^T X) - (N^T X)^T Lambda`
+        // and by the rounding of its terms.
+        let asymmetry = 64.0 * f64::EPSILON * total as f64 * source_size * size
+            + 2.0
+                * (left.value_norm * left.residual_norm
+                    + frobenius(solution.multipliers.view()) * left.defect);
+        Ok((solution, asymmetry))
+    }
+
+    /// The solution by one pass of block elimination, and the size of its
+    /// terms.
+    fn eliminate(
+        &self,
+        sources: ArrayView2<'_, f64>,
+    ) -> Result<(CyclicSolution, f64), SaddleError> {
+        let d = self.open.block_dimension();
+        let k = self.normals.ncols();
         let start = self.first * d;
         let given = rows_from(sources, start, self.twist.as_ref());
         let mut right = Array2::<f64>::zeros((d + k, sources.ncols()));
@@ -573,43 +705,39 @@ impl<'a> CyclicChain<'a> {
         } else {
             solved.slice(s![d.., ..]).to_owned() * self.scale
         };
-        let mut residual = self.apply(values.view())? - sources;
-        let mut defect = 0.0;
-        if k > 0 {
-            residual += &gemm_dot2_nd(self.normals.view(), multipliers.view());
-            defect = frobenius(gemm_dot2_nd(self.normals.t(), values.view()).view());
-        }
-        let residual = frobenius(residual.view());
-        let source_size = frobenius(sources);
-        let equation = if source_size > 0.0 {
-            residual / source_size
-        } else {
-            residual
-        };
-        let value_norm = frobenius(values.view());
-        let value_size = value_norm.max(source_size / self.scale);
-        let constraint = if value_size > 0.0 {
-            defect / value_size
-        } else {
-            defect
-        };
-        if exceeds(equation, 1e-8) || exceeds(constraint, 1e-10) {
-            return Err(SaddleError::Solver(format!(
-                "closed-chain response misses its equations by {equation:e} and its constraints by {constraint:e}"
-            )));
-        }
-        // With `R` the residual of the equations, `F^T X` is off from its
-        // transpose by `X^T R - R^T X + Lambda^T (N^T X) - (N^T X)^T Lambda`
-        // and by the rounding of its terms.
-        let asymmetry = 64.0 * f64::EPSILON * total as f64 * source_size * size
-            + 2.0 * (value_norm * residual + frobenius(multipliers.view()) * defect);
         Ok((
             CyclicSolution {
                 values,
                 multipliers,
             },
-            asymmetry,
+            size,
         ))
+    }
+
+    fn left_over(
+        &self,
+        solution: &CyclicSolution,
+        sources: ArrayView2<'_, f64>,
+    ) -> Result<LeftOver, SaddleError> {
+        let values = solution.values.view();
+        let mut residual = self.apply(values)? - sources;
+        let mut defect = 0.0;
+        if self.normals.ncols() > 0 {
+            residual += &gemm_dot2_nd(self.normals.view(), solution.multipliers.view());
+            defect = frobenius(gemm_dot2_nd(self.normals.t(), values).view());
+        }
+        let share = |part: f64, whole: f64| if whole > 0.0 { part / whole } else { part };
+        let residual_norm = frobenius(residual.view());
+        let source_size = frobenius(sources);
+        let value_norm = frobenius(values);
+        Ok(LeftOver {
+            residual,
+            residual_norm,
+            defect,
+            value_norm,
+            equation: share(residual_norm, source_size),
+            constraint: share(defect, value_norm.max(source_size / self.scale)),
+        })
     }
 
     /// `F^T K^{-1} F` on the constraint planes for linear observables `F`,
@@ -833,6 +961,27 @@ mod tests {
         out
     }
 
+    #[test]
+    fn an_almost_singular_loop_is_told_from_a_wrong_response() {
+        let source = Array2::from_shape_fn((8, 1), |(i, _)| [1.0, 0.3, -0.2, 0.7][i % 4]);
+        let respond = |curvature: f64, spoiled: f64| {
+            let segments = links(&vec![array![[curvature]]; 8], &[0.7; 8]);
+            let mut chain = CyclicChain::new(&segments, None, None).unwrap();
+            chain.border.eigenvalues *= spoiled;
+            chain
+                .solve(source.view())
+                .map_err(|error| error.to_string())
+        };
+        assert!(respond(1.0, 1.0).is_ok());
+        // One more pass mends an elimination that is off by a millionth.
+        let mended = respond(1.0, 1.0 + 1e-6).unwrap().values - respond(1.0, 1.0).unwrap().values;
+        assert!(frobenius(mended.view()) < 1e-10);
+        let wrong = respond(1.0, 1.1).unwrap_err();
+        assert!(wrong.contains("misses its equations"), "{wrong}");
+        let soft = respond(1e-10, 1.0).unwrap_err();
+        assert!(soft.contains("almost singular"), "{soft}");
+    }
+
     /// The operator as a dense matrix, from its action on the unit vectors.
     fn dense(chain: &CyclicChain<'_>) -> Array2<f64> {
         chain
@@ -1013,6 +1162,59 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A bounce passes its fastest place twice, once on each side of the turn. A
+    /// chain that opens behind the turn comes back to it with the velocity as its
+    /// solution, and that is zero there.
+    #[test]
+    fn a_long_bounce_opens_on_either_side_of_its_turn() {
+        let (count, step) = (216, 0.2);
+        let rest = count / 2;
+        // The velocity of the cubic well's bounce, `j` nodes after its turn, less
+        // that of the next bounce.
+        let velocity = |j: usize| {
+            let speed = |j: usize| {
+                let half = 0.5 * step * j as f64;
+                half.sinh() * half.cosh().powi(-3)
+            };
+            if j == 0 {
+                0.0
+            } else {
+                speed(j) - speed(count - j)
+            }
+        };
+        // The curvature for which that velocity is a zero mode of the loop.
+        let diagonal = |j: usize| match j {
+            0 => (2.0 - 2.0 * step * step) / step,
+            _ if j == rest => (2.0 + step * step) / step,
+            _ => (velocity(j - 1) + velocity((j + 1) % count)) / (velocity(j) * step),
+        };
+        let mut found = Vec::new();
+        for start in 0..count {
+            let node = |j: usize| (j + start) % count;
+            let segments: Vec<_> = (0..count)
+                .map(|j| GaussianSegment {
+                    a: array![[0.5 * diagonal(node(j))]],
+                    l: array![[1.0 / step]],
+                    log_det_l: -step.ln(),
+                    duration: step,
+                    minimum_caustic_distance: f64::INFINITY,
+                    right_a: Some(array![[0.5 * diagonal(node(j + 1))]]),
+                })
+                .collect();
+            let phase = Array2::from_shape_fn((count, 1), |(j, _)| velocity(node(j)));
+            let phase = &phase / frobenius(phase.view());
+            let chain = CyclicChain::new(&segments, None, Some(phase.view())).unwrap();
+            assert!(chain.open.smallest_pivot() > CLEAR_PIVOT, "{start}");
+            let determinant = chain.determinant();
+            assert_eq!(determinant.inertia.negative, 1, "{start}");
+            found.push(determinant.log_abs_det.unwrap());
+        }
+        assert!(
+            found.iter().all(|&v| close(v, found[0], 1e-10)),
+            "{found:?}"
+        );
     }
 
     /// A quarter of the period of an unstable link leaves no diagonal block.
