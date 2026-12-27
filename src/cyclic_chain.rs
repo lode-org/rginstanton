@@ -364,6 +364,26 @@ fn rows_in_order(x: ArrayView2<'_, f64>, start: usize, twist: Option<&Array2<f64
     concatenate![Axis(0), before, after]
 }
 
+/// What a solution leaves of its equations and constraints.
+struct LeftOver {
+    /// `K X + N Lambda - F`.
+    residual: Array2<f64>,
+    residual_norm: f64,
+    /// Norm of `N^T X`.
+    defect: f64,
+    value_norm: f64,
+    /// The residual relative to the sources.
+    equation: f64,
+    /// The defect relative to the solution.
+    constraint: f64,
+}
+
+impl LeftOver {
+    fn misses(&self) -> bool {
+        exceeds(self.equation, 1e-8) || exceeds(self.constraint, 1e-10)
+    }
+}
+
 impl<'a> CyclicChain<'a> {
     /// Factor the loop of `segments` in path order. `twist` is orthogonal in
     /// the metric of the nodes; without one the loop is periodic. `normals`
@@ -576,7 +596,7 @@ impl<'a> CyclicChain<'a> {
     /// symmetric.
     fn respond(&self, sources: ArrayView2<'_, f64>) -> Result<(CyclicSolution, f64), SaddleError> {
         let d = self.open.block_dimension();
-        let (total, k) = self.normals.dim();
+        let total = self.normals.nrows();
         if sources.nrows() != total || sources.ncols() == 0 {
             return Err(SaddleError::Shape(format!(
                 "nodal sources are {} by {}, the loop has {total} coordinates",
@@ -592,6 +612,63 @@ impl<'a> CyclicChain<'a> {
                 "the restricted closed chain is singular or unresolved".into(),
             ));
         }
+        let source_size = frobenius(sources);
+        let (mut solution, size) = self.eliminate(sources)?;
+        let mut left = self.left_over(&solution, sources)?;
+        // The rounding of `x` alone leaves this much of `K x`.
+        let stiffest = self
+            .segments
+            .iter()
+            .flat_map(|link| [&link.a, &link.l, link.right_endpoint()])
+            .map(magnitude)
+            .fold(0.0, f64::max);
+        let rounding = 64.0 * f64::EPSILON * d as f64 * stiffest;
+        let rounded = |left: &LeftOver| left.residual_norm <= rounding * left.value_norm;
+        if left.misses() && !rounded(&left) {
+            // A small pivot has cost digits. The solution for what is left
+            // brings them back.
+            let (more, _) = self.eliminate(left.residual.view())?;
+            solution.values -= &more.values;
+            solution.multipliers -= &more.multipliers;
+            left = self.left_over(&solution, sources)?;
+        }
+        if left.misses() {
+            let LeftOver {
+                equation,
+                constraint,
+                ..
+            } = left;
+            return Err(SaddleError::Solver(
+                if rounded(&left) && !exceeds(constraint, 1e-10) {
+                    format!(
+                        "the closed chain is almost singular: the curvature along one direction is {:.0e} of the largest, and rounding leaves {equation:.1e} of the source",
+                        source_size / (left.value_norm * stiffest)
+                    )
+                } else {
+                    format!(
+                        "closed-chain response misses its equations by {equation:e} and its constraints by {constraint:e}"
+                    )
+                },
+            ));
+        }
+        // With `R` the residual of the equations, `F^T X` is off from its
+        // transpose by `X^T R - R^T X + Lambda^T (N^T X) - (N^T X)^T Lambda`
+        // and by the rounding of its terms.
+        let asymmetry = 64.0 * f64::EPSILON * total as f64 * source_size * size
+            + 2.0
+                * (left.value_norm * left.residual_norm
+                    + frobenius(solution.multipliers.view()) * left.defect);
+        Ok((solution, asymmetry))
+    }
+
+    /// The solution by one pass of block elimination, and the size of its
+    /// terms.
+    fn eliminate(
+        &self,
+        sources: ArrayView2<'_, f64>,
+    ) -> Result<(CyclicSolution, f64), SaddleError> {
+        let d = self.open.block_dimension();
+        let k = self.normals.ncols();
         let start = self.first * d;
         let given = rows_from(sources, start, self.twist.as_ref());
         let mut right = Array2::<f64>::zeros((d + k, sources.ncols()));
@@ -620,43 +697,39 @@ impl<'a> CyclicChain<'a> {
         } else {
             solved.slice(s![d.., ..]).to_owned() * self.scale
         };
-        let mut residual = self.apply(values.view())? - sources;
-        let mut defect = 0.0;
-        if k > 0 {
-            residual += &gemm_dot2_nd(self.normals.view(), multipliers.view());
-            defect = frobenius(gemm_dot2_nd(self.normals.t(), values.view()).view());
-        }
-        let residual = frobenius(residual.view());
-        let source_size = frobenius(sources);
-        let equation = if source_size > 0.0 {
-            residual / source_size
-        } else {
-            residual
-        };
-        let value_norm = frobenius(values.view());
-        let value_size = value_norm.max(source_size / self.scale);
-        let constraint = if value_size > 0.0 {
-            defect / value_size
-        } else {
-            defect
-        };
-        if exceeds(equation, 1e-8) || exceeds(constraint, 1e-10) {
-            return Err(SaddleError::Solver(format!(
-                "closed-chain response misses its equations by {equation:e} and its constraints by {constraint:e}"
-            )));
-        }
-        // With `R` the residual of the equations, `F^T X` is off from its
-        // transpose by `X^T R - R^T X + Lambda^T (N^T X) - (N^T X)^T Lambda`
-        // and by the rounding of its terms.
-        let asymmetry = 64.0 * f64::EPSILON * total as f64 * source_size * size
-            + 2.0 * (value_norm * residual + frobenius(multipliers.view()) * defect);
         Ok((
             CyclicSolution {
                 values,
                 multipliers,
             },
-            asymmetry,
+            size,
         ))
+    }
+
+    fn left_over(
+        &self,
+        solution: &CyclicSolution,
+        sources: ArrayView2<'_, f64>,
+    ) -> Result<LeftOver, SaddleError> {
+        let values = solution.values.view();
+        let mut residual = self.apply(values)? - sources;
+        let mut defect = 0.0;
+        if self.normals.ncols() > 0 {
+            residual += &gemm_dot2_nd(self.normals.view(), solution.multipliers.view());
+            defect = frobenius(gemm_dot2_nd(self.normals.t(), values).view());
+        }
+        let share = |part: f64, whole: f64| if whole > 0.0 { part / whole } else { part };
+        let residual_norm = frobenius(residual.view());
+        let source_size = frobenius(sources);
+        let value_norm = frobenius(values);
+        Ok(LeftOver {
+            residual,
+            residual_norm,
+            defect,
+            value_norm,
+            equation: share(residual_norm, source_size),
+            constraint: share(defect, value_norm.max(source_size / self.scale)),
+        })
     }
 
     /// `F^T K^{-1} F` on the constraint planes for linear observables `F`,
@@ -878,6 +951,27 @@ mod tests {
             out[(i ^ 1, 1)] = if i % 2 == 0 { value } else { -value };
         }
         out
+    }
+
+    #[test]
+    fn an_almost_singular_loop_is_told_from_a_wrong_response() {
+        let source = Array2::from_shape_fn((8, 1), |(i, _)| [1.0, 0.3, -0.2, 0.7][i % 4]);
+        let respond = |curvature: f64, spoiled: f64| {
+            let segments = links(&vec![array![[curvature]]; 8], &[0.7; 8]);
+            let mut chain = CyclicChain::new(&segments, None, None).unwrap();
+            chain.border.eigenvalues *= spoiled;
+            chain
+                .solve(source.view())
+                .map_err(|error| error.to_string())
+        };
+        assert!(respond(1.0, 1.0).is_ok());
+        // One more pass mends an elimination that is off by a millionth.
+        let mended = respond(1.0, 1.0 + 1e-6).unwrap().values - respond(1.0, 1.0).unwrap().values;
+        assert!(frobenius(mended.view()) < 1e-10);
+        let wrong = respond(1.0, 1.1).unwrap_err();
+        assert!(wrong.contains("misses its equations"), "{wrong}");
+        let soft = respond(1e-10, 1.0).unwrap_err();
+        assert!(soft.contains("almost singular"), "{soft}");
     }
 
     /// The operator as a dense matrix, from its action on the unit vectors.
