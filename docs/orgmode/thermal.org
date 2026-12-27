@@ -43,7 +43,7 @@ It also asks for Hessians, through =PathSurface::search_hessians=. They propose 
 | 300 | 1.7e-4 | 3.7e-2 | 4.0e-3 |
 | 600 | 4.2e-5 | 9.3e-3 | 1.0e-3 |
 
-A reference costs accuracy along the coordinate that tunnels. It pays for stiff vibrations that hardly take part, which would otherwise dictate the number of links. =stationary_bath_reference= and =bounded_stationary_bath_reference= take such a reference from the Hessian of the saddle and the reaction directions, and leave these directions free @@rst::cite:`haynsworthDeterminationInertiaPartitioned1968,andersonShortedOperatorsII1975`@@.
+A reference costs accuracy along the coordinate that tunnels. For stiff vibrations that hardly take part it makes the rate of the links alone, =mesh_log_rate=, converge with fewer of them. =log_rate= has their error taken out already, so take a zero matrix for it. On 434 model wells of one to five coordinates with vibrations up to 40 times as fast as that along the path, all rates without a reference held their converged value. With the curvature of the well 381 had a rate and 3 missed it, and with the bath of the saddle 372 and 74. =stationary_bath_reference= and =bounded_stationary_bath_reference= take such a reference from the Hessian of the saddle and the reaction directions, and leave these directions free @@rst::cite:`haynsworthDeterminationInertiaPartitioned1968,andersonShortedOperatorsII1975`@@.
 
 =RingClosure= says where the last link ends:
 
@@ -66,6 +66,8 @@ A periodic path may start anywhere on its orbit. One constraint has to hold that
 
 When the links of a reflected ring are too long, =optimize_ring= tries once more by itself, from the first path on as many nodes as the fastest vibration along the path needs. It does so when such a search stops at a singular step or at its limit of iterations, and when it converges on a path that is no orbit, which would have no rate. A path that has a rate is not tried again. The outcome then has another ring than the one you gave: take =RingSearch::ring= for the rate. =RingSearchOptions::maximum_nodes= limits the second try to 1024 nodes, and 0 turns it off. A ring with constraints has no second try, because its planes belong to its nodes, and neither has =optimize_learned_ring=.
 
+A reference with a curvature along the motion moves the stationary ring off the orbit, and the rate of such a ring can miss its own =log_rate_error=. In a double well whose other well is hardly deeper it did so by ten times. =optimize_ring= therefore goes on from the path that it has found on the same ring without the reference, and =RingSearch::ring= is this ring. That takes three or four more steps as a rule, and none with a zero matrix. It holds for a reflected ring without constraints, and =maximum_nodes= at 0 turns it off. Give a search with constraints and =optimize_learned_ring= a zero matrix yourself.
+
 Just below the crossover temperature the instanton is a small orbit around the saddle, and a plain search may end at rest on the saddle instead. [[file:geodesic.org][thermal_instanton_start]] gives a ring of the right amplitude there. =optimize_ring_amplitude= searches on planes of constant amplitude and finds the orbit from the way the force depends on it @@rst::cite:`grabertCrossoverThermalHopping1984`@@.
 
 * The rate
@@ -76,7 +78,7 @@ Name the rigid motions with =RigidMotion=: =Held= for a system in an external fi
 Check four fields of =RingRate= before you use its =log_rate=:
 
 - =inertia.negative= has to be 1. A ring with another number of unstable directions is not the instanton of this decay.
-- =log_rate_error= tells how far =log_rate= may be off by the length of the links. More links lower it.
+- =log_rate_error= tells how far =log_rate= may be off by the length of the links. More links lower it. It can be too small on a ring around a reference with a curvature.
 - =phase_residual= vanishes with the square of the time step. A large value asks for more links.
 - =rigid_residual= vanishes with the forces on the ring. When it does not, the surface holds the molecule, or the coordinates are displacements instead of positions.
 

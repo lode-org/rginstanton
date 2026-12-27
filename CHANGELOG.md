@@ -23,10 +23,15 @@ Its version is 0.10.0 and not 0.9.2, because `log_rate` of `RingRate` and `ArcRa
 - `thermal_instanton_start` has a start near the crossover temperature. It returned the error "Thermal period is too short for this harmonic-cut branch" there, because no motion that comes near the minimum has such a period. The start is now a small oscillation about the saddle, where the geodesic gives none and the temperature is above a third of the crossover temperature.
   - On 453 model valleys at 1.02 to 3 times the crossover period, 2059 of 2350 runs that ended in an error now lead to an orbit with one unstable direction. The starts that worked before are the same.
   - Where no small orbit exists, as in most valleys that bend strongly just below the crossover temperature, it is still an error, which says so.
+- `optimize_ring` goes on without the harmonic reference when that has a curvature, on a reflected ring without constraints. A reference with a curvature along the motion moves the ring off the orbit, and the rate of such a ring could miss its own `log_rate_error`. In a double well whose other well is hardly deeper `ln k` was -26.307 ± 0.021, where the converged value is -26.105.
+  - `RingSearch::ring` is then the ring without the reference, and the rate takes this ring. `RingSearchOptions::maximum_nodes` of 0 keeps the given ring. A search that finds no orbit without the reference keeps it as well.
+  - On 3000 bent model wells with the curvature of the well as the reference, 27 of 2984 rates missed their converged value by more than their error, and none does now. The median distance fell from 3.2e-3 to 1.8e-4 and the median error from 3.4e-2 to 7.1e-3. On 2000 tilted double wells with one or two starts each, about half of them without a reference, 116 of 2000 rates missed it and none of 2082 does now.
+  - It takes a median of 96 evaluations and 64 Hessians on top of 128 and 96. A ring with a zero matrix as the reference has the same numbers and calls as before, and is the better choice from the start.
+  - `optimize_learned_ring` and a search with constraints keep the reference. Give them a zero matrix.
 - `optimize_ring` tries once more by itself with more nodes when the links of a reflected ring without constraints are too long. It takes as many nodes as the fastest vibration along the path needs, and at most `RingSearchOptions::maximum_nodes`, 1024 by default. With 0 there is no second try.
   - `RingSearch` has the new field `ring`, the ring of the path that was found. Give this ring to `MetastableWell::ring_rate`: the ring of the caller has too few nodes after a second try, and the rate refuses it.
   - It does so when the search stops at a singular step or at its limit of iterations while the links are too long for this vibration, and when it converges on a path that is no orbit and has no rate. The check of the path takes no evaluation.
-  - On 3000 bent model wells with the default start, 2403 have a rate after the first try, and 2984 with the second, 2 of them from a first path that was small but not at rest. A search whose first path has a rate gives the same numbers as before and takes the same calls. `optimize_learned_ring` has no second try.
+  - On 3000 bent model wells with the default start, 2403 have a rate after the first try, and 2984 with the second, 2 of them from a first path that was small but not at rest. A search whose first path has a rate does not try again. `optimize_learned_ring` has no second try.
 
     | First try | Wells | With a rate now | Evaluations and Hessians, first try | Second try |
     |---|---|---|---|---|
@@ -35,7 +40,7 @@ Its version is 0.10.0 and not 0.9.2, because `log_rate` of `RingRate` and `ArcRa
     | No orbit | 408 | 407 | 224, 192 | 700, 522 |
 
     The costs are medians. The well that is left has an orbit, and its rate asks for 424 nodes instead of 349.
-  - The rates of the last two groups agree with those on 256 nodes within their error. Against 1024 nodes 3 of 453 are off by up to 1.1 times their error.
+  - The rates of the last two groups agree with those on at least 384 nodes within their error.
   - A ring that has come to rest in one point is not tried again.
 
 ### Changed

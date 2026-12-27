@@ -173,6 +173,13 @@ pub struct RingRate {
     /// How far [`Self::log_rate`] may be off by the length of the links. It
     /// falls with the square of the time step where it is small, and what is
     /// really left mostly with the fourth power.
+    ///
+    /// It can be too small on a ring around a reference with a curvature along
+    /// the motion, whose path lies far off the orbit: by ten times in a double
+    /// well whose other well is hardly deeper. No rate on a ring without a
+    /// reference missed it, among 4000 on model wells.
+    /// [`optimize_ring`](crate::optimize_ring) leaves such a reference by
+    /// itself.
     pub log_rate_error: f64,
     /// The same rate from the action and the determinant of the links alone.
     /// Its error falls with the square of the time step. The fields below
