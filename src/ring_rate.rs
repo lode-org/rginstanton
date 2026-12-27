@@ -399,12 +399,9 @@ impl MetastableWell {
         native: &[PotentialEvaluation],
         momenta: &[[Array1<f64>; 2]],
     ) -> Result<f64, SaddleError> {
-        let links = momenta.len();
-        let nodes = 0..ring.nodes();
-        let mean = |j: usize| (&momenta[j][0] + &momenta[(j + links - 1) % links][1]) * 0.5;
-        let native = &native[nodes.clone()];
+        let native = &native[..ring.nodes()];
         let potential: Vec<_> = native.iter().map(|at| at.energy).collect();
-        let momenta: Vec<_> = nodes.map(mean).collect();
+        let momenta = means(momenta, ring.nodes());
         let orbit = require_orbit(&potential, &momenta, self.minimum.energy);
         refuse_wrong_forces(orbit, path, native)
     }
@@ -459,6 +456,23 @@ fn momenta(ring: &RingAction, nodes: &[Array1<f64>]) -> Vec<[Array1<f64>; 2]> {
             ]
         })
         .collect()
+}
+
+/// The mean of the momenta with which the links arrive at the first `nodes`
+/// nodes and leave them.
+fn means(momenta: &[[Array1<f64>; 2]], nodes: usize) -> Vec<Array1<f64>> {
+    let links = momenta.len();
+    (0..nodes)
+        .map(|j| (&momenta[j][0] + &momenta[(j + links - 1) % links][1]) * 0.5)
+        .collect()
+}
+
+/// The momentum at every stored node of `path`.
+pub(crate) fn node_momenta(
+    ring: &RingAction,
+    path: &[Array1<f64>],
+) -> Result<Vec<Array1<f64>>, SaddleError> {
+    Ok(means(&momenta(ring, &ring.ring(path)?), ring.nodes()))
 }
 
 /// Length of the velocity of all nodes: the mean square of the momenta at the

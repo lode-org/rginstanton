@@ -599,51 +599,60 @@ fn an_oscillation_with_forces_in_a_wrong_unit_is_refused() {
     }
 }
 
-/// The 32 nodes of the default start follow the slow motion, and their links
-/// are too long for the vibration across this valley.
+/// The 32 nodes of the default start have links that are too long for the
+/// vibration across these valleys. One search stops at a singular step, one
+/// converges on a path that is no orbit, and one runs into its limit.
 #[test]
 fn a_stiff_bent_valley_has_a_rate_with_the_default_nodes() {
-    let (hbar, period) = (0.05, 24.0);
-    let shape = Shape::Parabola {
-        stiffness: 16.0,
-        bend: 0.6,
-    };
-    let valley = Valley::new(shape, 1.0);
-    let (minimum, saddle) = valley.ends();
-    let well = MetastableWell::new(minimum.clone(), RigidMotion::Held, hbar).unwrap();
-    let rate = |nodes: usize, search: RingSearchOptions| {
-        let options = ThermalStartOptions::default().with_ring_nodes(nodes);
-        let start =
-            thermal_instanton_start(&minimum, &saddle, period, hbar, &valley, &options).unwrap();
-        let kind = ReferenceDiscretization::default();
-        let nodes = start.nodes.len();
-        let curvature = minimum.hessian.view();
-        let ring = RingAction::new(curvature, kind, period, nodes, RingClosure::Reflected).unwrap();
-        let found = optimize_ring(&ring, &start.nodes, None, &valley, &search, |_| {}).unwrap();
-        if !found.converged() {
-            return Err(format!("{:?}", found.status));
-        }
-        let state = &found.state;
-        let hessians: Vec<_> = state
-            .path
-            .iter()
-            .map(|node| valley.hessian(node.view()))
-            .collect();
-        let rate = well.ring_rate(&found.ring, &state.path, &state.native, &hessians);
-        let rate = rate.unwrap();
-        Ok((
-            nodes,
-            found.ring.nodes(),
-            rate.log_rate,
-            rate.log_rate_error,
-        ))
-    };
-    let once = rate(0, RingSearchOptions::default().with_maximum_nodes(0)).unwrap_err();
-    assert!(once.contains("too long"), "{once}");
-    let (given, used, found, error) = rate(0, RingSearchOptions::default()).unwrap();
-    assert!(given == 32 && used > 128, "{given} {used}");
-    let (given, used, fine, own) = rate(512, RingSearchOptions::default()).unwrap();
-    assert_eq!((given, used), (512, 512));
-    assert!(error < 0.2 && own < 0.02, "{error} {own}");
-    assert!((found - fine).abs() < error, "{found} {fine} {error}");
+    let hbar = 0.05;
+    for (stiffness, bend, period, end) in [
+        (16.0, 0.6, 24.0, "too long"),
+        (16.0, 0.3, 24.0, "is no orbit"),
+        (25.0, 0.3, 28.0, "IterationLimit"),
+    ] {
+        let valley = Valley::new(Shape::Parabola { stiffness, bend }, 1.0);
+        let (minimum, saddle) = valley.ends();
+        let well = MetastableWell::new(minimum.clone(), RigidMotion::Held, hbar).unwrap();
+        let rate = |nodes: usize, search: RingSearchOptions| {
+            let options = ThermalStartOptions::default().with_ring_nodes(nodes);
+            let start = thermal_instanton_start(&minimum, &saddle, period, hbar, &valley, &options)
+                .unwrap();
+            let kind = ReferenceDiscretization::default();
+            let nodes = start.nodes.len();
+            let curvature = minimum.hessian.view();
+            let ring =
+                RingAction::new(curvature, kind, period, nodes, RingClosure::Reflected).unwrap();
+            let before = valley.calls.load(Relaxed);
+            let found = optimize_ring(&ring, &start.nodes, None, &valley, &search, |_| {}).unwrap();
+            let calls = valley.calls.load(Relaxed) - before;
+            assert_eq!(found.state.counts.evaluations, calls);
+            if !found.converged() {
+                return Err(format!("{:?}", found.status));
+            }
+            let state = &found.state;
+            let hessians: Vec<_> = state
+                .path
+                .iter()
+                .map(|node| valley.hessian(node.view()))
+                .collect();
+            well.ring_rate(&found.ring, &state.path, &state.native, &hessians)
+                .map(|rate| {
+                    (
+                        nodes,
+                        found.ring.nodes(),
+                        rate.log_rate,
+                        rate.log_rate_error,
+                    )
+                })
+                .map_err(|refused| refused.to_string())
+        };
+        let once = rate(0, RingSearchOptions::default().with_maximum_nodes(0)).unwrap_err();
+        assert!(once.contains(end), "{once}");
+        let (given, used, found, error) = rate(0, RingSearchOptions::default()).unwrap();
+        assert!(given == 32 && used > 128, "{given} {used}");
+        let (given, used, fine, own) = rate(512, RingSearchOptions::default()).unwrap();
+        assert_eq!((given, used), (512, 512));
+        assert!(error < 0.2 && own < 0.02, "{error} {own}");
+        assert!((found - fine).abs() < error, "{found} {fine} {error}");
+    }
 }
