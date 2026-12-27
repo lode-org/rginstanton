@@ -111,6 +111,27 @@ fn forces_in_another_unit_than_the_energies_end_the_search() {
     }
 }
 
+/// Also where the model leads nowhere and the steps are taken on the surface.
+#[test]
+fn a_search_without_its_model_names_forces_in_another_unit() {
+    let saddle = &Saddle::new(0.3);
+    let config = config(saddle).with_force_tol(1e-5);
+    let model = Stubborn(Saddle::new(-0.5));
+    for steps in [8, 64] {
+        let options = LearnedBandOptions::default().with_recovery_steps(steps);
+        let search = |factor: f64| {
+            let surface = OtherUnit { saddle, factor };
+            let start = MeasuredBand::measure(&surface, saddle.seed(IMAGES)).unwrap();
+            optimize_learned_line_neb(&config, start, &surface, &model, &options, |_| ())
+        };
+        assert!(search(1.0).unwrap().converged());
+        for factor in [0.53, 1.89] {
+            let refused = search(factor).unwrap_err().to_string();
+            assert!(refused.contains("do not match the energies"), "{refused}");
+        }
+    }
+}
+
 fn process() -> GaussianProcess {
     GaussianProcess::new(0.0, 3.0, 1.2, 1e-12)
 }

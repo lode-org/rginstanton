@@ -409,6 +409,12 @@ rginstanton_status_t rginstanton_lineb_solve_configured_optimizer(const rginstan
                                        const int32_t *frozen_atomic_numbers, const double *frozen_positions,
                                        rginstanton_lineb_search_diagnostics_t *search);
 
+/** Standard deviation of the noise in the energies that decided how finely the
+ * last LI-NEB call of this thread measured its half period, in the unit of the
+ * energies. NaN when that call met none or did not measure a path. */
+#define RGINSTANTON_HAS_LINEB_ENERGY_NOISE 1
+double rginstanton_lineb_energy_noise(void);
+
 /** Evaluate the harmonic quantum TST rate on an already-converged path using
  * externally supplied Cartesian Hessians at a strictly increasing subset of
  * image indices `support_indices` (containing 0 and n_images - 1). `hessians`

@@ -223,7 +223,8 @@ where
 /// the model of `surface`; see [`optimize_learned_arc`].
 ///
 /// [`RingSearchOptions::refine_above`] belongs to a search without proposals
-/// and is refused.
+/// and is refused. There is no second try with more nodes when the links are too
+/// long.
 pub fn optimize_learned_ring<S, M>(
     action: &RingAction,
     initial: &[Array1<f64>],
@@ -249,7 +250,11 @@ where
         ring_search::Search::begin(action, constraints, surface, options.search, initial)?;
     let learner = Learner::new(search, surface, options, before);
     let (state, status) = learner.finish(first, options.search.maximum_iterations, observe)?;
-    Ok(RingSearch { state, status })
+    Ok(RingSearch {
+        ring: action.clone(),
+        state,
+        status,
+    })
 }
 
 /// Where a search on the model ended.
