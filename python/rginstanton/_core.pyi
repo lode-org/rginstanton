@@ -87,6 +87,12 @@ class LinebResult:
         """
 
     @property
+    def log_rate_path_error(self) -> float | None:
+        """
+        Estimate of how far log_rate_over_reactant is off because the band is not the orbit of its temperature. It is the part of the action. The prefactor changes too, so the rate can miss by more. None without a rate or where it can't be told.
+        """
+
+    @property
     def modes(self) -> int | None:
         """
         Fluctuation eigenvalues retained after gauge projection, or None without a rate.
@@ -125,5 +131,5 @@ def lineb_solve(surface: Callable[..., tuple[numpy.typing.NDArray[numpy.float64]
 
 def lineb_rate_from_hessians(surface: Callable[..., tuple[numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64]]], positions: numpy.typing.NDArray[numpy.float64], atom_masses: numpy.typing.NDArray[numpy.float64], energy: float, beads: int, hessians: numpy.typing.NDArray[numpy.float64], support_indices: Sequence[int] | None = None, molecular: bool = False, hbar: float = 1.0, boltzmann: float = 1.0, quadrature_pairs: int = 4, interpolated_force_clock: bool = False, batch_surface: bool = False, adjacent_alignment: bool | None = None) -> LinebResult:
     """
-    Evaluate the harmonic quantum TST rate on a converged path using externally supplied Cartesian Hessians at support_indices (containing 0 and n_images - 1). Each Hessian has the axes of its row in positions.
+    Evaluate the harmonic quantum TST rate on a converged path using externally supplied Cartesian Hessians at support_indices (containing 0 and n_images - 1). Each Hessian has the axes of its row in positions. A path that has not converged on this surface gives a RuntimeWarning when log_rate_path_error is above 0.5.
     """

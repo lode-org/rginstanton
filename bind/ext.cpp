@@ -11,6 +11,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <initializer_list>
 #include <optional>
@@ -158,6 +159,7 @@ struct LinebResultPy {
   std::optional<std::int64_t> negative_modes;
   std::optional<std::int64_t> modes;
   std::optional<double> energy_noise;
+  std::optional<double> log_rate_path_error;
   rginstanton_lineb_counts_t counts{};
 };
 
@@ -214,6 +216,16 @@ std::string free_motion_warning() {
       : "when the molecule " + names;
   return "the energy doesn't change " + motions + wrong +
          ". The surface holds other motions, so molecular=True is no way out";
+}
+
+std::string path_warning(double error) {
+  if (!(error > 0.5)) return {};
+  char size[32];
+  std::snprintf(size, sizeof size, "%.2g", error);
+  return std::string("the band is no converged instanton of this surface, and log_rate_over_reactant "
+                     "is off by about ") + size +
+         " from its action alone: relax the band further on the surface that gives the rate, or use more "
+         "beads if it has converged there";
 }
 
 void warn(const std::string &text) {
@@ -348,6 +360,7 @@ LinebResultPy lineb_solve_python(nb::callable fn, Matrix positions, Vector atom_
   }
   const double energy_noise = rginstanton_lineb_energy_noise();
   const std::string free_motions = free_motion_warning();
+  const double path_error = rginstanton_lineb_log_rate_path_error();
   if (ctx.has_error()) {
     try {
       rethrow_unless_rated(ctx, status);
@@ -392,7 +405,9 @@ LinebResultPy lineb_solve_python(nb::callable fn, Matrix positions, Vector atom_
   if (negative_modes >= 0) out.negative_modes = negative_modes;
   if (modes >= 0) out.modes = modes;
   if (!std::isnan(energy_noise)) out.energy_noise = energy_noise;
+  if (!std::isnan(path_error)) out.log_rate_path_error = path_error;
   warn(free_motions);
+  warn(path_warning(path_error));
   return out;
 }
 
@@ -468,6 +483,7 @@ LinebResultPy lineb_rate_from_hessians_python(
   }
   const double energy_noise = rginstanton_lineb_energy_noise();
   const std::string free_motions = free_motion_warning();
+  const double path_error = rginstanton_lineb_log_rate_path_error();
   rethrow_unless_rated(ctx, status);
   if (status != RGINSTANTON_OK) {
     if (!state.error.empty()) throw std::invalid_argument(state.error);
@@ -490,7 +506,9 @@ LinebResultPy lineb_rate_from_hessians_python(
   if (negative_modes >= 0) out.negative_modes = negative_modes;
   if (modes >= 0) out.modes = modes;
   if (!std::isnan(energy_noise)) out.energy_noise = energy_noise;
+  if (!std::isnan(path_error)) out.log_rate_path_error = path_error;
   warn(free_motions);
+  warn(path_warning(path_error));
   return out;
 }
 
@@ -564,6 +582,8 @@ NB_MODULE(_core, m) {
               "Number of negative retained fluctuation eigenvalues, or None without a rate.")
       .def_ro("energy_noise", &LinebResultPy::energy_noise,
               "Standard deviation of the noise in the energies where it decided how finely half_period was measured, or None.")
+      .def_ro("log_rate_path_error", &LinebResultPy::log_rate_path_error,
+              "Estimate of how far log_rate_over_reactant is off because the band is not the orbit of its temperature. It is the part of the action. The prefactor changes too, so the rate can miss by more. None without a rate or where it can't be told.")
       .def_ro("modes", &LinebResultPy::modes,
               "Fluctuation eigenvalues retained after gauge projection, or None without a rate.")
       .def_prop_ro("iterations", [](const LinebResultPy &report) { return report.iterations; },
@@ -639,5 +659,6 @@ NB_MODULE(_core, m) {
       nb::arg("adjacent_alignment") = nb::none(),
       "Evaluate the harmonic quantum TST rate on a converged path using externally supplied "
       "Cartesian Hessians at support_indices (containing 0 and n_images - 1). Each Hessian has "
-      "the axes of its row in positions.");
+      "the axes of its row in positions. A path that has not converged on this surface gives a "
+      "RuntimeWarning when log_rate_path_error is above 0.5.");
 }
