@@ -29,8 +29,10 @@
 //! difference is an estimate that is too large rather than too small. Half of
 //! what the Newton step changed is added to it, because the difference between
 //! the two can vanish by chance where the links are long. That part falls with
-//! the square of the step. The action, the speed and the determinant add up
-//! with the sizes of their changes, as their errors can cancel by chance.
+//! the square of the step. What a second Newton step would change is added as
+//! well. It is small unless the first one was long, as on a loop with a soft
+//! fluctuation. The action, the speed and the determinant add up with the sizes
+//! of their changes, as their errors can cancel by chance.
 //!
 //! An arc is closed by a link that rests in the well. It is harmonic, and the
 //! surface leaves the harmonic well beside its ends. The loop therefore goes on
@@ -724,7 +726,9 @@ impl ContinuousLoop<'_> {
                 let parts = own.iter().zip(other);
                 parts.map(|(a, b)| (a - b).abs()).sum()
             };
-            let mesh = change(moved.halved().log_weight()?) + 0.5 * change(self.log_weight()?);
+            let mesh = change(moved.halved().log_weight()?)
+                + 0.5 * change(self.log_weight()?)
+                + change(moved.moved()?.log_weight()?);
             Ok((
                 own.iter().sum::<f64>(),
                 mesh,

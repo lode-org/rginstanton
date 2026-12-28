@@ -525,8 +525,8 @@ impl LearnedSurface for Uneven {
 }
 
 /// The curvature of the well moves the ring off the orbit where that dwells
-/// beyond the barrier, and the rate then misses its own error by up to ten
-/// times. The values are those of 512 nodes without a reference.
+/// beyond the barrier, and the rate then misses its own error by up to twice.
+/// The values are those of 512 nodes without a reference.
 #[test]
 fn a_search_around_the_curvature_of_the_well_ends_on_the_orbit() {
     let kind = ReferenceDiscretization::default();
@@ -543,7 +543,7 @@ fn a_search_around_the_curvature_of_the_well_ends_on_the_orbit() {
                 .unwrap()
         };
         let kept = rate(&ring, &relaxed(&ring, &start, None, &surface));
-        assert!((kept.log_rate - converged).abs() > 1.5 * kept.log_rate_error);
+        assert!((kept.log_rate - converged).abs() > kept.log_rate_error);
         let options = RingSearchOptions::default().with_force_tolerance(1e-11);
         let found = optimize_ring(&ring, &start, None, &surface, &options, |_| ()).unwrap();
         assert!(found.converged(), "{:?}", found.status);
@@ -592,39 +592,61 @@ fn a_search_around_the_curvature_of_the_well_ends_on_the_orbit() {
     }
 }
 
+/// The rate of an arc of [`Uneven`] at fixed times.
+fn uneven_rate(
+    tilt: f64,
+    period: f64,
+    arc: f64,
+    links: u32,
+    options: ArcSearchOptions,
+    start: impl Fn(f64) -> Array1<f64>,
+) -> Result<ArcRate, SaddleError> {
+    let surface = Uneven(tilt);
+    let well = stationary(array![0.0], &surface).hessian;
+    let shares = vec![1.0 / f64::from(links); links as usize];
+    let action = ArcTailAction::new(well.view(), period, 0.02, shares).unwrap();
+    let start: Vec<_> = (0..=links)
+        .map(|j| start(arc * (f64::from(j) / f64::from(links) - 0.5)))
+        .collect();
+    let velocity = action
+        .nodal_velocity(options.quadrature, &start, arc)
+        .unwrap();
+    let normal = (&velocity / velocity.dot(&velocity).sqrt()).insert_axis(Axis(1));
+    let phase = PathConstraints::new(normal, array![0.0]).unwrap();
+    let options = options.with_force_tolerance(1e-9);
+    let found = optimize_arc(&action, &start, arc, &phase, &surface, &options, |_| ()).unwrap();
+    assert!(found.converged(), "{:?}", found.status);
+    let bent = hessians(&found.state.path, &surface);
+    found.state.rate(&action, &bent, None, None)
+}
+
 /// The curvature of the well in every link moves an arc off the orbit too. No
 /// link has it by default.
 #[test]
 fn an_arc_at_fixed_times_ends_on_the_orbit() {
-    let (arc, links) = (8.0, 64);
     for (tilt, converged) in [(0.003, -26.320_90), (0.006, -26.105_22), (0.01, -25.682_22)] {
-        let surface = Uneven(tilt);
-        let well = stationary(array![0.0], &surface).hessian;
-        let shares = vec![1.0 / f64::from(links); links as usize];
-        let action = ArcTailAction::new(well.view(), 10.0, 0.02, shares).unwrap();
-        let start: Vec<_> = (0..=links)
-            .map(|j| pulse(arc * (f64::from(j) / f64::from(links) - 0.5), [0.9, 1.8]))
-            .collect();
-        let rate = |options: ArcSearchOptions| {
-            let velocity = action
-                .nodal_velocity(options.quadrature, &start, arc)
-                .unwrap();
-            let normal = (&velocity / velocity.dot(&velocity).sqrt()).insert_axis(Axis(1));
-            let phase = PathConstraints::new(normal, array![0.0]).unwrap();
-            let options = options.with_force_tolerance(1e-9);
-            let found = optimize_arc(&action, &start, arc, &phase, &surface, &options, |_| ());
-            let found = found.unwrap();
-            assert!(found.converged(), "{:?}", found.status);
-            let bent = hessians(&found.state.path, &surface);
-            found.state.rate(&action, &bent, None, None).unwrap()
-        };
+        let rate =
+            |options| uneven_rate(tilt, 10.0, 8.0, 64, options, |t| pulse(t, [0.9, 1.8])).unwrap();
         let options = ArcSearchOptions::fixed_duration();
         let free = rate(options);
         let error = (free.log_rate - converged).abs();
         assert!(error < 5e-4 && error < free.log_rate_error, "{free:?}");
         let held = rate(options.with_quadrature(ArcQuadrature::Residual));
-        assert!((held.log_rate - converged).abs() > 1.5 * held.log_rate_error);
+        assert!((held.log_rate - converged).abs() > held.log_rate_error);
     }
+}
+
+/// The other well is hardly higher here, and the path dwells beyond the
+/// barrier with one very soft fluctuation. The Newton step onto the orbit is
+/// then a rough answer. It was 0.50 off with an error of 0.46 before a second
+/// step was compared with it.
+#[test]
+fn an_arc_with_a_soft_fluctuation_holds_its_error() {
+    let options = ArcSearchOptions::fixed_duration();
+    let start = |t: f64| array![0.5 * ((t + 3.0).tanh() - (t - 3.0).tanh())];
+    let rate = uneven_rate(-3.675_756e-4, 10.907, 9.816, 96, options, start).unwrap();
+    let error = (rate.log_rate + 26.131_71).abs();
+    assert!(error > 0.4 && error < rate.log_rate_error, "{rate:?}");
 }
 
 /// [`Uneven`] with 0.8 of its energy, as a model that learns nothing.

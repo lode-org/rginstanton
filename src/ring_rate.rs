@@ -175,9 +175,9 @@ pub struct RingRate {
     /// really left mostly with the fourth power.
     ///
     /// It can be too small on a ring around a reference with a curvature along
-    /// the motion, whose path lies far off the orbit: by ten times in a double
-    /// well whose other well is hardly deeper. No rate on a ring without a
-    /// reference missed it, among 4000 on model wells.
+    /// the motion, whose path lies far off the orbit. In a double well whose
+    /// other well is hardly deeper the rate is off by twice as much. No rate on
+    /// a ring without a reference missed it, among 4000 on model wells.
     /// [`optimize_ring`](crate::optimize_ring) leaves such a reference by
     /// itself.
     pub log_rate_error: f64,

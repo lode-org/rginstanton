@@ -66,7 +66,7 @@ A periodic path may start anywhere on its orbit. One constraint has to hold that
 
 When the links of a reflected ring are too long, =optimize_ring= tries once more by itself, from the first path on as many nodes as the fastest vibration along the path needs. It does so when such a search stops at a singular step or at its limit of iterations, and when it converges on a path that is no orbit, which would have no rate. A path that has a rate is not tried again. The outcome then has another ring than the one you gave: take =RingSearch::ring= for the rate. =RingSearchOptions::maximum_nodes= limits the second try to 1024 nodes, and 0 turns it off. A ring with constraints has no second try, because its planes belong to its nodes, and neither has =optimize_learned_ring=.
 
-A reference with a curvature along the motion moves the stationary ring off the orbit, and the rate of such a ring can miss its own =log_rate_error=. In a double well whose other well is hardly deeper it did so by ten times. =optimize_ring= therefore goes on from the path that it has found on the same ring without the reference, and =RingSearch::ring= is this ring. That takes three or four more steps as a rule, and none with a zero matrix. =optimize_learned_ring= and =optimize_ring_amplitude= do the same, and so does a search with constraints when its path is stationary without their force. A search that stops on the way, as one with a poor model does, takes the reference out in three parts with the curvature of the surface from differences of its gradients. =maximum_nodes= at 0 turns all of this off. A path that finds no orbit without the reference keeps it.
+A reference with a curvature along the motion moves the stationary ring off the orbit, and the rate of such a ring can miss its own =log_rate_error=. In a double well whose other well is hardly deeper it is off by 0.20 with an error of 0.09. =optimize_ring= therefore goes on from the path that it has found on the same ring without the reference, and =RingSearch::ring= is this ring. That takes three or four more steps as a rule, and none with a zero matrix. =optimize_learned_ring= and =optimize_ring_amplitude= do the same, and so does a search with constraints when its path is stationary without their force. A search that stops on the way, as one with a poor model does, takes the reference out in three parts with the curvature of the surface from differences of its gradients. =maximum_nodes= at 0 turns all of this off. A path that finds no orbit without the reference keeps it.
 
 Just below the crossover temperature the instanton is a small orbit around the saddle, and a plain search may end at rest on the saddle instead. [[file:geodesic.org][thermal_instanton_start]] gives a ring of the right amplitude there. =optimize_ring_amplitude= searches on planes of constant amplitude and finds the orbit from the way the force depends on it @@rst::cite:`grabertCrossoverThermalHopping1984`@@.
 
@@ -91,12 +91,12 @@ The links of a ring that passes can still give a wrong rate. In a valley that is
 | Links | Error of =mesh_log_rate= | Error of =log_rate= | =log_rate_error= |
 |-------+--------------------------+---------------------+------------------|
 | 16 | 4.1 | refused | 2.6 |
-| 24 | 3.2 | 0.016 | 0.27 |
+| 24 | 3.2 | 0.016 | 0.28 |
 | 40 | 2.0 | 6.2e-3 | 2.3e-2 |
 | 80 | 0.77 | 1.3e-3 | 2.7e-3 |
 | 160 | 0.23 | 2.4e-4 | 6.0e-4 |
 
-A rate with a =log_rate_error= above 1 is refused, and the message names the number of links to use. The work is about seven determinants of the ring in place of one, without another evaluation of the surface: 0.7 s for 30 coordinates and 64 links.
+A rate with a =log_rate_error= above 1 is refused, and the message names the number of links to use. The work is about nine determinants of the ring in place of one, without another evaluation of the surface: 0.9 s for 30 coordinates and 64 links.
 
 =ArcState::rate= is the same rate for an arc, with the same two rates and the same error. The error also covers the part of the surface beside the harmonic closing link. When this part is too large, the message asks for a longer arc.
 
@@ -110,7 +110,7 @@ The quadrature of an arc decides about its =mesh_log_rate=. For the well of the 
 
 =ArcSearchOptions::fixed_duration= takes the positive links. The residual ones have the curvature of the well in every link. Where the path dwells beyond the barrier, as in a double well with a small tilt, that moves the path off its orbit, and the rate can miss its own =log_rate_error=. Without the correction, take them only for a check.
 
-The force-gradient correction @@rst::cite:`takahashiMonteCarloCalculation1984`@@ needs one Hessian-vector product of the surface for every node, and derivatives of the Hessians for the rate.
+The force-gradient correction @@rst::cite:`takahashiMonteCarloCalculation1984`@@ needs one Hessian-vector product of the surface for every node, and derivatives of the Hessians for the rate. With these the rate also takes the nodes back to the orbit, which the correction holds beside it.
 
 A family of loops that share a soft coordinate, or several places at which a loop may start, adds up in =log_family_rate=, the imaginary part of the partition function over collective coordinates @@rst::cite:`callanFateFalseVacuum1977,affleckQuantumstatisticalMetastability1981,gervaisExtendedParticlesQuantum1975`@@. =log_constrained_weight= is the same sum for loops that are positive on their planes.
 
