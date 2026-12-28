@@ -264,9 +264,8 @@ fn valley_ring(links: usize) -> Result<RingRate, SaddleError> {
     )
 }
 
-/// The same loop as an arc of the duration 16.
-fn valley_arc(links: usize) -> Result<ArcRate, SaddleError> {
-    let duration = 16.0;
+/// The same loop as an arc.
+fn valley_arc(links: usize, duration: f64) -> Result<ArcRate, SaddleError> {
     let time = |j: usize| duration * (j as f64 / links as f64 - 0.5);
     let well = stationary(Array1::zeros(2), &Valley).hessian;
     let shares = vec![1.0 / links as f64; links];
@@ -310,10 +309,10 @@ fn a_bent_valley_has_its_rate_or_the_number_of_links_that_give_it() {
         assert!(error < 0.03 && error < rate.log_rate_error, "{rate:?}");
         assert!(rate.mesh_log_rate - exact > 0.7, "{rate:?}");
     }
-    let enough = advised(valley_arc(8));
+    let enough = advised(valley_arc(8, 16.0));
     assert!((9..=16).contains(&enough), "{enough}");
     for links in [enough.next_multiple_of(2), 20, 40] {
-        let rate = valley_arc(links).unwrap();
+        let rate = valley_arc(links, 16.0).unwrap();
         let error = (rate.log_rate - exact).abs();
         assert!(error < 0.03 && error < rate.log_rate_error, "{rate:?}");
         assert!(rate.mesh_log_rate - exact > 0.7, "{rate:?}");
@@ -322,6 +321,22 @@ fn a_bent_valley_has_its_rate_or_the_number_of_links_that_give_it() {
 
 /// `(q^2 - 1)^2 / 4 - (q^3 / 3 - q + 2 / 3) / 20` with the well at
 /// `x = 1 - q = 0` and a deeper one near `x = 2`.
+/// Where the closing link sets in, the fluctuations across this valley still
+/// follow its bend. The width of the well took their place, and an arc of 9
+/// missed the rate by 0.41 with an error of 0.30.
+#[test]
+fn a_short_arc_in_a_bent_valley_holds_its_error() {
+    let [coarse, fine] = [600, 1200].map(|links| valley_ring(links).unwrap().mesh_log_rate);
+    let exact = (4.0 * fine - coarse) / 3.0;
+    let error = valley_arc(32, 9.0).unwrap_err().to_string();
+    assert!(error.contains("use a longer arc"), "{error}");
+    for duration in [10.0, 11.0, 12.0] {
+        let rate = valley_arc(32, duration).unwrap();
+        let error = (rate.log_rate - exact).abs();
+        assert!(error < 5e-3 && error < rate.log_rate_error, "{rate:?}");
+    }
+}
+
 struct Tilted;
 
 impl PointSurface for Tilted {

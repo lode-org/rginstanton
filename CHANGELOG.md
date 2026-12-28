@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - On 709 searches in tilted double wells with a model 10 % off that learns nothing, 378 have a rate, where 366 had one. None of the 364 with a known converged value misses it by more than its error, where 3 of 355 did. Every search that had a rate still has one.
   - Only a search that kept its reference tries this. It takes a median of 3900 more evaluations there and at most 8900. The other 685 searches have the same numbers and calls as before.
 - A search for a ring with `RingSearchOptions::refine_above` returns its last path with the reason where the linear equations of a step have no accurate solution. It returned the error alone.
+- `ArcState::rate` follows the path into the well beyond a short arc. It took the fluctuations there from the width of the well, which gives too low a rate in a bent valley: with an arc of 10 `ln k` was off by -0.189, and is now by 0.003. A shorter arc, which was off by -0.417 with an error of 0.302, is refused with the advice to take a longer one. On 450 wells in bent valleys 28 of 2155 rates missed the converged value by more than their error, and 1 of 2130 does now.
 
 ## [0.10.0] - 2026-12-28
 

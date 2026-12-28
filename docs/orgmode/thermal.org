@@ -152,7 +152,7 @@ The two parts can cancel, so a small error of one model does not say that the ne
 * Limits
 - At the crossover temperature one fluctuation of the ring loses its curvature, and the Gaussian integral over it diverges. =ring_rate= is not valid there.
 - A ring that turns on the whole, with an angular momentum, has no rate here.
-- The closing link of an arc is harmonic. =log_rate= has the first order of what the surface adds there. The rate of the links alone misses the rest of the curvature in the first power of the distance between the ends of the arc and the well, its action only in the third.
+- The closing link of an arc is harmonic. =log_rate= follows the path into the well beyond the ends of the arc, with a Hessian that goes on as the last two nodes of the arc tell. The rate of the links alone misses the rest of the curvature in the first power of the distance between the ends of the arc and the well, its action only in the third.
 - =log_rate_error= is an estimate and no bound. It covers the length of the links and the closing link of an arc, and neither the errors of the surface nor those of the Gaussian integral over the fluctuations.
 
 * Next
