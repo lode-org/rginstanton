@@ -338,6 +338,10 @@ pub(crate) fn norm(v: &Array1<f64>) -> f64 {
     v.dot(v).sqrt()
 }
 
+pub(crate) fn root_mean_square(v: &Array1<f64>) -> f64 {
+    norm(v) / (v.len() as f64).sqrt()
+}
+
 pub(crate) fn largest_norm<'a>(points: impl IntoIterator<Item = &'a Array1<f64>>) -> f64 {
     points.into_iter().map(norm).fold(0.0, f64::max)
 }

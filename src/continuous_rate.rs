@@ -18,7 +18,7 @@
 //!    the path is not the orbit. One Newton step in the inverse of the
 //!    fluctuations moves the nodes onto it. The surface at the moved nodes
 //!    follows from its Taylor series, with the change of the Hessian from the
-//!    neighbours.
+//!    neighbours and from the rotations of a molecule.
 //! 3. The action is the integral over the path between the nodes, and the
 //!    determinant that of exact bridges with the mean Hessian of their time
 //!    and its slope. The well has its exact partition function.
@@ -73,6 +73,10 @@ const BRIDGES: usize = 2;
 /// Hessian that changes along the way. It keeps the change finite where the
 /// path stands still or is straight.
 const RIDGE: f64 = 1e-3;
+
+/// Orders of the differences along a ring that tell noise from its motion.
+const SMOOTH: usize = 4;
+const ROUGHEST: usize = 8;
 
 /// Longest link, in units of the frequency of a direction, on which the
 /// displacement of that direction is resolved. Beyond it the direction
@@ -417,7 +421,7 @@ impl ContinuousLoop<'_> {
                 let scale = values.iter().map(|w| stretch(w * square)).collect();
                 self.shifted(j, &from_modes(vectors, &scale).dot(response))
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
         Ok(Self {
             nodes,
             steps: self.steps.clone(),
@@ -426,10 +430,20 @@ impl ContinuousLoop<'_> {
     }
 
     /// Node `j` moved by `shift`, with the surface there from its Taylor
-    /// series. The Hessian changes along the shortest combination of the ways
-    /// to the two neighbours that gives the shift, by the same combination of
-    /// their Hessians.
-    fn shifted(&self, j: usize, shift: &Array1<f64>) -> LoopNode {
+    /// series. The Hessian changes along the ways to the two neighbours, and
+    /// as the rotations of a molecule ask.
+    fn shifted(&self, j: usize, shift: &Array1<f64>) -> Result<LoopNode, SaddleError> {
+        let own = &self.nodes[j];
+        let along = self.turn_along(j, shift);
+        let way = [&own.position, shift];
+        let turn = self.motion.turned(self.shape, way, &own.hessian, along)?;
+        Ok(own.displaced(shift, &turn))
+    }
+
+    /// The change of the Hessian of node `j` along the shortest combination of
+    /// the ways to the two neighbours that gives `shift`, by the same
+    /// combination of their Hessians.
+    fn turn_along(&self, j: usize, shift: &Array1<f64>) -> Array2<f64> {
         let own = &self.nodes[j];
         let near = self.neighbours(j).map(|i| &self.nodes[i]);
         let ways = near.map(|at| &at.position - &own.position);
@@ -448,7 +462,77 @@ impl ContinuousLoop<'_> {
                 turn.scaled_add(share, &(&at.hessian - &own.hessian));
             }
         }
-        own.displaced(shift, &turn)
+        turn
+    }
+
+    /// The derivative of the logarithm of the determinant of `chain`, whose
+    /// nodes are those of this ring, in the positions of the nodes.
+    fn determinant_slopes(&self, chain: &CyclicChain<'_>) -> Result<Array1<f64>, SaddleError> {
+        let d = self.nodes[0].position.len();
+        let mut slopes = Array1::zeros(self.nodes.len() * d);
+        for (j, width) in chain.inverse_diagonal_blocks()?.iter().enumerate() {
+            let own = &self.nodes[j];
+            let bending = self
+                .motion
+                .bending(self.shape, &own.position, &own.hessian)?;
+            for k in 0..d {
+                let mut shift = Array1::zeros(d);
+                shift[k] = 1.0;
+                let turn = bending.along(&shift, &own.hessian, self.turn_along(j, &shift));
+                slopes[j * d + k] = self.steps[j] * (width * &turn).sum();
+            }
+        }
+        Ok(slopes)
+    }
+
+    /// The root mean square noise of the gradients: what is left of them after
+    /// differences of a high order along the ring, or what the Hessians of a
+    /// molecule do not confirm. The smaller one counts, as each of them has
+    /// other errors on top.
+    pub(crate) fn noise(&self) -> Result<f64, SaddleError> {
+        let (n, d) = (self.nodes.len(), self.nodes[0].position.len());
+        let mean = |squares: f64| (squares / (n * d) as f64).sqrt();
+        let mut left: Vec<_> = self.nodes.iter().map(|at| at.gradient.clone()).collect();
+        let mut noise = f64::INFINITY;
+        let mut grown = 1.0;
+        for order in 1..=ROUGHEST.min(n - 1) {
+            left = (0..n).map(|j| &left[(j + 1) % n] - &left[j]).collect();
+            // The sum of the squared binomial coefficients.
+            grown *= (4 * order - 2) as f64 / order as f64;
+            if order >= SMOOTH {
+                let squares: f64 = left.iter().map(|v| v.dot(v)).sum();
+                noise = noise.min(mean(squares / grown));
+            }
+        }
+        let mut squares = 0.0;
+        for at in &self.nodes {
+            let Some((implied, _)) = self.motion.implied_gradient(&at.position, &at.hessian)?
+            else {
+                return Ok(noise);
+            };
+            let left = &at.gradient - &implied;
+            squares += left.dot(&left);
+        }
+        Ok(noise.min(mean(squares)))
+    }
+
+    /// Standard deviation of the logarithm of the weight by the noise `noise` of
+    /// the gradients. `chain` has the fluctuations of this ring.
+    ///
+    /// A gradient that is wrong by `e` moves the ring by `-X h e` with the
+    /// inverse `X` of the chain, and the Hessians that are known are those of
+    /// the wrong place.
+    pub(crate) fn error_of_noise(
+        &self,
+        chain: &CyclicChain<'_>,
+        noise: f64,
+    ) -> Result<f64, SaddleError> {
+        let slopes = self.determinant_slopes(chain)? * 0.5;
+        let moved = chain.solve(slopes.view().insert_axis(Axis(1)))?.values;
+        // The two halves of a mirrored ring have the same noise.
+        let copies: f64 = if self.mirrored { 2.0 } else { 1.0 };
+        let size = norm(&moved.column(0).to_owned());
+        Ok(noise * self.steps[0] * size * copies.sqrt())
     }
 
     /// The loop of every second node. A link at rest keeps both of its ends.
