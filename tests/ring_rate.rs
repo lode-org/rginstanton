@@ -5,10 +5,10 @@ use std::f64::consts::PI;
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, array, s};
 use rginstanton::{
     ArcQuadrature, ArcRate, ArcSearchOptions, ArcTailAction, LearnedPathOptions, LearnedSurface,
-    MassMetric, MetastableWell, ModelledSurface, PathConstraints, PathSurface, PointSurface,
-    PotentialEvaluation, ReferenceDiscretization, RigidMotion, RingAction, RingClosure, RingRate,
-    RingSearch, RingSearchOptions, RingState, SaddleError, StationaryPoint, WeightedSurface,
-    optimize_arc, optimize_learned_ring, optimize_ring, reflect_outgoing,
+    MassMetric, MetastableWell, ModelledSurface, PathConstraints, PathSearchStatus, PathSurface,
+    PointSurface, PotentialEvaluation, ReferenceDiscretization, RigidMotion, RingAction,
+    RingClosure, RingRate, RingSearch, RingSearchOptions, RingState, SaddleError, StationaryPoint,
+    WeightedSurface, optimize_arc, optimize_learned_ring, optimize_ring, reflect_outgoing,
 };
 
 #[path = "common/molecule.rs"]
@@ -541,6 +541,94 @@ fn a_search_around_the_curvature_of_the_well_ends_on_the_orbit() {
             assert!((same - left.log_rate).abs() < 1e-6, "{same} {left:?}");
         }
     }
+}
+
+/// [`Uneven`] with 0.8 of its energy, as a model that learns nothing.
+struct Softer(Uneven);
+
+impl PointSurface for Softer {
+    fn eval(&self, x: ArrayView1<'_, f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let (energy, slope) = self.0.eval(x)?;
+        Ok((0.8 * energy, 0.8 * slope))
+    }
+}
+
+impl PathSurface for Softer {
+    fn search_hessians(&self, x: ArrayView2<'_, f64>) -> Result<Vec<Array2<f64>>, SaddleError> {
+        let hessians = self.0.search_hessians(x)?;
+        Ok(hessians.into_iter().map(|hessian| 0.8 * hessian).collect())
+    }
+}
+
+impl LearnedSurface for Softer {
+    fn learn(
+        &self,
+        _: ArrayView2<'_, f64>,
+        _: &[(f64, Array1<f64>)],
+        _: ArrayView2<'_, f64>,
+    ) -> Result<(), SaddleError> {
+        Ok(())
+    }
+}
+
+/// Neither the values nor the curvature of this model lead from the ring around
+/// the curvature of the well to the orbit. The search kept that ring, whose rate
+/// misses the values of 512 nodes without a reference by two to four times its
+/// error.
+#[test]
+fn a_search_with_a_poor_model_takes_the_reference_out_in_parts() {
+    let kind = ReferenceDiscretization::default();
+    for (tilt, converged) in [(0.003, -26.320_90), (0.006, -26.105_22), (0.01, -25.682_22)] {
+        let surface = Uneven(tilt);
+        let well = stationary(array![0.0], &surface);
+        let curvature = well.hessian.view();
+        let ring = RingAction::new(curvature, kind, 10.0, 32, RingClosure::Reflected).unwrap();
+        let start: Vec<_> = times(&ring).iter().map(|t| pulse(*t, [0.9, 1.8])).collect();
+        let model = Softer(Uneven(tilt));
+        let modelled = ModelledSurface::new(&surface, &model);
+        let options = RingSearchOptions::default().with_force_tolerance(1e-9);
+        let options = LearnedPathOptions::new(options);
+        let watch = |state: &RingState| {
+            assert_eq!(modelled.evaluations(), state.counts.evaluations);
+            assert_eq!(modelled.batches(), state.counts.batches);
+        };
+        let found = optimize_learned_ring(&ring, &start, None, &modelled, &options, watch).unwrap();
+        assert!(found.converged(), "{:?}", found.status);
+        assert_eq!(found.state.counts.evaluations, modelled.evaluations());
+        assert!(found.ring != ring, "{tilt}");
+        let bent = hessians(&found.state.path, &surface);
+        let rate = MetastableWell::new(well.clone(), RigidMotion::Held, 0.02)
+            .and_then(|well| {
+                well.ring_rate(&found.ring, &found.state.path, &found.state.native, &bent)
+            })
+            .unwrap();
+        let error = (rate.log_rate - converged).abs();
+        assert!(error < 3e-3 && error < rate.log_rate_error, "{rate:?}");
+        assert!(rate.log_rate_error < 0.1, "{rate:?}");
+    }
+}
+
+/// The linear equations of a refined step have no accurate solution here. The
+/// search returned their error alone, without the path it had reached.
+#[test]
+fn a_refined_step_without_a_solution_ends_the_search_with_its_last_state() {
+    let kind = ReferenceDiscretization::default();
+    let ring = RingAction::new(array![[0.0]].view(), kind, 20.0, 16, RingClosure::Reflected);
+    let ring = ring.unwrap();
+    let start: Vec<_> = times(&ring).iter().map(|t| pulse(*t, [0.7, 0.9])).collect();
+    let options = RingSearchOptions::default()
+        .with_force_tolerance(1e-9)
+        .with_refine_above(0.0)
+        .with_maximum_nodes(0);
+    let mut last = Vec::new();
+    let watch = |state: &RingState| last = state.path.clone();
+    let found = optimize_ring(&ring, &start, None, &Uneven(0.003), &options, watch).unwrap();
+    assert!(
+        matches!(&found.status, PathSearchStatus::Unresolved(reason) if reason.contains("singular")),
+        "{:?}",
+        found.status
+    );
+    assert_eq!(found.state.path, last);
 }
 
 /// Forces 27.2 times too large make no orbit on any ring. The search tries once

@@ -226,7 +226,8 @@ where
 /// and is refused. There is no second try with more nodes when the links are too
 /// long. The search leaves a reference as that one does, and the rate takes
 /// [`RingSearch::ring`]. Where the model leads nowhere without the reference,
-/// this part goes on with the curvature of the model alone.
+/// this part goes on with the curvature of the model alone, and then with that
+/// of the surface, from differences of its gradients.
 pub fn optimize_learned_ring<S, M>(
     action: &RingAction,
     initial: &[Array1<f64>],

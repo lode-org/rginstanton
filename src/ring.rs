@@ -189,8 +189,15 @@ impl RingAction {
 
     /// The same ring without a harmonic reference.
     pub(crate) fn without_reference(&self) -> Result<Self, SaddleError> {
+        self.with_reference_share(0.0)
+    }
+
+    /// The same ring around `share` times the curvature of its reference.
+    pub(crate) fn with_reference_share(&self, share: f64) -> Result<Self, SaddleError> {
+        // Adding zero takes the sign from a zero.
+        let curvature = self.reference.curvature().mapv(|k| share * k + 0.0);
         Self::new(
-            Array2::zeros(self.reference.curvature().dim()).view(),
+            curvature.view(),
             self.reference.discretization(),
             self.duration,
             self.nodes,
