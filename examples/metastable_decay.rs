@@ -56,7 +56,8 @@ fn main() -> Result<(), SaddleError> {
     let options = RingSearchOptions::default().with_force_tolerance(1e-9);
     let found = optimize_ring(&ring, &start, None, &Cubic, &options, |_| ())?;
     assert!(found.converged(), "{:?}", found.status);
-    let state = found.state;
+    // The search may have taken more nodes, so the rate needs its ring.
+    let (ring, state) = (found.ring, found.state);
 
     // 3. Its rate, relative to the well at the same temperature.
     let minimum = StationaryPoint {
