@@ -29,12 +29,17 @@
 //! difference is an estimate that is too large rather than too small. Half of
 //! what the Newton step changed is added to it, because the difference between
 //! the two can vanish by chance where the links are long. That part falls with
-//! the square of the step. The action, the speed and the determinant add up
-//! with the sizes of their changes, as their errors can cancel by chance.
+//! the square of the step. What a second Newton step would change is added as
+//! well. It is small unless the first one was long, as on a loop with a soft
+//! fluctuation. The action, the speed and the determinant add up with the sizes
+//! of their changes, as their errors can cancel by chance.
 //!
 //! An arc is closed by a link that rests in the well. It is harmonic, and the
-//! surface leaves the harmonic well beside its ends. What that adds to the
-//! rate follows in the first order from the fall of the path into the well.
+//! surface leaves the harmonic well beside its ends. The loop therefore goes on
+//! into the well with further nodes on the path of that link, where the Hessian
+//! follows from the last two nodes of the arc. What the surface adds beside the
+//! last of them follows in the first order from the fall of the path into the
+//! well.
 //!
 //! A rate whose estimate is above [`LARGEST_ERROR`] is refused with the number
 //! of links that it needs.
@@ -74,6 +79,14 @@ const RIDGE: f64 = 1e-3;
 /// follows its slope.
 const LONGEST: f64 = 12.0;
 
+/// Growth of the links from one to the next on the way into the well. With 1.1
+/// or 1.5 the median error of 1178 arcs changes by a quarter at most.
+const GROWTH: f64 = 1.25;
+
+/// Part of the slowest motion at the end of an arc that is left where the
+/// nodes on the way into the well end.
+const FALLEN: f64 = 0.02;
+
 /// Five nodes and weights of the Gauss rule on the interval from 0 to 1.
 const GAUSS: [(f64, f64); 5] = [
     (0.046_910_077_030_668_02, 0.118_463_442_528_094_54),
@@ -90,6 +103,25 @@ pub(crate) struct LoopNode {
     pub(crate) energy: f64,
     pub(crate) gradient: Array1<f64>,
     pub(crate) hessian: Array2<f64>,
+}
+
+impl LoopNode {
+    /// The node moved by `shift`, along which its Hessian changes by `turn`,
+    /// with the surface there from its Taylor series.
+    pub(crate) fn displaced(&self, shift: &Array1<f64>, turn: &Array2<f64>) -> Self {
+        let (pull, bend) = (self.hessian.dot(shift), turn.dot(shift));
+        Self {
+            position: &self.position + shift,
+            energy: exact_sum_f64(&[
+                self.energy,
+                self.gradient.dot(shift),
+                0.5 * shift.dot(&pull),
+                shift.dot(&bend) / 6.0,
+            ]),
+            gradient: &self.gradient + &pull + bend * 0.5,
+            hessian: &self.hessian + turn,
+        }
+    }
 }
 
 /// A closed loop of nodes in mass-weighted coordinates.
@@ -413,18 +445,7 @@ impl ContinuousLoop<'_> {
                 turn.scaled_add(share, &(&at.hessian - &own.hessian));
             }
         }
-        let (pull, bend) = (own.hessian.dot(shift), turn.dot(shift));
-        LoopNode {
-            position: &own.position + shift,
-            energy: exact_sum_f64(&[
-                own.energy,
-                own.gradient.dot(shift),
-                0.5 * shift.dot(&pull),
-                shift.dot(&bend) / 6.0,
-            ]),
-            gradient: &own.gradient + &pull + bend * 0.5,
-            hessian: &own.hessian + &turn,
-        }
+        own.displaced(shift, &turn)
     }
 
     /// The loop of every second node. A link at rest keeps both of its ends.
@@ -582,6 +603,118 @@ impl ContinuousLoop<'_> {
         Ok(found)
     }
 
+    /// Nodes on the path of the link at rest from node `own` toward the well,
+    /// and the links to them, no farther than its middle.
+    ///
+    /// The Hessian less that of the well is linear in the position where the
+    /// surface is of the third order. It then follows from its values at the
+    /// node and at its neighbour `near` on the arc.
+    fn way_into_well(
+        &self,
+        well: &ArrayView2<'_, f64>,
+        [own, near, other]: [usize; 3],
+        first: f64,
+    ) -> Result<Vec<(LoopNode, f64)>, SaddleError> {
+        let (at, near) = (&self.nodes[own], &self.nodes[near]);
+        let start = &at.position;
+        let square = start.dot(start);
+        if square == 0.0 {
+            return Ok(Vec::new());
+        }
+        let (values, vectors) = exact_eigh(*well)?;
+        let frequencies: Vec<f64> = values.iter().map(|w| w.sqrt()).collect();
+        let slowest = frequencies.iter().copied().fold(f64::INFINITY, f64::min);
+        let [from, to] = [start, &self.nodes[other].position].map(|q| vectors.t().dot(q));
+        let rest = self.steps[self.nodes.len() - 1];
+
+        let way = &near.position - start;
+        let share = start.dot(&way) / square;
+        let across = &way - &(start * share);
+        let across_square = across.dot(&across) + RIDGE * way.dot(&way);
+        let bend = &at.hessian - well;
+        let turn = &near.hessian - &at.hessian;
+        // What the node has beyond the third order.
+        let harmonic = well.dot(start);
+        let bent = bend.dot(start);
+        let energy = at.energy - 0.5 * start.dot(&harmonic) - start.dot(&bent) / 6.0;
+        let gradient = &at.gradient - &harmonic - bent * 0.5;
+
+        let mut nodes = Vec::new();
+        let (mut time, mut step) = (first, first);
+        while time < 0.5 * rest && (-slowest * (time - step)).exp() > FALLEN {
+            let modes = frequencies.iter().zip(from.iter().zip(&to));
+            let modes = modes.map(|(w, (from, to))| {
+                let fall = |t: f64| (-w * t).exp() * -(-2.0 * w * (rest - t)).exp_m1();
+                (from * fall(time) + to * fall(rest - time)) / -(-2.0 * w * rest).exp_m1()
+            });
+            let position = vectors.dot(&modes.collect::<Array1<f64>>());
+            let along = start.dot(&position) / square;
+            let turned = if across_square > 0.0 {
+                across.dot(&position) / across_square
+            } else {
+                0.0
+            };
+            let change = &bend * (along - turned * share) + &turn * turned;
+            let (pull, bent) = (well.dot(&position), change.dot(&position));
+            let node = LoopNode {
+                energy: 0.5 * position.dot(&pull)
+                    + position.dot(&bent) / 6.0
+                    + energy * along.powi(4),
+                gradient: pull + bent * 0.5 + &gradient * along.powi(3),
+                hessian: change + well,
+                position,
+            };
+            nodes.push((node, step));
+            step *= GROWTH;
+            time += step;
+        }
+        Ok(nodes)
+    }
+
+    /// The loop with further nodes on its way into the well and out of it.
+    fn beyond_ends(&self) -> Result<Option<Self>, SaddleError> {
+        let (Some(well), n) = (&self.resting, self.nodes.len()) else {
+            return Ok(None);
+        };
+        let out = self.way_into_well(well, [0, 1, n - 1], self.steps[0])?;
+        let into = self.way_into_well(well, [n - 1, n - 2, 0], self.steps[n - 2])?;
+        let mut steps: Vec<_> = out.iter().rev().map(|(_, step)| *step).collect();
+        steps.extend(&self.steps[..n - 1]);
+        steps.extend(into.iter().map(|(_, step)| *step));
+        let ways = out.iter().chain(&into).map(|(_, step)| step);
+        steps.push(self.steps[n - 1] - ways.sum::<f64>());
+        let mut nodes: Vec<_> = out.into_iter().rev().map(|(node, _)| node).collect();
+        nodes.extend(self.nodes.iter().cloned());
+        nodes.extend(into.into_iter().map(|(node, _)| node));
+        Ok(Some(Self {
+            nodes,
+            steps,
+            ..*self
+        }))
+    }
+
+    /// What the surface beside the harmonic link at rest adds to the logarithm
+    /// of the weight `own` of the loop `moved`, and the size of its parts.
+    ///
+    /// The parts of the first order and those of the loop that goes on into the
+    /// well can each cancel by chance, so the larger size counts.
+    fn beside_well(&self, moved: &Self, own: [f64; 3]) -> Result<[f64; 2], SaddleError> {
+        let size = |parts: [f64; 2]| parts[0].abs() + parts[1].abs();
+        let first = moved.beside_rest()?;
+        let Some(longer) = self.beyond_ends()? else {
+            return Ok([0.0; 2]);
+        };
+        let longer = longer.moved()?;
+        let (all, left) = (longer.log_weight()?, longer.beside_rest()?);
+        // More nodes share the phase, which moves a part of the speed to the
+        // determinant.
+        let parts = [
+            all[1] + all[2] + left[0] - own[1] - own[2],
+            all[0] + left[1] - own[0],
+        ];
+        Ok([parts[0] + parts[1], size(parts).max(size(first))])
+    }
+
     /// The weight with its estimated error, which must not be too large.
     pub(crate) fn weight(&self) -> Result<ContinuousWeight, SaddleError> {
         let links = self.nodes.len() - usize::from(self.resting.is_some());
@@ -593,18 +726,23 @@ impl ContinuousLoop<'_> {
                 let parts = own.iter().zip(other);
                 parts.map(|(a, b)| (a - b).abs()).sum()
             };
-            let mesh = change(moved.halved().log_weight()?) + 0.5 * change(self.log_weight()?);
-            Ok((own.iter().sum::<f64>(), mesh, moved.beside_rest()?))
+            let mesh = change(moved.halved().log_weight()?)
+                + 0.5 * change(self.log_weight()?)
+                + change(moved.moved()?.log_weight()?);
+            Ok((
+                own.iter().sum::<f64>(),
+                mesh,
+                self.beside_well(&moved, own)?,
+            ))
         };
         // The links gave a rate of their own. What fails here are steps that
         // are too long for the surface between the nodes.
-        let Ok((own, mesh, beside)) = found() else {
+        let Ok((own, mesh, [beside, beside_size])) = found() else {
             return Err(SaddleError::Invalid(format!(
                 "the rate cannot be told from the {links} links of its path, as every second node gives none: use about {}",
                 2 * links
             )));
         };
-        let beside_size = beside[0].abs() + beside[1].abs();
         let error = mesh + beside_size * (1.0 + 2.0 * beside_size);
         if error > LARGEST_ERROR {
             let advice = if mesh > 0.5 * error {
@@ -618,7 +756,7 @@ impl ContinuousLoop<'_> {
             )));
         }
         Ok(ContinuousWeight {
-            logarithm: own + beside[0] + beside[1],
+            logarithm: own + beside,
             error,
         })
     }

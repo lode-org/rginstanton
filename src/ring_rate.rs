@@ -175,9 +175,9 @@ pub struct RingRate {
     /// really left mostly with the fourth power.
     ///
     /// It can be too small on a ring around a reference with a curvature along
-    /// the motion, whose path lies far off the orbit: by ten times in a double
-    /// well whose other well is hardly deeper. No rate on a ring without a
-    /// reference missed it, among 4000 on model wells.
+    /// the motion, whose path lies far off the orbit. In a double well whose
+    /// other well is hardly deeper the rate is off by twice as much. No rate on
+    /// a ring without a reference missed it, among 4000 on model wells.
     /// [`optimize_ring`](crate::optimize_ring) leaves such a reference by
     /// itself.
     pub log_rate_error: f64,
@@ -276,8 +276,8 @@ impl MetastableWell {
     /// The rate through the stationary path `path` of `ring`. `native` and
     /// `hessians` have the surface at [`RingAction::points`].
     ///
-    /// The ring must have one unstable direction and pass
-    /// [`Self::require_orbit`]: with too few links a search converges on paths
+    /// The ring must have one unstable direction and be an orbit of the surface
+    /// ([`Self::require_orbit`]): with too few links a search converges on paths
     /// that are no orbit and have no rate. A rate whose
     /// [`RingRate::log_rate_error`] would be above 1 is refused as well, with
     /// the number of links that it needs. The rate assumes that the ring is
@@ -294,7 +294,7 @@ impl MetastableWell {
         let moving = &about.held;
         let action = ring.evaluate(path, native)?.action;
         let momenta = momenta(ring, &about.nodes);
-        let energy_spread = self.orbit_spread(ring, path, native, &momenta)?;
+        let energy_spread = self.orbit_spread(ring, path, native, Some(hessians), &momenta)?;
         let phase_speed = phase_speed(&momenta);
         let resting = self.resting(ring)?;
         let chain = moving.chain()?;
@@ -381,8 +381,11 @@ impl MetastableWell {
     /// `native` has the surface at [`RingAction::points`]. The result is
     /// [`RingRate::energy_spread`].
     ///
-    /// [`Self::ring_rate`] does this itself. [`Self::ring_response`] and
-    /// [`RingFluctuations`] get no energies and cannot.
+    /// [`Self::ring_rate`] does this itself, and with the Hessians it compares
+    /// the gradients more closely. Without them exact gradients on long links
+    /// can be taken for wrong ones, so where the Hessians are known its answer
+    /// counts. [`Self::ring_response`] and [`RingFluctuations`] get no energies
+    /// and cannot check.
     pub fn require_orbit(
         &self,
         ring: &RingAction,
@@ -395,7 +398,7 @@ impl MetastableWell {
             ));
         }
         ring.evaluate(path, native)?;
-        self.orbit_spread(ring, path, native, &momenta(ring, &ring.ring(path)?))
+        self.orbit_spread(ring, path, native, None, &momenta(ring, &ring.ring(path)?))
     }
 
     /// The check for the momenta of [`momenta`].
@@ -404,13 +407,14 @@ impl MetastableWell {
         ring: &RingAction,
         path: &[Array1<f64>],
         native: &[PotentialEvaluation],
+        hessians: Option<&[Array2<f64>]>,
         momenta: &[[Array1<f64>; 2]],
     ) -> Result<f64, SaddleError> {
         let native = &native[..ring.nodes()];
         let potential: Vec<_> = native.iter().map(|at| at.energy).collect();
         let momenta = means(momenta, ring.nodes());
         let orbit = require_orbit(&potential, &momenta, self.minimum.energy);
-        refuse_wrong_forces(orbit, path, native)
+        refuse_wrong_forces(orbit, path, native, hessians)
     }
 
     /// The action of the ring collapsed to the minimum.

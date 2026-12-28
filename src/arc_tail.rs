@@ -66,7 +66,9 @@ use crate::harmonic_reference::{HarmonicReference, PotentialEvaluation};
 #[non_exhaustive]
 pub enum ArcQuadrature {
     /// Exact bridges of the well plus the trapezoid of what the potential
-    /// has beyond it: [`ArcTailAction::evaluate`].
+    /// has beyond it: [`ArcTailAction::evaluate`]. Without the force-gradient
+    /// correction a path with this quadrature can lie off its orbit where it
+    /// dwells beyond the barrier, by more than the error of its rate.
     #[default]
     Residual,
     /// Free kinetic links plus the trapezoid of the potential itself:

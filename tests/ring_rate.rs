@@ -4,11 +4,12 @@ use std::f64::consts::PI;
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, array, s};
 use rginstanton::{
-    ArcQuadrature, ArcRate, ArcSearchOptions, ArcTailAction, LearnedPathOptions, LearnedSurface,
-    MassMetric, MetastableWell, ModelledSurface, PathConstraints, PathSearchStatus, PathSurface,
-    PointSurface, PotentialEvaluation, ReferenceDiscretization, RigidMotion, RingAction,
-    RingClosure, RingRate, RingSearch, RingSearchOptions, RingState, SaddleError, StationaryPoint,
-    WeightedSurface, optimize_arc, optimize_learned_ring, optimize_ring, reflect_outgoing,
+    ArcQuadrature, ArcRate, ArcSearchOptions, ArcState, ArcTailAction, LearnedPathOptions,
+    LearnedSurface, MassMetric, MetastableWell, ModelledSurface, PathConstraints, PathSearchStatus,
+    PathSurface, PointSurface, PotentialEvaluation, ReferenceDiscretization, RigidMotion,
+    RingAction, RingClosure, RingRate, RingSearch, RingSearchOptions, RingState, SaddleError,
+    StationaryPoint, WeightedSurface, optimize_arc, optimize_learned_ring, optimize_ring,
+    reflect_outgoing,
 };
 
 #[path = "common/molecule.rs"]
@@ -264,9 +265,24 @@ fn valley_ring(links: usize) -> Result<RingRate, SaddleError> {
     )
 }
 
-/// The same loop as an arc of the duration 16.
-fn valley_arc(links: usize) -> Result<ArcRate, SaddleError> {
-    let duration = 16.0;
+/// The change of the Hessian along `r = grad W` at every node. The Hessian of
+/// [`Valley`] has the second power of the position at most, so the central
+/// difference is exact.
+fn valley_turns(state: &ArcState, well: &Array2<f64>) -> Vec<Array2<f64>> {
+    let turn = |(q, at): (&Array1<f64>, &PotentialEvaluation)| {
+        let pull = &at.gradient - &well.dot(q);
+        let ends = hessians(&[q + &pull, q - &pull], &Valley);
+        (&ends[0] - &ends[1]) * 0.5
+    };
+    state.path.iter().zip(&state.native).map(turn).collect()
+}
+
+/// The same loop as an arc.
+fn valley_arc(
+    links: usize,
+    duration: f64,
+    options: ArcSearchOptions,
+) -> Result<ArcRate, SaddleError> {
     let time = |j: usize| duration * (j as f64 / links as f64 - 0.5);
     let well = stationary(Array1::zeros(2), &Valley).hessian;
     let shares = vec![1.0 / links as f64; links];
@@ -274,17 +290,17 @@ fn valley_arc(links: usize) -> Result<ArcRate, SaddleError> {
     let mut start = valley_start((0..=links).map(time));
     reflect_outgoing(&mut start).unwrap();
     let velocity = action
-        .nodal_velocity(ArcQuadrature::Positive, &start, duration)
+        .nodal_velocity(options.quadrature, &start, duration)
         .unwrap();
     let normal = (&velocity / velocity.dot(&velocity).sqrt()).insert_axis(Axis(1));
     let phase = PathConstraints::new(normal, array![0.0]).unwrap();
-    let options = ArcSearchOptions::fixed_duration()
-        .with_quadrature(ArcQuadrature::Positive)
-        .with_force_tolerance(1e-9);
+    let options = options.with_force_tolerance(1e-9);
     let found = optimize_arc(&action, &start, duration, &phase, &Valley, &options, |_| ()).unwrap();
     assert!(found.converged(), "{:?}", found.status);
     let state = found.state;
-    state.rate(&action, &hessians(&state.path, &Valley), None, None)
+    let third = options.force_gradient.then(|| valley_turns(&state, &well));
+    let bent = hessians(&state.path, &Valley);
+    state.rate(&action, &bent, third.as_deref(), None)
 }
 
 /// The number of links in the error of a refused rate.
@@ -310,10 +326,11 @@ fn a_bent_valley_has_its_rate_or_the_number_of_links_that_give_it() {
         assert!(error < 0.03 && error < rate.log_rate_error, "{rate:?}");
         assert!(rate.mesh_log_rate - exact > 0.7, "{rate:?}");
     }
-    let enough = advised(valley_arc(8));
+    let options = ArcSearchOptions::fixed_duration();
+    let enough = advised(valley_arc(8, 16.0, options));
     assert!((9..=16).contains(&enough), "{enough}");
     for links in [enough.next_multiple_of(2), 20, 40] {
-        let rate = valley_arc(links).unwrap();
+        let rate = valley_arc(links, 16.0, options).unwrap();
         let error = (rate.log_rate - exact).abs();
         assert!(error < 0.03 && error < rate.log_rate_error, "{rate:?}");
         assert!(rate.mesh_log_rate - exact > 0.7, "{rate:?}");
@@ -322,6 +339,38 @@ fn a_bent_valley_has_its_rate_or_the_number_of_links_that_give_it() {
 
 /// `(q^2 - 1)^2 / 4 - (q^3 / 3 - q + 2 / 3) / 20` with the well at
 /// `x = 1 - q = 0` and a deeper one near `x = 2`.
+/// The force-gradient correction holds the nodes beside the orbit, in part
+/// across the valley. The neighbours do not tell how the Hessian changes there,
+/// and the rate had an error of the second order that its own error left out.
+#[test]
+fn a_corrected_arc_in_a_bent_valley_goes_back_to_the_orbit() {
+    let [coarse, fine] = [600, 1200].map(|links| valley_ring(links).unwrap().mesh_log_rate);
+    let exact = (4.0 * fine - coarse) / 3.0;
+    let options = ArcSearchOptions::fixed_duration().with_force_gradient(true);
+    for (links, bound) in [(48, 5e-3), (64, 5e-4)] {
+        let rate = valley_arc(links, 16.0, options).unwrap();
+        let error = (rate.log_rate - exact).abs();
+        assert!(error < bound && error < rate.log_rate_error, "{rate:?}");
+    }
+}
+
+/// Where the closing link sets in, the fluctuations across this valley still
+/// follow its bend. The width of the well took their place, and an arc of 9
+/// missed the rate by 0.41 with an error of 0.30.
+#[test]
+fn a_short_arc_in_a_bent_valley_holds_its_error() {
+    let [coarse, fine] = [600, 1200].map(|links| valley_ring(links).unwrap().mesh_log_rate);
+    let exact = (4.0 * fine - coarse) / 3.0;
+    let options = ArcSearchOptions::fixed_duration();
+    let error = valley_arc(32, 9.0, options).unwrap_err().to_string();
+    assert!(error.contains("use a longer arc"), "{error}");
+    for duration in [10.0, 11.0, 12.0] {
+        let rate = valley_arc(32, duration, options).unwrap();
+        let error = (rate.log_rate - exact).abs();
+        assert!(error < 5e-3 && error < rate.log_rate_error, "{rate:?}");
+    }
+}
+
 struct Tilted;
 
 impl PointSurface for Tilted {
@@ -382,7 +431,7 @@ fn a_ring_that_its_mesh_holds_has_no_rate() {
         let (action, rate) = tilted_ring(32, shape);
         assert!((action - expected).abs() < 1e-3, "{action}");
         let error = rate.unwrap_err().to_string();
-        assert!(error.contains("use more links"), "{error}");
+        assert!(error.ends_with("use more links"), "{error}");
     }
     let found = [128, 256].map(|nodes| tilted_ring(nodes, [0.7, 1.2]).1.unwrap());
     let errors = found.each_ref().map(|rate| rate.mesh_log_rate + 26.897_11);
@@ -476,8 +525,8 @@ impl LearnedSurface for Uneven {
 }
 
 /// The curvature of the well moves the ring off the orbit where that dwells
-/// beyond the barrier, and the rate then misses its own error by up to ten
-/// times. The values are those of 512 nodes without a reference.
+/// beyond the barrier, and the rate then misses its own error by up to twice.
+/// The values are those of 512 nodes without a reference.
 #[test]
 fn a_search_around_the_curvature_of_the_well_ends_on_the_orbit() {
     let kind = ReferenceDiscretization::default();
@@ -494,7 +543,7 @@ fn a_search_around_the_curvature_of_the_well_ends_on_the_orbit() {
                 .unwrap()
         };
         let kept = rate(&ring, &relaxed(&ring, &start, None, &surface));
-        assert!((kept.log_rate - converged).abs() > 1.5 * kept.log_rate_error);
+        assert!((kept.log_rate - converged).abs() > kept.log_rate_error);
         let options = RingSearchOptions::default().with_force_tolerance(1e-11);
         let found = optimize_ring(&ring, &start, None, &surface, &options, |_| ()).unwrap();
         assert!(found.converged(), "{:?}", found.status);
@@ -541,6 +590,63 @@ fn a_search_around_the_curvature_of_the_well_ends_on_the_orbit() {
             assert!((same - left.log_rate).abs() < 1e-6, "{same} {left:?}");
         }
     }
+}
+
+/// The rate of an arc of [`Uneven`] at fixed times.
+fn uneven_rate(
+    tilt: f64,
+    period: f64,
+    arc: f64,
+    links: u32,
+    options: ArcSearchOptions,
+    start: impl Fn(f64) -> Array1<f64>,
+) -> Result<ArcRate, SaddleError> {
+    let surface = Uneven(tilt);
+    let well = stationary(array![0.0], &surface).hessian;
+    let shares = vec![1.0 / f64::from(links); links as usize];
+    let action = ArcTailAction::new(well.view(), period, 0.02, shares).unwrap();
+    let start: Vec<_> = (0..=links)
+        .map(|j| start(arc * (f64::from(j) / f64::from(links) - 0.5)))
+        .collect();
+    let velocity = action
+        .nodal_velocity(options.quadrature, &start, arc)
+        .unwrap();
+    let normal = (&velocity / velocity.dot(&velocity).sqrt()).insert_axis(Axis(1));
+    let phase = PathConstraints::new(normal, array![0.0]).unwrap();
+    let options = options.with_force_tolerance(1e-9);
+    let found = optimize_arc(&action, &start, arc, &phase, &surface, &options, |_| ()).unwrap();
+    assert!(found.converged(), "{:?}", found.status);
+    let bent = hessians(&found.state.path, &surface);
+    found.state.rate(&action, &bent, None, None)
+}
+
+/// The curvature of the well in every link moves an arc off the orbit too. No
+/// link has it by default.
+#[test]
+fn an_arc_at_fixed_times_ends_on_the_orbit() {
+    for (tilt, converged) in [(0.003, -26.320_90), (0.006, -26.105_22), (0.01, -25.682_22)] {
+        let rate =
+            |options| uneven_rate(tilt, 10.0, 8.0, 64, options, |t| pulse(t, [0.9, 1.8])).unwrap();
+        let options = ArcSearchOptions::fixed_duration();
+        let free = rate(options);
+        let error = (free.log_rate - converged).abs();
+        assert!(error < 5e-4 && error < free.log_rate_error, "{free:?}");
+        let held = rate(options.with_quadrature(ArcQuadrature::Residual));
+        assert!((held.log_rate - converged).abs() > held.log_rate_error);
+    }
+}
+
+/// The other well is hardly higher here, and the path dwells beyond the
+/// barrier with one very soft fluctuation. The Newton step onto the orbit is
+/// then a rough answer. It was 0.50 off with an error of 0.46 before a second
+/// step was compared with it.
+#[test]
+fn an_arc_with_a_soft_fluctuation_holds_its_error() {
+    let options = ArcSearchOptions::fixed_duration();
+    let start = |t: f64| array![0.5 * ((t + 3.0).tanh() - (t - 3.0).tanh())];
+    let rate = uneven_rate(-3.675_756e-4, 10.907, 9.816, 96, options, start).unwrap();
+    let error = (rate.log_rate + 26.131_71).abs();
+    assert!(error > 0.4 && error < rate.log_rate_error, "{rate:?}");
 }
 
 /// [`Uneven`] with 0.8 of its energy, as a model that learns nothing.
@@ -903,7 +1009,7 @@ fn an_arc_that_its_mesh_holds_has_no_rate() {
     };
     for shape in [[1.6, 3.0], [1.8, 4.0]] {
         let error = rate(17, shape).unwrap_err().to_string();
-        assert!(error.contains("use more links"), "{error}");
+        assert!(error.ends_with("use more links"), "{error}");
     }
     let found = rate(129, [0.7, 1.2]).unwrap();
     assert!((found.log_rate + 26.897_11).abs() < 0.01);
