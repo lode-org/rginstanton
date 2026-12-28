@@ -106,10 +106,11 @@ const FADING_STEPS: usize = 20;
 const FADING_REFINEMENT: f64 = 0.5;
 
 /// A converged search goes on as long as a step leaves less than this part of
-/// the force or of the step after it. Noise in the forces ends that.
+/// the force or of the step after it. Noise in the forces ends that. A step cut
+/// to [`RingSearchOptions::maximum_step`] has to gain its share of the rest.
 const SETTLING: f64 = 0.9;
 
-/// Most of these steps.
+/// Most of these steps, without those that were cut.
 const SETTLING_STEPS: usize = 8;
 
 /// Longest such step that is left out, over the extent of the path.
@@ -340,8 +341,8 @@ fn second_try_stopped(status: &PathSearchStatus) -> &str {
 /// a nearly straight molecule, far from its minimum. A search that has converged
 /// therefore goes on while the next step is longer than a millionth of the
 /// extent of the path, until only the noise of the forces is left, in at most
-/// eight steps. At a tolerance that suits exact forces, such as the default,
-/// it seldom needs any. A first path that has already converged costs one set of
+/// eight steps and those that [`RingSearchOptions::maximum_step`] cuts short. At
+/// a tolerance that suits exact forces, such as the default, it seldom needs any. A first path that has already converged costs one set of
 /// Hessians for this.
 ///
 /// The rate takes [`RingSearch::ring`] and not `action`. The counts are those of
@@ -504,9 +505,11 @@ impl RingSearch {
         }
         search.look_along(&mut state)?;
         let mut step = search.step_from(&state)?;
-        for _ in 0..SETTLING_STEPS {
+        let mut whole = 0;
+        for _ in 0..options.maximum_iterations.max(SETTLING_STEPS) {
             let Some(own) = step.filter(far) else { break };
-            let mut next = search.trial(&state, &own, search.admitted(&own))?;
+            let share = search.admitted(&own);
+            let mut next = search.trial(&state, &own, share)?;
             search.look_along(&mut next)?;
             let Some(further) = search.step_from(&next)? else {
                 break;
@@ -522,7 +525,8 @@ impl RingSearch {
             state = search.accept(next);
             observe(&state);
             self.state = state.clone();
-            if left > SETTLING {
+            whole += usize::from(share == 1.0);
+            if left > 1.0 - (1.0 - SETTLING) * share || whole == SETTLING_STEPS {
                 break;
             }
             step = Some(further);

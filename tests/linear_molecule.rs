@@ -349,7 +349,7 @@ fn bent_rate(on: Transfer) -> RingRate {
 }
 
 /// A path that meets the tolerance from the start has its soft bend off the
-/// minimum as well, and the way there can be longer than one step.
+/// minimum as well, and the way there can take many steps of the largest length.
 #[test]
 fn a_path_within_the_tolerance_still_finds_the_bottom_of_its_bend() {
     let on = Transfer {
@@ -391,7 +391,7 @@ fn a_path_within_the_tolerance_still_finds_the_bottom_of_its_bend() {
         .map(|(q, (to, from))| q + to - from)
         .collect();
     assert!(off(&shifted) > 1e-3);
-    for step in [0.1, 8e-4] {
+    for step in [0.1, 8e-4, 5e-5] {
         let found = search(&shifted, 1e-2, step);
         let left = off(&found.path);
         assert!(left < 1e-5, "{step}: {left} {:?}", found.counts);
