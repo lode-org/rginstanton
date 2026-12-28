@@ -440,10 +440,12 @@ const char *rginstanton_lineb_free_motion_names(void);
 /** Estimate of how far log_rate_over_reactant of the last LI-NEB call of this
  * thread is off because the band is not the orbit of its temperature, as a band
  * that has not converged on this surface. The forces left on the replicas give
- * the change of the action, without a further evaluation. The prefactor changes
- * too, which this leaves out, so the rate can miss by more. Above about 0.5 the
+ * the change of the action, without a further evaluation. Above about 0.5 the
  * band needs more steps, or more beads if it has converged. NaN without a rate,
- * or where the fluctuations do not resolve the estimate. */
+ * or where the fluctuations do not resolve the estimate.
+ * A small value does not prove the rate right. The estimate leaves out the
+ * prefactor, which changes too: a bent band of a linear molecule was off by 1.6
+ * with an estimate of 0.2. */
 #define RGINSTANTON_HAS_LINEB_LOG_RATE_PATH_ERROR 1
 double rginstanton_lineb_log_rate_path_error(void);
 

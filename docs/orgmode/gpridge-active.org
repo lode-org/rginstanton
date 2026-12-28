@@ -134,7 +134,8 @@ The call mass-weights and interpolates the Hessians onto the =beads=
 imaginary-time ring, and returns the exact same rate and mode-index diagnostics
 as an inline rate calculation. Nothing in it relaxes the band. Read
 =log_rate_path_error= of the result, which is large when the band has not
-converged on =surface=. Python warns above 0.5.
+converged on =surface=. Python warns above 0.5. No warning is no proof that
+the rate is right, because the estimate leaves out the prefactor.
 
 #+begin_src python
 from rginstanton import lineb_rate_from_hessians
