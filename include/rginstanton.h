@@ -444,8 +444,8 @@ const char *rginstanton_lineb_free_motion_names(void);
  * band needs more steps, or more beads if it has converged. NaN without a rate,
  * or where the fluctuations do not resolve the estimate.
  * A small value does not prove the rate right. The estimate leaves out the
- * prefactor, which changes too: a bent band of a linear molecule was off by 1.6
- * with an estimate of 0.2. */
+ * prefactor, which changes too: a band of a bent molecule was off by 1.5 with an
+ * estimate of 0.2. */
 #define RGINSTANTON_HAS_LINEB_LOG_RATE_PATH_ERROR 1
 double rginstanton_lineb_log_rate_path_error(void);
 

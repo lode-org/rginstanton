@@ -89,7 +89,7 @@ class LinebResult:
     @property
     def log_rate_path_error(self) -> float | None:
         """
-        Estimate of how far log_rate_over_reactant is off because the band is not the orbit of its temperature. Above 0.5 it gives a RuntimeWarning. A small value and no warning do not prove the rate right: the estimate covers the action and leaves out the prefactor, which changes too. A bent band of a linear molecule was off by 1.6 with an estimate of 0.2. None without a rate or where it can't be told.
+        Estimate of how far log_rate_over_reactant is off because the band is not the orbit of its temperature. Above 0.5 it gives a RuntimeWarning. A small value and no warning do not prove the rate right: the estimate covers the action and leaves out the prefactor, which changes too. A band of a bent molecule was off by 1.5 with an estimate of 0.2. None without a rate or where it can't be told.
         """
 
     @property
