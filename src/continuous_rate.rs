@@ -103,6 +103,25 @@ pub(crate) struct LoopNode {
     pub(crate) hessian: Array2<f64>,
 }
 
+impl LoopNode {
+    /// The node moved by `shift`, along which its Hessian changes by `turn`,
+    /// with the surface there from its Taylor series.
+    pub(crate) fn displaced(&self, shift: &Array1<f64>, turn: &Array2<f64>) -> Self {
+        let (pull, bend) = (self.hessian.dot(shift), turn.dot(shift));
+        Self {
+            position: &self.position + shift,
+            energy: exact_sum_f64(&[
+                self.energy,
+                self.gradient.dot(shift),
+                0.5 * shift.dot(&pull),
+                shift.dot(&bend) / 6.0,
+            ]),
+            gradient: &self.gradient + &pull + bend * 0.5,
+            hessian: &self.hessian + turn,
+        }
+    }
+}
+
 /// A closed loop of nodes in mass-weighted coordinates.
 #[derive(Debug, Clone)]
 pub(crate) struct ContinuousLoop<'a> {
@@ -424,18 +443,7 @@ impl ContinuousLoop<'_> {
                 turn.scaled_add(share, &(&at.hessian - &own.hessian));
             }
         }
-        let (pull, bend) = (own.hessian.dot(shift), turn.dot(shift));
-        LoopNode {
-            position: &own.position + shift,
-            energy: exact_sum_f64(&[
-                own.energy,
-                own.gradient.dot(shift),
-                0.5 * shift.dot(&pull),
-                shift.dot(&bend) / 6.0,
-            ]),
-            gradient: &own.gradient + &pull + bend * 0.5,
-            hessian: &own.hessian + &turn,
-        }
+        own.displaced(shift, &turn)
     }
 
     /// The loop of every second node. A link at rest keeps both of its ends.

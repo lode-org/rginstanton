@@ -4,11 +4,12 @@ use std::f64::consts::PI;
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, array, s};
 use rginstanton::{
-    ArcQuadrature, ArcRate, ArcSearchOptions, ArcTailAction, LearnedPathOptions, LearnedSurface,
-    MassMetric, MetastableWell, ModelledSurface, PathConstraints, PathSearchStatus, PathSurface,
-    PointSurface, PotentialEvaluation, ReferenceDiscretization, RigidMotion, RingAction,
-    RingClosure, RingRate, RingSearch, RingSearchOptions, RingState, SaddleError, StationaryPoint,
-    WeightedSurface, optimize_arc, optimize_learned_ring, optimize_ring, reflect_outgoing,
+    ArcQuadrature, ArcRate, ArcSearchOptions, ArcState, ArcTailAction, LearnedPathOptions,
+    LearnedSurface, MassMetric, MetastableWell, ModelledSurface, PathConstraints, PathSearchStatus,
+    PathSurface, PointSurface, PotentialEvaluation, ReferenceDiscretization, RigidMotion,
+    RingAction, RingClosure, RingRate, RingSearch, RingSearchOptions, RingState, SaddleError,
+    StationaryPoint, WeightedSurface, optimize_arc, optimize_learned_ring, optimize_ring,
+    reflect_outgoing,
 };
 
 #[path = "common/molecule.rs"]
@@ -264,8 +265,24 @@ fn valley_ring(links: usize) -> Result<RingRate, SaddleError> {
     )
 }
 
+/// The change of the Hessian along `r = grad W` at every node. The Hessian of
+/// [`Valley`] has the second power of the position at most, so the central
+/// difference is exact.
+fn valley_turns(state: &ArcState, well: &Array2<f64>) -> Vec<Array2<f64>> {
+    let turn = |(q, at): (&Array1<f64>, &PotentialEvaluation)| {
+        let pull = &at.gradient - &well.dot(q);
+        let ends = hessians(&[q + &pull, q - &pull], &Valley);
+        (&ends[0] - &ends[1]) * 0.5
+    };
+    state.path.iter().zip(&state.native).map(turn).collect()
+}
+
 /// The same loop as an arc.
-fn valley_arc(links: usize, duration: f64) -> Result<ArcRate, SaddleError> {
+fn valley_arc(
+    links: usize,
+    duration: f64,
+    options: ArcSearchOptions,
+) -> Result<ArcRate, SaddleError> {
     let time = |j: usize| duration * (j as f64 / links as f64 - 0.5);
     let well = stationary(Array1::zeros(2), &Valley).hessian;
     let shares = vec![1.0 / links as f64; links];
@@ -273,17 +290,17 @@ fn valley_arc(links: usize, duration: f64) -> Result<ArcRate, SaddleError> {
     let mut start = valley_start((0..=links).map(time));
     reflect_outgoing(&mut start).unwrap();
     let velocity = action
-        .nodal_velocity(ArcQuadrature::Positive, &start, duration)
+        .nodal_velocity(options.quadrature, &start, duration)
         .unwrap();
     let normal = (&velocity / velocity.dot(&velocity).sqrt()).insert_axis(Axis(1));
     let phase = PathConstraints::new(normal, array![0.0]).unwrap();
-    let options = ArcSearchOptions::fixed_duration()
-        .with_quadrature(ArcQuadrature::Positive)
-        .with_force_tolerance(1e-9);
+    let options = options.with_force_tolerance(1e-9);
     let found = optimize_arc(&action, &start, duration, &phase, &Valley, &options, |_| ()).unwrap();
     assert!(found.converged(), "{:?}", found.status);
     let state = found.state;
-    state.rate(&action, &hessians(&state.path, &Valley), None, None)
+    let third = options.force_gradient.then(|| valley_turns(&state, &well));
+    let bent = hessians(&state.path, &Valley);
+    state.rate(&action, &bent, third.as_deref(), None)
 }
 
 /// The number of links in the error of a refused rate.
@@ -309,10 +326,11 @@ fn a_bent_valley_has_its_rate_or_the_number_of_links_that_give_it() {
         assert!(error < 0.03 && error < rate.log_rate_error, "{rate:?}");
         assert!(rate.mesh_log_rate - exact > 0.7, "{rate:?}");
     }
-    let enough = advised(valley_arc(8, 16.0));
+    let options = ArcSearchOptions::fixed_duration();
+    let enough = advised(valley_arc(8, 16.0, options));
     assert!((9..=16).contains(&enough), "{enough}");
     for links in [enough.next_multiple_of(2), 20, 40] {
-        let rate = valley_arc(links, 16.0).unwrap();
+        let rate = valley_arc(links, 16.0, options).unwrap();
         let error = (rate.log_rate - exact).abs();
         assert!(error < 0.03 && error < rate.log_rate_error, "{rate:?}");
         assert!(rate.mesh_log_rate - exact > 0.7, "{rate:?}");
@@ -321,6 +339,21 @@ fn a_bent_valley_has_its_rate_or_the_number_of_links_that_give_it() {
 
 /// `(q^2 - 1)^2 / 4 - (q^3 / 3 - q + 2 / 3) / 20` with the well at
 /// `x = 1 - q = 0` and a deeper one near `x = 2`.
+/// The force-gradient correction holds the nodes beside the orbit, in part
+/// across the valley. The neighbours do not tell how the Hessian changes there,
+/// and the rate had an error of the second order that its own error left out.
+#[test]
+fn a_corrected_arc_in_a_bent_valley_goes_back_to_the_orbit() {
+    let [coarse, fine] = [600, 1200].map(|links| valley_ring(links).unwrap().mesh_log_rate);
+    let exact = (4.0 * fine - coarse) / 3.0;
+    let options = ArcSearchOptions::fixed_duration().with_force_gradient(true);
+    for (links, bound) in [(48, 5e-3), (64, 5e-4)] {
+        let rate = valley_arc(links, 16.0, options).unwrap();
+        let error = (rate.log_rate - exact).abs();
+        assert!(error < bound && error < rate.log_rate_error, "{rate:?}");
+    }
+}
+
 /// Where the closing link sets in, the fluctuations across this valley still
 /// follow its bend. The width of the well took their place, and an arc of 9
 /// missed the rate by 0.41 with an error of 0.30.
@@ -328,10 +361,11 @@ fn a_bent_valley_has_its_rate_or_the_number_of_links_that_give_it() {
 fn a_short_arc_in_a_bent_valley_holds_its_error() {
     let [coarse, fine] = [600, 1200].map(|links| valley_ring(links).unwrap().mesh_log_rate);
     let exact = (4.0 * fine - coarse) / 3.0;
-    let error = valley_arc(32, 9.0).unwrap_err().to_string();
+    let options = ArcSearchOptions::fixed_duration();
+    let error = valley_arc(32, 9.0, options).unwrap_err().to_string();
     assert!(error.contains("use a longer arc"), "{error}");
     for duration in [10.0, 11.0, 12.0] {
-        let rate = valley_arc(32, duration).unwrap();
+        let rate = valley_arc(32, duration, options).unwrap();
         let error = (rate.log_rate - exact).abs();
         assert!(error < 5e-3 && error < rate.log_rate_error, "{rate:?}");
     }

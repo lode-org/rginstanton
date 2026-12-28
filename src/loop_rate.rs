@@ -46,7 +46,7 @@ use crate::arc_tail::{ArcQuadrature, ArcTailAction};
 use crate::continuous_rate::{ContinuousLoop, LoopNode};
 use crate::cyclic_chain::{CyclicChain, CyclicDeterminant, require_normals};
 use crate::error::SaddleError;
-use crate::gaussian_segment::{NormalModes, exact_segment, exceeds, frobenius};
+use crate::gaussian_segment::{NormalModes, exact_segment, exceeds, frobenius, symmetrized};
 use crate::harmonic_reference::PotentialEvaluation;
 use crate::orbit_check::{refuse_wrong_forces, require_corrected_orbit, require_orbit};
 use crate::path_search::blocks;
@@ -483,7 +483,7 @@ impl ArcState {
             fluctuations,
         }];
         let mesh_log_rate = log_family_rate(&well, &family, action.reduced_planck(), 1.0)?;
-        let weight = self.continuous(action, &hessians).weight()?;
+        let weight = self.continuous(action, &hessians, third).weight()?;
         let well = NormalModes::new(action.well_curvature().view(), "curvature of the well")?;
         let partition = |w: &f64| -(2.0_f64.ln() + log_sinh_positive(0.5 * action.period() * w));
         let partition: f64 = well.frequencies.iter().map(partition).sum();
@@ -499,10 +499,15 @@ impl ArcState {
     }
 
     /// The loop of the arc and of the link that closes it in the well.
+    ///
+    /// The force-gradient correction holds every node at `-h^2 grad W / 12` from
+    /// the path of the surface, also across it, where the neighbours do not tell
+    /// how the Hessian changes. `third` has that change, and the nodes go back.
     fn continuous<'a>(
         &self,
         action: &'a ArcTailAction,
         hessians: &[Array2<f64>],
+        third: Option<&[Array2<f64>]>,
     ) -> ContinuousLoop<'a> {
         let node =
             |((position, at), hessian): ((&Array1<f64>, &PotentialEvaluation), _)| LoopNode {
@@ -514,14 +519,28 @@ impl ArcState {
         let shares = action.arc_weights().iter();
         let mut steps: Vec<_> = shares.map(|share| share * self.arc_duration).collect();
         steps.push(action.period() - self.arc_duration);
-        ContinuousLoop {
-            nodes: self
-                .path
+        let nodes: Vec<_> = self
+            .path
+            .iter()
+            .zip(&self.native)
+            .zip(hessians)
+            .map(node)
+            .collect();
+        let nodes = match (&self.force_gradient, third) {
+            (Some(correction), Some(third)) => action
+                .correction_steps(self.arc_duration)
                 .iter()
-                .zip(&self.native)
-                .zip(hessians)
-                .map(node)
+                .zip(nodes.iter().zip(&correction.residual_gradients).zip(third))
+                .map(|(step, ((node, pull), turn))| {
+                    let scale = step * step / 12.0;
+                    let turn = symmetrized(turn.view()) * scale;
+                    node.displaced(&(pull * scale), &turn)
+                })
                 .collect(),
+            _ => nodes,
+        };
+        ContinuousLoop {
+            nodes,
             steps,
             resting: Some(action.well_curvature().view()),
             mirrored: false,

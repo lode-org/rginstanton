@@ -303,7 +303,7 @@ impl ArcTailAction {
 
     /// The step `h` of each node with which `h^2 |r|^2 / 24` times the nodal
     /// weight is the sum of the corrections of its two links.
-    fn correction_steps(&self, arc_duration: f64) -> Vec<f64> {
+    pub(crate) fn correction_steps(&self, arc_duration: f64) -> Vec<f64> {
         let shares = self.arc_weights();
         (0..=shares.len())
             .map(|j| {
