@@ -59,7 +59,7 @@
 //! assert!(found.converged());
 //! // The error of the time step is `-h^2 / 63`.
 //! let error = found.state.evaluation.action - 8.0 / 15.0;
-//! assert!((error / (ring.step().powi(2) / 63.0) + 1.0).abs() < 0.01);
+//! assert!((error / (found.ring.step().powi(2) / 63.0) + 1.0).abs() < 0.01);
 //! # Ok::<(), SaddleError>(())
 //! ```
 
@@ -88,9 +88,10 @@ const REFINEMENT_PRODUCTS: usize = 24;
 /// path, that is not blamed for a search that stalls.
 const LONGEST_LINK: f64 = 1.0;
 
-/// Length of the links of a second try in the same units. Of 128 model wells
-/// whose first links were too long, all led to a rate with links of 0.45 and
-/// 123 with links of 0.5.
+/// Length of the links of a second try in the same units. This length, 0.3,
+/// is shorter than both 0.45 and 0.5. Of 128 model wells whose first links
+/// were too long, all led to a rate with links of 0.45 and 123 with links
+/// of 0.5.
 const FINER_LINK: f64 = 0.3;
 
 /// Extent of a path that has come to rest in one point, over that of the first
@@ -268,6 +269,19 @@ pub(crate) struct Search<'a, S: ?Sized> {
     unsolved: bool,
 }
 
+/// Why a second try stopped, in the words of its status. A try that
+/// converged has nothing to add.
+fn second_try_stopped(status: &PathSearchStatus) -> &str {
+    match status {
+        PathSearchStatus::IterationLimit => "It used its steps.",
+        PathSearchStatus::Held => "The constraints hold the path.",
+        PathSearchStatus::NoDescent => "No shorter step lowered the force.",
+        PathSearchStatus::TrustBoundary => "It reached the displacement it was allowed.",
+        PathSearchStatus::Unresolved(text) => text,
+        PathSearchStatus::Converged => "",
+    }
+}
+
 /// Find a stationary path of `action` near `initial`.
 ///
 /// `constraints` act on the stored nodes. Without the surface's own symmetries
@@ -326,7 +340,8 @@ pub fn optimize_ring<S: PathSurface + ?Sized>(
         state.counts = counts;
         if let PathSearchStatus::Unresolved(reason) = &mut status {
             reason.push_str(&format!(
-                ". A second try with {nodes} nodes did not converge: {end:?}"
+                ". A second try with {nodes} nodes did not converge: {}",
+                second_try_stopped(&end)
             ));
         }
     }
@@ -1169,15 +1184,38 @@ mod tests {
             assert_eq!((once.ring.nodes(), seen.len()), (20, 1));
         }
 
-        // A second try that fails leaves the outcome of the first.
+        // A second try that fails leaves the outcome of the first and names why.
         let (failed, seen) = run(tight().with_maximum_iterations(1), None);
         assert_eq!((failed.ring.nodes(), seen.len()), (20, 3));
         match &failed.status {
             PathSearchStatus::Unresolved(reason) => {
                 assert!(reason.contains("instead of 20"), "{reason}");
                 assert!(reason.contains("with 100 nodes did not"), "{reason}");
+                assert!(reason.contains("It used its steps."), "{reason}");
             }
             status => panic!("{status:?}"),
+        }
+    }
+
+    #[test]
+    fn a_second_try_names_why_it_stopped() {
+        let unresolved = PathSearchStatus::Unresolved("the links are too long".into());
+        let cases = [
+            (PathSearchStatus::IterationLimit, "It used its steps."),
+            (PathSearchStatus::Held, "The constraints hold the path."),
+            (
+                PathSearchStatus::NoDescent,
+                "No shorter step lowered the force.",
+            ),
+            (
+                PathSearchStatus::TrustBoundary,
+                "It reached the displacement it was allowed.",
+            ),
+            (unresolved, "the links are too long"),
+            (PathSearchStatus::Converged, ""),
+        ];
+        for (status, words) in cases {
+            assert_eq!(second_try_stopped(&status), words);
         }
     }
 

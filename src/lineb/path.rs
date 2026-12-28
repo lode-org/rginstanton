@@ -927,8 +927,10 @@ pub(super) fn energy_roundoff(energy: f64) -> f64 {
 struct Simpson {
     duration: f64,
     /// Bound on the change of `duration` for each unit of error in every
-    /// sampled `V`, and for an error of `ENERGY_ULPS · ε · |E|`.
+    /// sampled `V`.
     per_energy: f64,
+    /// The same bound for an error of `ENERGY_ULPS · ε · |E|` in every
+    /// sampled `V`.
     rounding: f64,
     /// `dλ/dt` at the end of the piece.
     velocity: f64,
