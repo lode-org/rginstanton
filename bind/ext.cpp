@@ -202,13 +202,31 @@ void refuse_large_ring(std::int64_t beads) {
                            ", received " + std::to_string(beads)).c_str());
 }
 
-void warn_free_molecule() {
-  if (PyErr_WarnEx(PyExc_RuntimeWarning,
-                   "the energy doesn't change when the molecule moves or turns, so with "
-                   "molecular=False the rate counts these motions as vibrations and is wrong: "
-                   "set molecular=True",
-                   1) < 0) {
-    throw nb::python_error();
+std::string free_motion_warning() {
+  const int32_t count = rginstanton_lineb_free_motions();
+  if (count == 0) return {};
+  const std::string wrong = ", so with molecular=False the rate counts these motions as vibrations and is wrong";
+  if (rginstanton_lineb_free_molecule() != 0)
+    return "the energy doesn't change when the molecule moves or turns" + wrong + ": set molecular=True";
+  const std::string names = rginstanton_lineb_free_motion_names();
+  const std::string motions = names.empty()
+      ? "along at least " + std::to_string(count) + " of the 6 motions of the whole molecule"
+      : "when the molecule " + names;
+  return "the energy doesn't change " + motions + wrong +
+         ". The surface holds other motions, so molecular=True is no way out";
+}
+
+void warn(const std::string &text) {
+  if (!text.empty() && PyErr_WarnEx(PyExc_RuntimeWarning, text.c_str(), 1) < 0) throw nb::python_error();
+}
+
+/** A rate is there although the surface failed: it did so at a moved copy of
+ * the molecule. Only an interrupt still counts then. */
+void rethrow_unless_rated(rgbind::CallContext &ctx, rginstanton_status_t status) {
+  try {
+    ctx.rethrow_if_set();
+  } catch (nb::python_error &error) {
+    if (status != RGINSTANTON_OK || !error.matches(PyExc_Exception)) throw;
   }
 }
 
@@ -329,10 +347,10 @@ LinebResultPy lineb_solve_python(nb::callable fn, Matrix positions, Vector atom_
     {status=std::apply(rginstanton_lineb_solve_optimizer,arguments);}
   }
   const double energy_noise = rginstanton_lineb_energy_noise();
-  const bool free_molecule = rginstanton_lineb_free_molecule() != 0;
+  const std::string free_motions = free_motion_warning();
   if (ctx.has_error()) {
     try {
-      ctx.rethrow_if_set();
+      rethrow_unless_rated(ctx, status);
     } catch (nb::python_error &error) {
       if (resolved_fields_json && counts.optimizer > 0) {
         nb::dict observations;
@@ -374,7 +392,7 @@ LinebResultPy lineb_solve_python(nb::callable fn, Matrix positions, Vector atom_
   if (negative_modes >= 0) out.negative_modes = negative_modes;
   if (modes >= 0) out.modes = modes;
   if (!std::isnan(energy_noise)) out.energy_noise = energy_noise;
-  if (free_molecule) warn_free_molecule();
+  warn(free_motions);
   return out;
 }
 
@@ -449,10 +467,8 @@ LinebResultPy lineb_rate_from_hessians_python(
         &modes);
   }
   const double energy_noise = rginstanton_lineb_energy_noise();
-  const bool free_molecule = rginstanton_lineb_free_molecule() != 0;
-  if (ctx.has_error()) {
-    ctx.rethrow_if_set();
-  }
+  const std::string free_motions = free_motion_warning();
+  rethrow_unless_rated(ctx, status);
   if (status != RGINSTANTON_OK) {
     if (!state.error.empty()) throw std::invalid_argument(state.error);
     throw std::runtime_error(std::string(rginstanton_status_name(status)) + ": " +
@@ -474,7 +490,7 @@ LinebResultPy lineb_rate_from_hessians_python(
   if (negative_modes >= 0) out.negative_modes = negative_modes;
   if (modes >= 0) out.modes = modes;
   if (!std::isnan(energy_noise)) out.energy_noise = energy_noise;
-  if (free_molecule) warn_free_molecule();
+  warn(free_motions);
   return out;
 }
 

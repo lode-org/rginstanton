@@ -1,10 +1,13 @@
 use super::status_of;
 use crate::SaddleError;
+use crate::lineb::HqtstRate;
 use std::cell::{Cell, RefCell};
 use std::ffi::{CString, c_char};
 thread_local! {
     static ENERGY_NOISE: Cell<f64> = const { Cell::new(f64::NAN) };
     static FREE_MOLECULE: Cell<bool> = const { Cell::new(false) };
+    static FREE_MOTIONS: Cell<i32> = const { Cell::new(0) };
+    static FREE_MOTION_NAMES: RefCell<CString> = RefCell::new(c_string(""));
     static LAST_ERROR: RefCell<CString> = RefCell::new(c_string(""));
 }
 
@@ -34,8 +37,12 @@ pub(super) fn set_energy_noise(noise: Option<f64>) {
     ENERGY_NOISE.set(noise.unwrap_or(f64::NAN));
 }
 
-pub(super) fn set_free_molecule(free: bool) {
-    FREE_MOLECULE.set(free);
+pub(super) fn set_free_motions(rate: Option<&HqtstRate>) {
+    FREE_MOLECULE.set(rate.is_some_and(|rate| rate.free_molecule));
+    // Six at most.
+    FREE_MOTIONS.set(rate.map_or(0, |rate| rate.free_motions.count as i32));
+    let names = rate.map(|rate| rate.free_motions.to_string());
+    FREE_MOTION_NAMES.set(c_string(&names.unwrap_or_default()));
 }
 
 /// 1 when the last LI-NEB call of this thread gave the rate of a free molecule
@@ -43,6 +50,21 @@ pub(super) fn set_free_molecule(free: bool) {
 #[unsafe(no_mangle)]
 pub extern "C" fn rginstanton_lineb_free_molecule() -> i32 {
     i32::from(FREE_MOLECULE.get())
+}
+
+/// How many motions of the whole molecule, of six, left the energy as it was in
+/// the last LI-NEB call of this thread that gave a rate with `molecular` 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn rginstanton_lineb_free_motions() -> i32 {
+    FREE_MOTIONS.get()
+}
+
+/// These motions in words. Empty when there are none or when noise in the
+/// forces hides their directions. Valid until the next LI-NEB call of this
+/// thread.
+#[unsafe(no_mangle)]
+pub extern "C" fn rginstanton_lineb_free_motion_names() -> *const c_char {
+    FREE_MOTION_NAMES.with(|slot| slot.borrow().as_ptr())
 }
 
 /// Standard deviation of the noise in the energies that decided how finely the

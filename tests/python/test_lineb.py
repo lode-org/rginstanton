@@ -212,37 +212,62 @@ def test_molecule_on_a_fixed_surface_is_refused(adjacent: bool) -> None:
         )
 
 
-def test_a_rate_of_a_free_molecule_without_alignment_warns() -> None:
-    masses = np.array([4.0, 1.0])
+def solve_pair(held=(0.0, 0.0, 0.0), sideways=(0.0, 0.0), noise=0.0, edge=np.inf, error=ValueError, **options):
+    """The rate of a bond that stretches over a barrier along x. Springs hold
+    its first atom, and its second one across the bond."""
+    held, sideways = np.array(held), np.array([0.0, *sideways])
 
-    def surface(x: np.ndarray, field: float) -> tuple[np.ndarray, np.ndarray]:
+    def surface(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         first, second = x.reshape(2, 3)
+        if np.abs(second[1:]).max() > edge:
+            raise error("outside of the table")
         bond = np.linalg.norm(second - first)
         height = 1 / np.cosh(bond - 2) ** 2
         pull = -2 * height * np.tanh(bond - 2) * (second - first) / bond
-        energy = height + field * (first**2).sum() / 2
-        return np.array([energy]), np.concatenate([field * first - pull, pull]).reshape(1, 6)
+        energy = height + (held * first**2 + sideways * second**2).sum() / 2
+        gradient = np.concatenate([held * first - pull, sideways * second + pull])
+        return np.array([energy]), (gradient + noise * np.sin(1e4 * x + np.arange(6))).reshape(1, 6)
 
     positions = np.zeros((9, 6))
     positions[:, 3] = 2 + 0.9 * np.linspace(-np.arccosh(2), np.arccosh(2), 9)
+    return lineb_solve(
+        surface, positions, np.array([4.0, 1.0]), 0.25, 1e-2, 1e-2,
+        **{"endpoint_convergence": True, "beads": 8, **options},
+    )
 
-    def solve(field: float, **options) -> LinebResult:
-        return lineb_solve(
-            lambda x: surface(x, field), positions, masses, 0.25, 1e-2, 1e-2,
-            endpoint_convergence=True, **options,
-        )
 
-    for options in ({}, {"interpolated_hessian": True}):
-        with pytest.warns(RuntimeWarning, match="molecular=True") as seen:
-            solve(0.0, beads=8, **options)
-        assert seen[0].filename == __file__
+@pytest.mark.parametrize("options", [{}, {"interpolated_hessian": True}])
+@pytest.mark.parametrize("noise", [0.0, 1e-5])
+def test_a_rate_of_a_free_molecule_without_alignment_warns(options: dict, noise: float) -> None:
+    with pytest.warns(RuntimeWarning, match="set molecular=True") as seen:
+        solve_pair(noise=noise, **options)
+    assert [warning.filename for warning in seen] == [__file__]
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        solve(0.0)
-        solve(0.0, beads=8, molecular=True)
-        solve(0.1, beads=8)
-        with pytest.raises(RuntimeWarning, match="molecular=True"):
-            solve(0.0, beads=8)
+        solve_pair(noise=noise, beads=0)
+        solve_pair(noise=noise, molecular=True)
+        solve_pair([0.1] * 3, [0.1] * 2, noise, **options)
+        with pytest.raises(RuntimeWarning, match="set molecular=True"):
+            solve_pair(noise=noise, **options)
+
+
+def test_a_rate_names_the_motions_that_a_surface_leaves_free() -> None:
+    axis = r"turns about \(0.00, 0.00, 1.00\), so"
+    with pytest.warns(RuntimeWarning, match=f"molecule {axis}"):
+        solve_pair([0.1] * 3, [0.0, 0.1])
+    wall = r"moves along \(1.00, 0.00, 0.00\) and \(0.00, 1.00, 0.00\) and "
+    with pytest.warns(RuntimeWarning, match=wall + axis):
+        solve_pair([0.0, 0.0, 0.1], [0.0, 0.1])
+
+
+def test_a_rate_does_not_fail_where_only_a_moved_copy_does() -> None:
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert solve_pair(edge=0.1).log_rate_over_reactant is not None
+    with pytest.raises(KeyboardInterrupt):
+        solve_pair(edge=0.1, error=KeyboardInterrupt)
+    with pytest.raises(ValueError, match="outside of the table"):
+        solve_pair(edge=-1.0)
 
 
 def test_lineb_fixed_endpoint_coefficient() -> None:

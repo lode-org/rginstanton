@@ -459,15 +459,23 @@ int main(void) {
   const int32_t alignments[] = {RGINSTANTON_LINEB_MASSES_COORDINATES,
                                 RGINSTANTON_LINEB_MASSES_COORDINATES,
                                 RGINSTANTON_LINEB_MASSES_MOLECULE_ADJACENT};
+  /* The pair still turns freely about its held atom. */
+  const int32_t motions[] = {5, 2, 0};
+  const char *const names[] = {
+      "moves along any axis and turns about (0.00, 1.00, 0.00) and (0.00, 0.00, 1.00)",
+      "turns about (0.00, 1.00, 0.00) and (0.00, 0.00, 1.00)", ""};
   for (int i = 0; i < 3; ++i) {
     field = i == 1 ? 0.1 : 0.;
     const rginstanton_status_t rated = rginstanton_lineb_solve(
         &cfg, N_IMAGES, 2, pair, pair_masses, alignments[i], 0.25, 2000, 8,
         held_pair, &field, pair_out, &result);
-    if (rated != RGINSTANTON_OK || rginstanton_lineb_free_molecule() != (i == 0)) {
-      fprintf(stderr, "alignment %d in a field of %g: %s, free %d, %s\n", alignments[i], field,
-              rginstanton_status_name(rated), rginstanton_lineb_free_molecule(),
-              rginstanton_last_error());
+    if (rated != RGINSTANTON_OK || rginstanton_lineb_free_molecule() != (i == 0) ||
+        rginstanton_lineb_free_motions() != motions[i] ||
+        strcmp(rginstanton_lineb_free_motion_names(), names[i]) != 0) {
+      fprintf(stderr, "alignment %d in a field of %g: %s, free %d, %d motions, %s, %s\n",
+              alignments[i], field, rginstanton_status_name(rated),
+              rginstanton_lineb_free_molecule(), rginstanton_lineb_free_motions(),
+              rginstanton_lineb_free_motion_names(), rginstanton_last_error());
       return 1;
     }
   }

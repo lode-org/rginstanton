@@ -93,6 +93,7 @@ pub use continue_energy::{
     Continuation, continue_from_mep, continue_from_mep_with_observer,
     continue_from_path_with_observer,
 };
+pub use free::FreeMotions;
 pub use mass::Masses;
 pub use optimize::{
     LinebCalls, LinebConfig, LinebPath, LinebReport, LinebSession, LinebStatus, LinebTurning,
