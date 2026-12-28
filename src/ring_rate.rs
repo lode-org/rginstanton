@@ -35,7 +35,8 @@
 //! looks fine. [`RingRate::log_rate`] therefore has the leading error of the
 //! mesh taken out, from the energies, gradients and Hessians at the nodes and
 //! without another evaluation. [`RingRate::log_rate_error`] tells what may be
-//! left, and [`RingRate::mesh_log_rate`] is the rate of the links alone.
+//! left of it, and what noise in the forces adds. [`RingRate::mesh_log_rate`]
+//! is the rate of the links alone.
 //!
 //! # Examples
 //!
@@ -82,15 +83,22 @@ use rgsafemath_core::log_sinh_positive;
 use crate::continuous_rate::{ContinuousLoop, LoopNode};
 use crate::error::SaddleError;
 use crate::exact_eigh;
-use crate::gaussian_segment::{symmetric_part, symmetrized};
+use crate::gaussian_segment::{from_modes, symmetric_part, symmetrized};
 use crate::harmonic_reference::PotentialEvaluation;
 use crate::loop_rate::{FamilyLoop, log_family_rate};
 use crate::orbit_check::{refuse_wrong_forces, require_orbit};
-use crate::path_search::norm;
+use crate::path_search::{norm, root_mean_square};
 use crate::rigid_motion::{RigidMotion, RigidOrbit, Shape};
 use crate::ring::{RingAction, RingClosure, RingEvaluation};
 use crate::ring_fluctuations::{HeldLoop, RingFluctuations};
 use crate::segment_chain::{Inertia, require_reduced_planck};
+
+/// The force that the Hessian of a well implies counts above so many times its
+/// own error.
+const FORCED: f64 = 3.0;
+
+/// Standard deviations by the noise of the forces in the error of a rate.
+const DEVIATIONS: f64 = 3.0;
 
 /// A point of the surface without a force, in mass-weighted coordinates.
 #[derive(Debug, Clone, PartialEq)]
@@ -138,6 +146,47 @@ impl StationaryPoint {
         Ok((basis, inner, orbit))
     }
 
+    /// Standard deviation of [`Self::log_partition`] by the forces that are left
+    /// here. The Hessian of a molecule tells how large they are. Where it does
+    /// not, they are taken for the noise `noise` of the forces.
+    ///
+    /// A force moves the point along its soft vibrations, and the Hessian that
+    /// is known is that of the wrong place.
+    fn error_of_noise(
+        &self,
+        motion: &RigidMotion,
+        duration: f64,
+        noise: f64,
+    ) -> Result<f64, SaddleError> {
+        let hessian = symmetric_part(self.hessian.view(), "Hessian of a stationary point")?;
+        let force = match motion.implied_gradient(&self.position, &hessian)? {
+            Some((implied, error)) => {
+                let force = root_mean_square(&implied);
+                if force > FORCED * error {
+                    force
+                } else {
+                    noise.min(FORCED * error)
+                }
+            }
+            None => noise,
+        };
+        let shape = self.shape(motion, &hessian)?;
+        let (basis, inner, _) = self.inner(motion)?;
+        let (values, vectors) = exact_eigh(inner.view())?;
+        let modes = basis.dot(&vectors);
+        // The logarithm changes by `tr(W dH)`.
+        let own = |v: &f64| -0.25 * duration / (v.sqrt() * (0.5 * duration * v.sqrt()).tanh());
+        let width = from_modes(&modes, &values.iter().map(own).collect());
+        let bending = motion.bending(shape, &self.position, &hessian)?;
+        let mut square = 0.0;
+        for (mode, value) in modes.columns().into_iter().zip(&values) {
+            let known = Array2::zeros(hessian.dim());
+            let turn = bending.along(&mode.to_owned(), &hessian, known);
+            square += ((&width * &turn).sum() / value).powi(2);
+        }
+        Ok(force * square.sqrt())
+    }
+
     /// Logarithm of the partition function over the imaginary time
     /// `duration`, with energies measured from this point: harmonic
     /// vibrations, but for `unstable` negative curvatures, and classical
@@ -176,9 +225,16 @@ pub struct RingRate {
     /// Logarithm of the rate, in the inverse units of the duration, without
     /// the leading error of the mesh.
     pub log_rate: f64,
-    /// How far [`Self::log_rate`] may be off by the length of the links. It
-    /// falls with the square of the time step where it is small, and what is
-    /// really left mostly with the fourth power.
+    /// How far [`Self::log_rate`] may be off by the length of the links and by
+    /// noise in the forces.
+    ///
+    /// The part of the links falls with the square of the time step where it is
+    /// small, and what is really left mostly with the fourth power. The part of
+    /// the noise is three standard deviations. The gradients along the ring
+    /// tell how large the noise is, and the Hessians how far it moves the ring
+    /// and the well. With exact forces it is nearly nothing. How a bend changes
+    /// along itself is not known from one path, so for a bent molecule this
+    /// part has the right size only.
     ///
     /// It can be too small on a ring around a reference with a curvature along
     /// the motion, whose path lies far off the orbit. In a double well whose
@@ -284,10 +340,12 @@ impl MetastableWell {
     ///
     /// The ring must have one unstable direction and be an orbit of the surface
     /// ([`Self::require_orbit`]): with too few links a search converges on paths
-    /// that are no orbit and have no rate. A rate whose
-    /// [`RingRate::log_rate_error`] would be above 1 is refused as well, with
-    /// the number of links that it needs. The rate assumes that the ring is
-    /// stationary, which [`RingState::residuals`](crate::RingState) tells, and
+    /// that are no orbit and have no rate. A rate that the length of the links
+    /// would leave uncertain by more than 1 is refused as well, with the number
+    /// of links that it needs. More links do not help against noise, so that
+    /// part of [`RingRate::log_rate_error`] can be larger. The rate assumes that
+    /// the ring is stationary, which
+    /// [`RingState::residuals`](crate::RingState) tells, and
     /// that it does not turn on the whole.
     pub fn ring_rate(
         &self,
@@ -329,9 +387,14 @@ impl MetastableWell {
         let mesh_log_rate = log_family_rate(&well, &family, self.reduced_planck, self.equivalent)?;
         let orbit = self.continuous(ring, &about, native, hessians)?;
         let (weight, partition) = (orbit.weight()?, self.log_partition(ring.duration())?);
+        let noise = orbit.noise()?;
+        let moved = orbit.error_of_noise(&chain, noise)?;
+        let rested = self
+            .minimum
+            .error_of_noise(&self.motion, ring.duration(), noise)?;
         Ok(RingRate {
             log_rate: weight.logarithm - partition + self.equivalent.ln(),
-            log_rate_error: weight.error,
+            log_rate_error: weight.error.hypot(DEVIATIONS * moved.hypot(rested)),
             mesh_log_rate,
             phase_speed,
             log_determinant_ratio: moves - rests,

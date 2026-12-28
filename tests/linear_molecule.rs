@@ -1,4 +1,5 @@
-//! Rates of a linear molecule that a search leaves a little bent.
+//! Rates of a linear molecule that a search leaves a little bent, and of a
+//! molecule that is bent, with noise in the forces.
 
 #[path = "common/rings.rs"]
 mod rings;
@@ -23,9 +24,26 @@ const ALONG: [f64; 3] = [1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0];
 
 /// A light atom between two heavy ones, with the energy `d^2 (1 - d) / 2` of
 /// the difference `d` of its bonds, `4 (s - 2.6)^2` of their sum, and
-/// `BEND (1 - cos)` of the angle between them. The forces have noise.
+/// `bend (1 - cos)` of the angle between them. At rest with the angle `angle`
+/// it has `bend (cos - cos(angle))^2 / 2 (1 - cos(angle))` instead. The forces
+/// have noise.
+#[derive(Clone, Copy)]
 struct Transfer {
+    bend: f64,
+    angle: f64,
     noise: f64,
+    seed: u64,
+}
+
+impl Transfer {
+    fn linear(noise: f64) -> Self {
+        Self {
+            bend: BEND,
+            angle: 0.0,
+            noise,
+            seed: 0,
+        }
+    }
 }
 
 type Vector = [f64; 3];
@@ -62,19 +80,26 @@ impl PointSurface for Transfer {
         let sine = cross(u, v);
         // `1 - cos` keeps its digits at small angles.
         let bent = dot(sine, sine) / (a * b).powi(2) / (1.0 + cosine);
-        let energy = 4.0 * sum * sum + 0.5 * d * d * (1.0 - d) + BEND * bent;
+        let rest = 1.0 - self.angle.cos();
+        let (bending, bend) = if rest == 0.0 {
+            (self.bend * bent, self.bend)
+        } else {
+            let off = (bent - rest) / rest;
+            (0.5 * self.bend * rest * off * off, self.bend * off)
+        };
+        let energy = 4.0 * sum * sum + 0.5 * d * d * (1.0 - d) + bending;
         let slope = d - 1.5 * d * d;
         let mut gradient = Array1::zeros(9);
         for k in 0..3 {
             let first =
-                (8.0 * sum + slope) * u[k] / a - BEND * (v[k] / (a * b) - cosine * u[k] / (a * a));
+                (8.0 * sum + slope) * u[k] / a - bend * (v[k] / (a * b) - cosine * u[k] / (a * a));
             let second =
-                (8.0 * sum - slope) * v[k] / b - BEND * (u[k] / (a * b) - cosine * v[k] / (b * b));
+                (8.0 * sum - slope) * v[k] / b - bend * (u[k] / (a * b) - cosine * v[k] / (b * b));
             gradient[k] = -first;
             gradient[3 + k] = first - second;
             gradient[6 + k] = second;
         }
-        let start = 0x9E37_79B9_7F4A_7C15_u64;
+        let start = 0x9E37_79B9_7F4A_7C15_u64 ^ self.seed.wrapping_mul(0xD134_2543_DE82_EF95);
         let mut state = x.iter().fold(start, |state, v| {
             (state ^ v.to_bits())
                 .wrapping_mul(0x100_0000_01B3)
@@ -92,7 +117,10 @@ impl PointSurface for Transfer {
 
 impl PathSurface for Transfer {
     fn search_hessians(&self, x: ArrayView2<'_, f64>) -> Result<Vec<Array2<f64>>, SaddleError> {
-        let exact = Transfer { noise: 0.0 };
+        let exact = Transfer {
+            noise: 0.0,
+            ..*self
+        };
         let hessian = |x: ArrayView1<'_, f64>| {
             let mut hessian = Array2::zeros((9, 9));
             for (i, mut row) in hessian.outer_iter_mut().enumerate() {
@@ -198,7 +226,7 @@ impl<'a> Case<'a> {
 
 #[test]
 fn transition_state_theory_keeps_the_bends_of_a_linear_molecule() {
-    let on = Transfer { noise: 0.0 };
+    let on = Transfer::linear(0.0);
     let case = Case::new(&on);
     let expected = closed_form();
     for bound in [1e-4, 1e-6] {
@@ -215,7 +243,7 @@ fn transition_state_theory_keeps_the_bends_of_a_linear_molecule() {
 /// The rate of the ring that a search finds with the noise `noise` in the
 /// forces. `straight` puts its nodes on the line before the rate.
 fn ring_rate(noise: f64, bow: f64, straight: bool) -> RingRate {
-    let on = Transfer { noise };
+    let on = Transfer::linear(noise);
     let case = Case::new(&on);
     let ring = RingAction::new(
         Array2::zeros((9, 9)).view(),
@@ -275,8 +303,83 @@ fn noisy_forces_give_the_ring_of_a_linear_molecule_no_third_rotation() {
     }
 }
 
+/// The rate through a ring of the molecule `on`, from a start beside it.
+fn bent_rate(on: Transfer) -> RingRate {
+    let case = Case::new(&on);
+    let ring = RingAction::new(
+        Array2::zeros((9, 9)).view(),
+        ReferenceDiscretization::default(),
+        DURATION,
+        40,
+        RingClosure::Reflected,
+    )
+    .unwrap();
+    // The light atom is off the line through the heavy ones by this much.
+    let bow = 1.3 * (0.5 * on.angle).tan();
+    let off = |i: usize| 0.002 * ((7 * i) as f64 + on.seed as f64).sin();
+    let start: Vec<_> = times(&ring)
+        .iter()
+        .map(|t| case.at(bounce(2.9 * t), bow) + Array1::from_shape_fn(9, off))
+        .collect();
+    let held = planes(&case.motion, &start, false);
+    let tolerance = (20.0 * on.noise).max(1e-10);
+    let options = RingSearchOptions::default().with_force_tolerance(tolerance);
+    let found = optimize_ring(
+        &ring,
+        &start,
+        held.as_ref(),
+        &case.surface,
+        &options,
+        |_| (),
+    )
+    .unwrap();
+    assert!(found.converged(), "{:?}", found.status);
+    let points = found.ring.points(&found.state.path).unwrap();
+    let still = Transfer { noise: 0.0, ..on };
+    let minimum = Case::new(&still).relaxed(0.0, bow, 1e-10);
+    MetastableWell::new(minimum, case.motion.clone(), HBAR)
+        .unwrap()
+        .ring_rate(
+            &found.ring,
+            &found.state.path,
+            &found.state.native,
+            &hessians(&points, &case.surface),
+        )
+        .unwrap()
+}
+
+/// A search that ends at its tolerance leaves the soft bend off its minimum,
+/// which moves the rate to one side.
+#[test]
+fn noisy_forces_do_not_shift_the_rate_of_a_bent_molecule() {
+    for (bend, angle) in [(0.2, 0.02), (0.2, 0.4)] {
+        let on = Transfer {
+            bend,
+            angle,
+            noise: 0.0,
+            seed: 0,
+        };
+        let expected = bent_rate(on).log_rate;
+        let (mut shift, mut error) = (0.0, 0.0);
+        for seed in 1..=6 {
+            let noisy = Transfer {
+                noise: 1e-4,
+                seed,
+                ..on
+            };
+            let found = bent_rate(noisy);
+            let off = found.log_rate - expected;
+            assert!(off.abs() < found.log_rate_error, "{angle} {off} {found:?}");
+            shift += off / 6.0;
+            error += found.log_rate_error / 6.0;
+        }
+        assert!(3.0 * shift.abs() < error, "{angle}: {shift} {error}");
+        assert!(error < 0.5, "{angle}: {error}");
+    }
+}
+
 fn band_rates(bow: f64, tolerance: f64) -> [HqtstRate; 2] {
-    let on = Transfer { noise: 0.0 };
+    let on = Transfer::linear(0.0);
     let energy = 0.045;
     let crossing = |mut below: f64, mut above: f64| {
         for _ in 0..60 {
@@ -327,7 +430,7 @@ fn a_band_from_a_bent_start_has_the_rate_of_the_band_on_the_line() {
 /// A turn of the molecule about its axis is `stiff` times as stiff as its bend.
 #[test]
 fn a_molecule_between_a_line_and_a_bent_one_is_refused() {
-    let on = Transfer { noise: 0.0 };
+    let on = Transfer::linear(0.0);
     let case = Case::new(&on);
     let well = |stiff: f64| {
         let position = case.at(0.0, 1e-4);

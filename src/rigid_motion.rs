@@ -45,10 +45,11 @@
 
 use std::f64::consts::PI;
 
-use ndarray::{Array1, Array2, ArrayView1, Axis, stack};
+use ndarray::{Array1, Array2, ArrayView1, Axis, s, stack};
 
 use crate::error::SaddleError;
 use crate::exact_eigh;
+use crate::gaussian_segment::symmetrized;
 use crate::loop_rate::orthonormalized;
 use crate::mass_metric::MassMetric;
 
@@ -66,6 +67,10 @@ const BENDS: f64 = 0.7;
 /// Part of the stiffness of the single atoms that a bend has at least. The
 /// atoms of a bent saddle can cancel each other.
 const STIFFNESS: f64 = 0.1;
+
+/// Stiffness along the line, over the largest one, below which an atom does not
+/// count as held there.
+const SOFTEST: f64 = 0.01;
 
 /// How the atoms of all nodes of a path lie.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,6 +191,109 @@ impl RigidMotion {
             log_volume: log_volume + spanned,
             log_volume_gradient,
         })
+    }
+
+    /// The change `turn` of the Hessian of one node that moves from `position`
+    /// by `shift`, made such that the surface stays free of the rotations.
+    ///
+    /// A surface that does not change when `q` turns has the Hessian
+    /// `H (a x q) = a x g`. Its change `T` over a shift `d` therefore obeys
+    /// `T (a x (q + d)) = a x (H d + T d / 2) - H (a x d)`, whatever its third
+    /// derivatives are. The smallest symmetric change of `turn` achieves that
+    /// in the first order of the shift.
+    pub(crate) fn turned(
+        &self,
+        shape: Shape,
+        [position, shift]: [&Array1<f64>; 2],
+        hessian: &Array2<f64>,
+        turn: Array2<f64>,
+    ) -> Result<Array2<f64>, SaddleError> {
+        let pull = hessian.dot(shift) + turn.dot(shift) * 0.5;
+        let rotations = self.turns(shape, &(position + shift))?;
+        Ok(free_of_turns(&rotations, [shift, &pull], hessian, turn))
+    }
+
+    /// How fast the Hessian of one node may change along the bend, to judge
+    /// what an unknown move does.
+    pub(crate) fn bending(
+        &self,
+        shape: Shape,
+        position: &Array1<f64>,
+        hessian: &Array2<f64>,
+    ) -> Result<Bending, SaddleError> {
+        let rotations = self.turns(shape, position)?;
+        let mut found = Bending {
+            offsets: Array1::zeros(position.len()),
+            change: Array2::zeros(hessian.dim()),
+            rotations: Vec::new(),
+        };
+        if let [[axis, about_line], [across, largest], [normal, _]] = rotations.as_slice() {
+            let (small, large) = (about_line.dot(about_line), largest.dot(largest));
+            let share = (large - small) / (large + small);
+            found.offsets = -about(axis.view(), about_line) * (share / small);
+            let stiffness = yielding(hessian, axis, across)? - yielding(hessian, axis, normal)?;
+            for ((a, b), stiffness) in stiffness.indexed_iter() {
+                for (i, j) in (0..3).flat_map(|i| (0..3).map(move |j| (i, j))) {
+                    found.change[(3 * a + i, 3 * b + j)] =
+                        stiffness * (3.0 * across[i] * across[j] + normal[i] * normal[j]);
+                }
+            }
+        }
+        found.rotations = rotations;
+        Ok(found)
+    }
+
+    /// The principal axes of a molecule with their generators.
+    fn turns(
+        &self,
+        shape: Shape,
+        position: &Array1<f64>,
+    ) -> Result<Vec<[Array1<f64>; 2]>, SaddleError> {
+        let Self::Molecule(metric) = self else {
+            return Ok(Vec::new());
+        };
+        let (body, rounding) = centred(position, metric, position.len() / 3)?;
+        let mut rotations = rotations(&body, rounding)?;
+        if shape == Shape::Line && rotations.len() == 3 {
+            rotations.remove(0);
+        }
+        Ok(rotations)
+    }
+
+    /// The gradient `g` at `position` that the Hessian there implies by
+    /// `H (a x q) = a x g`, and the root mean square of its errors, from how
+    /// badly the three axes agree. Only a molecule has it.
+    pub(crate) fn implied_gradient(
+        &self,
+        position: &Array1<f64>,
+        hessian: &Array2<f64>,
+    ) -> Result<Option<(Array1<f64>, f64)>, SaddleError> {
+        let Self::Molecule(metric) = self else {
+            return Ok(None);
+        };
+        let (body, _) = centred(position, metric, position.len() / 3)?;
+        let axes = Array2::<f64>::eye(3);
+        let pulls: Vec<_> = axes
+            .rows()
+            .into_iter()
+            .map(|axis| hessian.dot(&about(axis, &body)))
+            .collect();
+        let mut gradient = Array1::<f64>::zeros(position.len());
+        for (axis, pull) in axes.rows().into_iter().zip(&pulls) {
+            gradient.scaled_add(-0.5, &about(axis, pull));
+        }
+        let left: f64 = axes
+            .rows()
+            .into_iter()
+            .zip(&pulls)
+            .map(|(axis, pull)| {
+                let left = pull - &about(axis, &gradient);
+                left.dot(&left)
+            })
+            .sum();
+        // Of three values for each coordinate one is fitted, and two add to it.
+        let error = (left / (4.0 * position.len() as f64)).sqrt();
+        Ok(Some((gradient, error)))
     }
 
     /// Whether the atoms of all nodes of `path` lie on one line, up to the
@@ -320,6 +428,83 @@ fn rotations(centred: &Array1<f64>, rounding: f64) -> Result<Vec<[Array1<f64>; 2
         .map(|axis| [axis.to_owned(), about(axis, centred)])
         .filter(|[_, turned]| turned.dot(turned).sqrt() > least)
         .collect())
+}
+
+/// How the Hessian of a molecule may change along its bend.
+///
+/// Nothing at one place tells how a bend changes along itself. This takes the
+/// potential `a r^2 / 2 + b r^4 / 4` of the distance `r` from the line, whose
+/// curvatures at `r` are `a + 3 b r^2` in the plane of the bend and `a + b r^2`
+/// across it. That has the right size and not the right value.
+pub(crate) struct Bending {
+    /// Its product with a move is the relative change of `r`.
+    offsets: Array1<f64>,
+    /// The change of the Hessian when `r` doubles.
+    change: Array2<f64>,
+    rotations: Vec<[Array1<f64>; 2]>,
+}
+
+impl Bending {
+    /// The change of `hessian` per unit of the move `shift`, on top of its known
+    /// part `turn`.
+    pub(crate) fn along(
+        &self,
+        shift: &Array1<f64>,
+        hessian: &Array2<f64>,
+        mut turn: Array2<f64>,
+    ) -> Array2<f64> {
+        turn.scaled_add(self.offsets.dot(shift), &self.change);
+        let pull = hessian.dot(shift);
+        free_of_turns(&self.rotations, [shift, &pull], hessian, turn)
+    }
+}
+
+/// The stiffness between the atoms along `across` where they give way along
+/// `axis`, so that the bonds of a bent molecule add nothing to its bend.
+fn yielding(
+    hessian: &Array2<f64>,
+    axis: &Array1<f64>,
+    across: &Array1<f64>,
+) -> Result<Array2<f64>, SaddleError> {
+    let atoms = hessian.nrows() / 3;
+    let between = |v: &Array1<f64>, w: &Array1<f64>| {
+        Array2::from_shape_fn((atoms, atoms), |(a, b)| {
+            let block = hessian.slice(s![3 * a..3 * a + 3, 3 * b..3 * b + 3]);
+            v.dot(&block.dot(w))
+        })
+    };
+    let (values, vectors) = exact_eigh(symmetrized(between(axis, axis).view()).view())?;
+    let coupled = between(across, axis).dot(&vectors);
+    let least = SOFTEST * values.iter().fold(0.0, |a: f64, v| a.max(v.abs()));
+    // Free motions and the way over a barrier have no stiffness to divide by.
+    let inverse = values.mapv(|v| v / (v * v + least * least));
+    Ok(between(across, across) - (&coupled * &inverse).dot(&coupled.t()))
+}
+
+/// The smallest symmetric change of `turn` with which a Hessian that goes along
+/// `shift`, where the gradient changes by `pull`, keeps the `rotations` free.
+fn free_of_turns(
+    rotations: &[[Array1<f64>; 2]],
+    [shift, pull]: [&Array1<f64>; 2],
+    hessian: &Array2<f64>,
+    mut turn: Array2<f64>,
+) -> Array2<f64> {
+    // The generators about the principal axes are orthogonal.
+    for [axis, turned] in rotations {
+        let length = turned.dot(turned).sqrt();
+        let along = turned / length;
+        let wanted = about(axis.view(), pull) - hessian.dot(&about(axis.view(), shift));
+        let mut missing = wanted / length - turn.dot(&along);
+        let own = along.dot(&missing);
+        missing.scaled_add(-0.5 * own, &along);
+        for (i, a) in along.iter().enumerate() {
+            for (j, m) in missing.iter().enumerate() {
+                turn[(i, j)] += a * m;
+                turn[(j, i)] += a * m;
+            }
+        }
+    }
+    turn
 }
 
 pub(crate) fn check_atom_masses(metric: &MassMetric, atoms: usize) -> Result<(), SaddleError> {
@@ -566,7 +751,7 @@ mod tests {
         let roots = metric().sqrt_vector();
         for direction in found.directions.columns() {
             for (node, x) in path.iter().enumerate() {
-                let step = direction.slice(ndarray::s![9 * node..9 * node + 9]);
+                let step = direction.slice(s![9 * node..9 * node + 9]);
                 let velocity = &step / &roots;
                 for (a, b) in [(0, 1), (0, 2), (1, 2)] {
                     let rate: f64 = (0..3)
@@ -579,6 +764,84 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Springs of the length 1 between all atoms, which pull at `q`.
+    fn sprung(q: &Array1<f64>) -> (Array1<f64>, Array2<f64>) {
+        let roots = metric().sqrt_vector();
+        let x = q / &roots;
+        let (mut gradient, mut hessian) = (Array1::zeros(9), Array2::zeros((9, 9)));
+        for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+            let apart = Array1::from_shape_fn(3, |i| x[3 * a + i] - x[3 * b + i]);
+            let length = apart.dot(&apart).sqrt();
+            for i in 0..3 {
+                let pull = (1.0 - 1.0 / length) * apart[i];
+                gradient[3 * a + i] += pull;
+                gradient[3 * b + i] -= pull;
+                for j in 0..3 {
+                    let own = if i == j { 1.0 - 1.0 / length } else { 0.0 };
+                    let block = own + apart[i] * apart[j] / length.powi(3);
+                    for (c, d, sign) in [(a, a, 1.0), (b, b, 1.0), (a, b, -1.0), (b, a, -1.0)] {
+                        hessian[(3 * c + i, 3 * d + j)] += sign * block;
+                    }
+                }
+            }
+        }
+        for ((i, j), h) in hessian.indexed_iter_mut() {
+            *h /= roots[i] * roots[j];
+        }
+        (gradient / &roots, hessian)
+    }
+
+    #[test]
+    fn the_hessian_of_a_molecule_tells_its_gradient() {
+        let q = weighted(&bent()[0]);
+        let (gradient, hessian) = sprung(&q);
+        let motion = RigidMotion::Molecule(metric());
+        let (found, error) = motion.implied_gradient(&q, &hessian).unwrap().unwrap();
+        assert!((&found - &gradient).iter().all(|v| v.abs() < 1e-14));
+        assert!(error < 1e-14 && gradient.dot(&gradient) > 0.1);
+        // A field that holds the molecule leaves the axes at odds.
+        let field = Array2::from_diag(&Array1::linspace(0.1, 0.9, 9));
+        let held = motion.implied_gradient(&q, &(hessian + field)).unwrap();
+        assert!(held.unwrap().1 > 0.01);
+        let other = RigidMotion::Translation(metric());
+        assert!(
+            other
+                .implied_gradient(&q, &Array2::eye(9))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_moved_hessian_keeps_the_rotations_free() {
+        let q = weighted(&bent()[0]);
+        let (_, hessian) = sprung(&q);
+        let motion = RigidMotion::Molecule(metric());
+        let way = Array1::from_shape_fn(9, |i| (1.3 * i as f64 + 0.4).sin());
+        // What is left on a rotation, with and without the change.
+        let left = |step: f64| {
+            let shift = &way * step;
+            let moved = &q + &shift;
+            let exact = sprung(&moved).1 - &hessian;
+            let none = Array2::zeros((9, 9));
+            let found = motion
+                .turned(Shape::Bent, [&q, &shift], &hessian, none)
+                .unwrap();
+            assert!((&found - &found.t()).iter().all(|v| v.abs() < 1e-14));
+            let (centred, rounding) = centred(&moved, &metric(), 3).unwrap();
+            let turns = rotations(&centred, rounding).unwrap();
+            assert_eq!(turns.len(), 3);
+            let size = |change: &Array2<f64>| -> f64 {
+                let parts = turns.iter().map(|[_, turn]| change.dot(turn));
+                parts.map(|v| v.dot(&v)).sum::<f64>().sqrt()
+            };
+            [size(&(&exact - &found)), size(&exact)]
+        };
+        let ([long, whole], [short, _]) = (left(2e-2), left(1e-2));
+        assert!(long < 0.02 * whole, "{long} {whole}");
+        assert!((3.5..4.5).contains(&(long / short)), "{long} {short}");
     }
 
     #[test]

@@ -105,6 +105,16 @@ const FADING_STEPS: usize = 20;
 /// be those of a model and the reason why the search has stopped.
 const FADING_REFINEMENT: f64 = 0.5;
 
+/// A converged search goes on as long as a step leaves less than this part of
+/// the force or of the step after it. Noise in the forces ends that.
+const SETTLING: f64 = 0.9;
+
+/// Most of these steps.
+const SETTLING_STEPS: usize = 8;
+
+/// Longest such step that is left out, over the extent of the path.
+const SETTLED: f64 = 1e-6;
+
 /// Extent of a path that has come to rest in one point, over that of the first
 /// path. More nodes rest there as well.
 const AT_REST: f64 = 1e-3;
@@ -326,6 +336,13 @@ fn second_try_stopped(status: &PathSearchStatus) -> &str {
 /// for a path that constraints hold away from a stationary one, and on a ring
 /// that ends on an image of its start: these have no rate.
 ///
+/// A force within the tolerance can leave a soft vibration, such as the bend of
+/// a nearly straight molecule, far from its minimum. A search that has converged
+/// therefore goes on while the next step is longer than a millionth of the
+/// extent of the path, until only the noise of the forces is left, in at most
+/// eight steps. At a tolerance that suits exact forces, such as the default,
+/// it seldom needs any.
+///
 /// The rate takes [`RingSearch::ring`] and not `action`. The counts are those of
 /// all tries, `observe` sees the states of all, and
 /// [`RingSearchOptions::maximum_iterations`] holds for each.
@@ -381,7 +398,10 @@ pub fn optimize_ring<S: PathSurface + ?Sized>(
         let free = PathConstraints::none(found.ring.nodes() * found.ring.dimension());
         let planes = if alone { &free } else { constraints };
         let options = &options.with_full_stationarity(true);
-        found.leave_reference(planes, hessians, surface, options, observe)?;
+        hessians = found.leave_reference(planes, hessians, surface, options, &mut observe)?;
+    }
+    if found.converged() && !hessians.is_empty() {
+        found.settle(constraints, hessians, surface, options, observe)?;
     }
     Ok(found)
 }
@@ -410,27 +430,28 @@ impl RingSearch {
         surface: &S,
         options: &RingSearchOptions,
         mut observe: impl FnMut(&RingState),
-    ) -> Result<(), SaddleError> {
+    ) -> Result<Vec<Array2<f64>>, SaddleError> {
+        let kept = hessians.clone();
         let ring = self.ring.without_reference()?;
-        let (end, better) =
+        let (end, better, found) =
             self.follow(ring, constraints, hessians, surface, options, &mut observe)?;
         self.state.counts = end.state.counts;
         if better {
             *self = end;
-            return Ok(());
+            return Ok(found);
         }
         if end.converged() {
-            return Ok(());
+            return Ok(kept);
         }
         let options = RingSearchOptions {
             refine_above: options.refine_above.or(Some(FADING_REFINEMENT)),
             maximum_iterations: options.maximum_iterations.min(FADING_STEPS),
             ..*options
         };
-        let mut last = self.clone();
+        let (mut last, mut hessians) = (self.clone(), Vec::new());
         for share in FADING {
             let ring = self.ring.with_reference_share(share)?;
-            let (end, better) = last.follow(
+            let (end, better, found) = last.follow(
                 ring,
                 constraints,
                 Vec::new(),
@@ -440,11 +461,72 @@ impl RingSearch {
             )?;
             self.state.counts = end.state.counts;
             if !better {
-                return Ok(());
+                return Ok(kept);
             }
-            last = end;
+            (last, hessians) = (end, found);
         }
         *self = last;
+        Ok(hessians)
+    }
+
+    /// Go on from the converged path until only the noise of the forces is
+    /// left. `hessians` are those of the last step to it.
+    ///
+    /// A force that the tolerance accepts leaves a soft vibration, such as the
+    /// bend of a nearly straight molecule, far from its minimum, and the rate
+    /// takes the Hessian there. The length of the next step tells that, and the
+    /// force does not.
+    fn settle<S: PathSurface + ?Sized>(
+        &mut self,
+        constraints: &PathConstraints,
+        hessians: Vec<Array2<f64>>,
+        surface: &S,
+        options: &RingSearchOptions,
+        mut observe: impl FnMut(&RingState),
+    ) -> Result<(), SaddleError> {
+        let none = PathConstraints::none(self.ring.nodes() * self.ring.dimension());
+        let constraints = if constraints.planes().is_none() {
+            &none
+        } else {
+            constraints
+        };
+        let ring = self.ring.clone();
+        let (mut search, mut state) = Search::resume(&ring, constraints, surface, *options, self)?;
+        let least = SETTLED * extent(&state.path);
+        let far = |step: &Vec<Array1<f64>>| largest_norm(step) > least;
+        search.hessians = hessians;
+        if !search.step_from(&state)?.as_ref().is_some_and(far) {
+            return Ok(());
+        }
+        search.look_along(&mut state)?;
+        let mut step = search.step_from(&state)?;
+        for _ in 0..SETTLING_STEPS {
+            let Some(own) = step.filter(far) else { break };
+            if largest_norm(&own) > options.maximum_step {
+                break;
+            }
+            let mut next = search.trial(&state, &own, 1.0)?;
+            search.look_along(&mut next)?;
+            let Some(further) = search.step_from(&next)? else {
+                break;
+            };
+            let left = [
+                norm(&flat(&further)) / norm(&flat(&own)),
+                search.merit(&next) / search.merit(&state),
+            ];
+            let left = left[0].min(left[1]);
+            if !(left < 1.0 && search.outcome(&next) == Some(PathSearchStatus::Converged)) {
+                break;
+            }
+            state = search.accept(next);
+            observe(&state);
+            self.state = state.clone();
+            if left > SETTLING {
+                break;
+            }
+            step = Some(further);
+        }
+        self.state.counts = search.counts;
         Ok(())
     }
 
@@ -458,19 +540,20 @@ impl RingSearch {
         surface: &S,
         options: &RingSearchOptions,
         observe: impl FnMut(&RingState),
-    ) -> Result<(Self, bool), SaddleError> {
+    ) -> Result<(Self, bool, Vec<Array2<f64>>), SaddleError> {
         let (mut search, first) = Search::resume(&ring, constraints, surface, *options, self)?;
         search.inherited = !hessians.is_empty();
         search.hessians = hessians;
         let (mut state, status) = search.run(first, options.maximum_iterations, observe)?;
         state.counts = search.counts;
         let better = search.improves(self, &state, &status)?;
+        let hessians = std::mem::take(&mut search.hessians);
         let end = Self {
             ring,
             state,
             status,
         };
-        Ok((end, better))
+        Ok((end, better, hessians))
     }
 }
 
@@ -549,6 +632,24 @@ impl<'a, S: PathSurface + ?Sized> Search<'a, S> {
         self.counts.search_hessians += points.len();
         state.counts = self.counts;
         Ok(())
+    }
+
+    /// The step from `state` to the zero of the gradient for the search Hessians
+    /// at hand, or none where the ring has a free direction.
+    fn step_from(&self, state: &RingState) -> Result<Option<Vec<Array1<f64>>>, SaddleError> {
+        let links = self.action.stored_links(&self.hessians)?;
+        let planes = self.constraints.planes();
+        let Ok(chain) = CyclicChain::new(&links, self.action.twist(), planes) else {
+            return Ok(None);
+        };
+        let step = constrained_step(
+            &chain,
+            &state.evaluation.gradient,
+            None,
+            self.constraints.normals().view(),
+            self.constraints.defect(&state.path).view(),
+        );
+        Ok(step.ok().map(|step| step.displacement))
     }
 
     /// Whether `state`, where this search has ended, is an orbit that can take
