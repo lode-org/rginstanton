@@ -94,6 +94,17 @@ const LONGEST_LINK: f64 = 1.0;
 /// of 0.5.
 const FINER_LINK: f64 = 0.3;
 
+/// Shares of the reference that a search keeps, one after the other, when it
+/// cannot leave all of it at once.
+const FADING: [f64; 3] = [0.5, 0.25, 0.0];
+
+/// Steps on the ring of each share.
+const FADING_STEPS: usize = 20;
+
+/// [`RingSearchOptions::refine_above`] of these steps. The search Hessians may
+/// be those of a model and the reason why the search has stopped.
+const FADING_REFINEMENT: f64 = 0.5;
+
 /// Extent of a path that has come to rest in one point, over that of the first
 /// path. More nodes rest there as well.
 const AT_REST: f64 = 1e-3;
@@ -308,10 +319,12 @@ fn second_try_stopped(status: &PathSearchStatus) -> &str {
 /// the orbit, and the rate of such a path can miss its own error. The search
 /// therefore goes on from the path it has found on the ring without a reference,
 /// which [`RingSearch::ring`] then is. That takes three or four more steps as a
-/// rule, and none on a ring whose reference is a zero matrix. When it finds no
-/// orbit the outcome stays. So it does for a path that constraints hold away
-/// from a stationary one, and on a ring that ends on an image of its start:
-/// these have no rate.
+/// rule, and none on a ring whose reference is a zero matrix. A search that
+/// stops on the way halves the reference twice before it takes the rest out,
+/// with [`RingSearchOptions::refine_above`] of 0.5 where none is given and up to
+/// 20 steps for each part. When it finds no orbit the outcome stays. So it does
+/// for a path that constraints hold away from a stationary one, and on a ring
+/// that ends on an image of its start: these have no rate.
 ///
 /// The rate takes [`RingSearch::ring`] and not `action`. The counts are those of
 /// all tries, `observe` sees the states of all, and
@@ -388,31 +401,76 @@ impl RingSearch {
     }
 
     /// Go on without the reference, from the converged path and the `hessians`
-    /// of the last step to it.
+    /// of the last step to it. A search that stops on the way there takes the
+    /// reference out in parts, with the curvature of the surface itself.
     pub(crate) fn leave_reference<S: PathSurface + ?Sized>(
         &mut self,
         constraints: &PathConstraints,
         hessians: Vec<Array2<f64>>,
         surface: &S,
         options: &RingSearchOptions,
-        observe: impl FnMut(&RingState),
+        mut observe: impl FnMut(&RingState),
     ) -> Result<(), SaddleError> {
         let ring = self.ring.without_reference()?;
+        let (end, better) =
+            self.follow(ring, constraints, hessians, surface, options, &mut observe)?;
+        self.state.counts = end.state.counts;
+        if better {
+            *self = end;
+            return Ok(());
+        }
+        if end.converged() {
+            return Ok(());
+        }
+        let options = RingSearchOptions {
+            refine_above: options.refine_above.or(Some(FADING_REFINEMENT)),
+            maximum_iterations: options.maximum_iterations.min(FADING_STEPS),
+            ..*options
+        };
+        let mut last = self.clone();
+        for share in FADING {
+            let ring = self.ring.with_reference_share(share)?;
+            let (end, better) = last.follow(
+                ring,
+                constraints,
+                Vec::new(),
+                surface,
+                &options,
+                &mut observe,
+            )?;
+            self.state.counts = end.state.counts;
+            if !better {
+                return Ok(());
+            }
+            last = end;
+        }
+        *self = last;
+        Ok(())
+    }
+
+    /// Where the search on `ring` from this path ends, and whether that can take
+    /// the place of this path.
+    fn follow<S: PathSurface + ?Sized>(
+        &self,
+        ring: RingAction,
+        constraints: &PathConstraints,
+        hessians: Vec<Array2<f64>>,
+        surface: &S,
+        options: &RingSearchOptions,
+        observe: impl FnMut(&RingState),
+    ) -> Result<(Self, bool), SaddleError> {
         let (mut search, first) = Search::resume(&ring, constraints, surface, *options, self)?;
         search.inherited = !hessians.is_empty();
         search.hessians = hessians;
         let (mut state, status) = search.run(first, options.maximum_iterations, observe)?;
         state.counts = search.counts;
-        if search.improves(self, &state, &status)? {
-            *self = Self {
-                ring,
-                state,
-                status,
-            };
-        } else {
-            self.state.counts = search.counts;
-        }
-        Ok(())
+        let better = search.improves(self, &state, &status)?;
+        let end = Self {
+            ring,
+            state,
+            status,
+        };
+        Ok((end, better))
     }
 }
 
@@ -763,7 +821,7 @@ impl<'a, S: PathSurface + ?Sized> Search<'a, S> {
         state: &RingState,
         points: &[Array1<f64>],
         chain: &CyclicChain<'_>,
-    ) -> Result<Vec<Array1<f64>>, SaddleError> {
+    ) -> Result<Vec<Array1<f64>>, Failure> {
         let (action, constraints, surface) = (self.action, self.constraints, self.surface);
         let (nodes, difference) = (action.nodes(), self.options.hessian_step);
         let twist = action.twist().map(|twist| twist.to_owned());
@@ -779,18 +837,16 @@ impl<'a, S: PathSurface + ?Sized> Search<'a, S> {
             Ok(flat(&constraints.tangent(&response)))
         };
         let precondition = |v: ArrayView1<'_, f64>| -> Result<Array1<f64>, Failure> {
-            let solved = chain.solve(v.insert_axis(Axis(1)))?;
+            let solved = chain.solve(v.insert_axis(Axis(1)));
+            let solved = solved.map_err(Failure::Solver)?;
             Ok(solved.values.column(0).to_owned())
         };
         let right = -flat(&constraints.tangent(&state.evaluation.gradient));
         let limits = Fgmres::default()
             .with_rtol(0.1)
             .with_max_products(REFINEMENT_PRODUCTS);
-        match fgmres(apply, precondition, right.view(), None, &limits, |_| ()) {
-            Ok(report) => Ok(blocks(&report.x, nodes)),
-            Err(Failure::Surface(error)) => Err(error),
-            Err(Failure::Solver(error)) => Err(SaddleError::Solver(error.to_string())),
-        }
+        let report = fgmres(apply, precondition, right.view(), None, &limits, |_| ())?;
+        Ok(blocks(&report.x, nodes))
     }
 }
 
@@ -841,7 +897,14 @@ impl<S: PathSurface + ?Sized> Stepper for Search<'_, S> {
                     return Ok(Ok(self.accept(next)));
                 }
             }
-            step = self.refined_step(state, &points, &chain)?;
+            step = match self.refined_step(state, &points, &chain) {
+                Ok(step) => step,
+                Err(Failure::Surface(error)) => return Err(error),
+                Err(Failure::Solver(error)) => {
+                    let reason = self.stall(state, &error)?;
+                    return Ok(Err(PathSearchStatus::Unresolved(reason)));
+                }
+            };
         }
         let mut scale = self.admitted(&step);
         for _ in 0..self.trials {
@@ -858,7 +921,7 @@ impl<S: PathSurface + ?Sized> Stepper for Search<'_, S> {
 /// What can end the solution of the refined equations.
 enum Failure {
     Surface(SaddleError),
-    Solver(rgmin::Error),
+    Solver(SaddleError),
 }
 
 impl From<SaddleError> for Failure {
@@ -869,7 +932,7 @@ impl From<SaddleError> for Failure {
 
 impl From<rgmin::Error> for Failure {
     fn from(error: rgmin::Error) -> Self {
-        Self::Solver(error)
+        Self::Solver(SaddleError::Solver(error.to_string()))
     }
 }
 
@@ -1390,13 +1453,14 @@ mod tests {
             assert!((1..5).contains(&steps), "{steps}");
             let hessians = after.search_hessians - before.search_hessians;
             assert_eq!(hessians, 60 * (steps - 1));
-            // One step does not lead to the orbit, and the first part stands.
+            // One step does not lead to the orbit, and neither does one more with
+            // half of the reference. The first part stands.
             let surface = Valley::new(cubic);
             let once = tight().with_maximum_iterations(1);
             let path = &kept.state.path;
             let held = optimize_ring(&action, path, None, &surface, &once, |_| ()).unwrap();
             assert!(held.converged() && held.ring == action);
-            assert_eq!((&held.state.path, held.state.counts.steps), (path, 1));
+            assert_eq!((&held.state.path, held.state.counts.steps), (path, 2));
         }
     }
 

@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Noise in the forces no longer hides a free molecule from the warning that asks for `molecular=True`. With 1e-6 hartree/bohr H + CH4 gave none. The rate now moves and turns copies of its highest replica and compares their energies, where it looked at the curvature of the rigid motions before. That takes six evaluations for a free molecule, five for a linear one and a few more where a surface holds some of the motions. `HqtstRate::motion_evaluations` counts them. The rate itself does not change.
+- `optimize_learned_ring`, and the other searches for a ring, take the harmonic reference out in three parts where the search without it stops on the way. They kept the reference there, and the rate could miss its own `log_rate_error`: with a poor model of a double well `ln k` was -26.541 ± 0.472, where the converged value is -25.907. It is now -25.902 ± 0.102.
+  - On 709 searches in tilted double wells with a model 10 % off that learns nothing, 378 have a rate, where 366 had one. None of the 364 with a known converged value misses it by more than its error, where 3 of 355 did. Every search that had a rate still has one.
+  - Only a search that kept its reference tries this. It takes a median of 3900 more evaluations there and at most 8900. The other 685 searches have the same numbers and calls as before.
+- A search for a ring with `RingSearchOptions::refine_above` returns its last path with the reason where the linear equations of a step have no accurate solution. It returned the error alone.
 
 ## [0.10.0] - 2026-12-28
 
