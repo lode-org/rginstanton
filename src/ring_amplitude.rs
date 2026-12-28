@@ -307,7 +307,12 @@ impl<S: PathSurface + ?Sized, F: FnMut(&RingAmplitudeSample)> Planes<'_, S, F> {
         let sample = &self.samples[selected];
         let mut search = sample.search.clone();
         let others = self.constraints.without(self.amplitude);
-        search.leave_reference(&others, Vec::new(), self.surface, &self.search, |_| ())?;
+        // An orbit that is smaller than the first guess needs a smaller force.
+        let smaller = (0.5 * sample.amplitude / self.guess).min(1.0);
+        let options = self
+            .search
+            .with_force_tolerance(smaller * self.search.force_tolerance);
+        search.leave_reference(&others, Vec::new(), self.surface, &options, |_| ())?;
         let amplitude = self.constraints.components(&search.state.path)[self.amplitude];
         let next = self.sample(amplitude, search);
         let left = next.search.ring != *self.action;
@@ -616,12 +621,13 @@ mod tests {
             let free = ring(6.6, 40, closure.clone());
             let action = RingAction::new(bent.view(), kind, 6.6, 40, closure.clone()).unwrap();
             let whole = closure == RingClosure::Periodic;
-            let run = |action: &RingAction, nodes: usize| {
+            let search = |action: &RingAction, nodes: usize, guess: f64, tolerance: f64| {
                 let (start, planes) = match whole {
-                    true => swing(40, 0.3, 0.0),
-                    false => half_swing(40, 0.3),
+                    true => swing(40, guess, 0.0),
+                    false => half_swing(40, guess),
                 };
                 let mut options = tight().with_phase(whole.then_some(0));
+                options.search.force_tolerance = tolerance;
                 options.search.maximum_nodes = nodes;
                 let mut seen = Vec::new();
                 let watch = |sample: &RingAmplitudeSample| seen.push(sample.amplitude);
@@ -635,17 +641,24 @@ mod tests {
                     seen,
                 )
             };
+            let run = |action: &RingAction, nodes: usize| {
+                search(action, nodes, 0.3, tight().search.force_tolerance)
+            };
             let (exact, planes, seen) = run(&free, 1024);
             assert_eq!(seen.len(), planes);
             let (kept, before, _) = run(&action, 0);
             assert_eq!(kept.search.ring, action);
             let (left, after, seen) = run(&action, 1024);
-            assert_eq!((left.search.ring, after), (free, before));
+            assert_eq!((&left.search.ring, after), (&free, before));
             assert_eq!(seen.len(), before + 1);
             assert_eq!(seen.last(), Some(&left.amplitude));
             assert!((left.amplitude / exact.amplitude - 1.0).abs() < 1e-8);
             assert!((kept.amplitude / exact.amplitude - 1.0).abs() > 1e-4);
             assert!(left.search.state.counts.steps > kept.search.state.counts.steps);
+            // From a guess above the orbit.
+            let (left, ..) = search(&action, 1024, 8.0, 1e-3);
+            assert_eq!(left.search.ring, free);
+            assert!((left.amplitude / exact.amplitude - 1.0).abs() < 1e-3);
         }
     }
 

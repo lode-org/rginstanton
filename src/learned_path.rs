@@ -277,12 +277,10 @@ where
         });
     }
     found.state.counts = state.counts;
-    if status != PathSearchStatus::Converged {
-        // The curvature of the model may lead there where its values do not.
-        found.leave_reference(constraints, Vec::new(), surface, &limits, observe)?;
-        found.state.counts.evaluations = surface.evaluations() - before[0];
-        found.state.counts.batches = surface.batches() - before[1];
-    }
+    // The curvature of the model may lead there where its values do not.
+    found.leave_reference(constraints, Vec::new(), surface, &limits, observe)?;
+    found.state.counts.evaluations = surface.evaluations() - before[0];
+    found.state.counts.batches = surface.batches() - before[1];
     Ok(found)
 }
 
