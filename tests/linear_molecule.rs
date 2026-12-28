@@ -348,6 +348,56 @@ fn bent_rate(on: Transfer) -> RingRate {
         .unwrap()
 }
 
+/// A path that meets the tolerance from the start has its soft bend off the
+/// minimum as well, and the way there can be longer than one step.
+#[test]
+fn a_path_within_the_tolerance_still_finds_the_bottom_of_its_bend() {
+    let on = Transfer {
+        bend: 0.2,
+        angle: 0.02,
+        noise: 0.0,
+        seed: 0,
+    };
+    let case = Case::new(&on);
+    let kind = ReferenceDiscretization::default();
+    let free = Array2::zeros((9, 9));
+    let ring = RingAction::new(free.view(), kind, DURATION, 40, RingClosure::Reflected).unwrap();
+    let bow = 1.3 * (0.5 * on.angle).tan();
+    let bent = |by: f64| -> Vec<_> {
+        let at = times(&ring).into_iter().map(|t| bounce(2.9 * t));
+        at.map(|q| case.at(q, bow + by)).collect()
+    };
+    let held = planes(&case.motion, &bent(0.0), false);
+    let search = |start: &[Array1<f64>], tolerance: f64, step: f64| {
+        let options = RingSearchOptions::default()
+            .with_force_tolerance(tolerance)
+            .with_maximum_step(step);
+        let surface = &case.surface;
+        let found = optimize_ring(&ring, start, held.as_ref(), surface, &options, |_| ()).unwrap();
+        assert!(found.converged(), "{:?}", found.status);
+        found.state
+    };
+    let orbit = search(&bent(0.0), 1e-10, 0.1).path;
+    let off = |path: &[Array1<f64>]| {
+        let apart = path.iter().zip(&orbit).map(|(q, at)| {
+            let apart = q - at;
+            apart.dot(&apart).sqrt()
+        });
+        apart.fold(0.0, f64::max)
+    };
+    let shifted: Vec<_> = orbit
+        .iter()
+        .zip(bent(0.002).iter().zip(&bent(0.0)))
+        .map(|(q, (to, from))| q + to - from)
+        .collect();
+    assert!(off(&shifted) > 1e-3);
+    for step in [0.1, 8e-4] {
+        let found = search(&shifted, 1e-2, step);
+        let left = off(&found.path);
+        assert!(left < 1e-5, "{step}: {left} {:?}", found.counts);
+    }
+}
+
 /// A search that ends at its tolerance leaves the soft bend off its minimum,
 /// which moves the rate to one side.
 #[test]
