@@ -23,11 +23,22 @@ Its version is 0.10.0 and not 0.9.2, because `log_rate` of `RingRate` and `ArcRa
 - `thermal_instanton_start` has a start near the crossover temperature. It returned the error "Thermal period is too short for this harmonic-cut branch" there, because no motion that comes near the minimum has such a period. The start is now a small oscillation about the saddle, where the geodesic gives none and the temperature is above a third of the crossover temperature.
   - On 453 model valleys at 1.02 to 3 times the crossover period, 2059 of 2350 runs that ended in an error now lead to an orbit with one unstable direction. The starts that worked before are the same.
   - Where no small orbit exists, as in most valleys that bend strongly just below the crossover temperature, it is still an error, which says so.
-- `optimize_ring` goes on without the harmonic reference when that has a curvature, on a reflected ring without constraints. A reference with a curvature along the motion moves the ring off the orbit, and the rate of such a ring could miss its own `log_rate_error`. In a double well whose other well is hardly deeper `ln k` was -26.307 ± 0.021, where the converged value is -26.105.
+- The searches for a ring go on without the harmonic reference when that has a curvature: `optimize_ring`, `optimize_learned_ring` and `optimize_ring_amplitude`. A reference with a curvature along the motion moves the ring off the orbit, and the rate of such a ring could miss its own `log_rate_error`. In a double well whose other well is hardly deeper `ln k` was -26.307 ± 0.021, where the converged value is -26.105.
   - `RingSearch::ring` is then the ring without the reference, and the rate takes this ring. `RingSearchOptions::maximum_nodes` of 0 keeps the given ring. A search that finds no orbit without the reference keeps it as well.
   - On 3000 bent model wells with the curvature of the well as the reference, 27 of 2984 rates missed their converged value by more than their error, and none does now. The median distance fell from 3.2e-3 to 1.8e-4 and the median error from 3.4e-2 to 7.1e-3. On 2000 tilted double wells with one or two starts each, about half of them without a reference, 116 of 2000 rates missed it and none of 2082 does now.
   - It takes a median of 96 evaluations and 64 Hessians on top of 128 and 96. A ring with a zero matrix as the reference has the same numbers and calls as before, and is the better choice from the start.
-  - `optimize_learned_ring` and a search with constraints keep the reference. Give them a zero matrix.
+  - A search with constraints goes on when its path is stationary without their force. A path that they hold away from a stationary one keeps the reference, and so does a ring that ends on an image of its start: these have no rate.
+  - `optimize_ring_amplitude` goes on without the plane of the amplitude, and the selected sample is then the path without the reference. The rate takes `RingSearch::ring` of this sample.
+  - `optimize_learned_ring` goes on with the curvature of the model alone where its values lead nowhere without the reference.
+  - Rates that missed their converged value by more than their error, on wells of the same two kinds:
+
+    | Search | Bent wells before | now | Double wells before | now |
+    |---|---|---|---|---|
+    | Periodic ring, one constraint for its phase | 5 of 410 | 0 of 461 | 23 of 641 | 0 of 686 |
+    | `optimize_learned_ring`, a model 5 % off that learns nothing | 5 of 410 | 0 of 458 | 13 of 367 | 2 of 394 |
+    | `optimize_ring_amplitude` | 26 of 408 | 0 of 412 | 8 of 961 | 0 of 961 |
+
+    The two that are left found no orbit without the reference, so they keep it. Both reach the converged value with a model that learns.
 - `optimize_ring` tries once more by itself with more nodes when the links of a reflected ring without constraints are too long. It takes as many nodes as the fastest vibration along the path needs, and at most `RingSearchOptions::maximum_nodes`, 1024 by default. With 0 there is no second try.
   - `RingSearch` has the new field `ring`, the ring of the path that was found. Give this ring to `MetastableWell::ring_rate`: the ring of the caller has too few nodes after a second try, and the rate refuses it.
   - It does so when the search stops at a singular step or at its limit of iterations while the links are too long for this vibration, and when it converges on a path that is no orbit and has no rate. The check of the path takes no evaluation.

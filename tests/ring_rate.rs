@@ -4,10 +4,11 @@ use std::f64::consts::PI;
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, array, s};
 use rginstanton::{
-    ArcQuadrature, ArcRate, ArcSearchOptions, ArcTailAction, MassMetric, MetastableWell,
-    PathConstraints, PathSurface, PointSurface, PotentialEvaluation, ReferenceDiscretization,
-    RigidMotion, RingAction, RingClosure, RingRate, RingSearch, RingSearchOptions, RingState,
-    SaddleError, StationaryPoint, WeightedSurface, optimize_arc, optimize_ring, reflect_outgoing,
+    ArcQuadrature, ArcRate, ArcSearchOptions, ArcTailAction, LearnedPathOptions, LearnedSurface,
+    MassMetric, MetastableWell, ModelledSurface, PathConstraints, PathSurface, PointSurface,
+    PotentialEvaluation, ReferenceDiscretization, RigidMotion, RingAction, RingClosure, RingRate,
+    RingSearch, RingSearchOptions, RingState, SaddleError, StationaryPoint, WeightedSurface,
+    optimize_arc, optimize_learned_ring, optimize_ring, reflect_outgoing,
 };
 
 #[path = "common/molecule.rs"]
@@ -462,6 +463,18 @@ impl PathSurface for Uneven {
     }
 }
 
+/// A model of [`Uneven`] that learns nothing.
+impl LearnedSurface for Uneven {
+    fn learn(
+        &self,
+        _: ArrayView2<'_, f64>,
+        _: &[(f64, Array1<f64>)],
+        _: ArrayView2<'_, f64>,
+    ) -> Result<(), SaddleError> {
+        Ok(())
+    }
+}
+
 /// The curvature of the well moves the ring off the orbit where that dwells
 /// beyond the barrier, and the rate then misses its own error by up to ten
 /// times. The values are those of 512 nodes without a reference.
@@ -490,6 +503,31 @@ fn a_search_around_the_curvature_of_the_well_ends_on_the_orbit() {
         let error = (left.log_rate - converged).abs();
         assert!(error < 5e-4 && error < left.log_rate_error, "{left:?}");
         assert!(left.log_rate_error < 0.01, "{left:?}");
+
+        let whole = RingAction::new(curvature, kind, 10.0, 128, RingClosure::Periodic).unwrap();
+        let start: Vec<_> = times(&whole)
+            .iter()
+            .map(|t| pulse(*t, [0.9, 1.8]))
+            .collect();
+        let phase = planes(&RigidMotion::Held, &start, true);
+        let options = options.with_force_tolerance(1e-9);
+        let held = optimize_ring(&whole, &start, phase.as_ref(), &surface, &options, |_| ());
+        let options = LearnedPathOptions::new(options);
+        let learned = |tilt: f64| {
+            let model = Uneven(tilt);
+            let modelled = ModelledSurface::new(&surface, &model);
+            optimize_learned_ring(&ring, &start[64..], None, &modelled, &options, |_| ())
+        };
+        let mut found = vec![held.unwrap(), learned(1.2 * tilt).unwrap()];
+        if tilt == 0.01 {
+            // The values of this model lead nowhere once the reference is gone.
+            found.push(learned(-0.1).unwrap());
+        }
+        for found in found {
+            assert!(found.converged(), "{:?}", found.status);
+            let same = rate(&found.ring, &found.state).log_rate;
+            assert!((same - left.log_rate).abs() < 1e-6, "{same} {left:?}");
+        }
     }
 }
 

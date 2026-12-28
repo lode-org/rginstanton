@@ -214,7 +214,7 @@ where
     let (mut search, first) =
         arc_search::Search::begin(action, constraints, surface, limits, start)?;
     search.strict = true;
-    let learner = Learner::new(search, surface, options, before);
+    let mut learner = Learner::new(search, surface, options, before);
     let (state, status) = learner.finish(first, options.search.maximum_iterations, observe)?;
     Ok(ArcSearch { state, status })
 }
@@ -224,14 +224,16 @@ where
 ///
 /// [`RingSearchOptions::refine_above`] belongs to a search without proposals
 /// and is refused. There is no second try with more nodes when the links are too
-/// long.
+/// long. The search leaves a reference as that one does, and the rate takes
+/// [`RingSearch::ring`]. Where the model leads nowhere without the reference,
+/// this part goes on with the curvature of the model alone.
 pub fn optimize_learned_ring<S, M>(
     action: &RingAction,
     initial: &[Array1<f64>],
     constraints: Option<&PathConstraints>,
     surface: &ModelledSurface<'_, S, M>,
     options: &LearnedPathOptions<RingSearchOptions>,
-    observe: impl FnMut(&RingState),
+    mut observe: impl FnMut(&RingState),
 ) -> Result<RingSearch, SaddleError>
 where
     S: PointSurface + ?Sized,
@@ -248,13 +250,38 @@ where
     let before = [surface.evaluations(), surface.batches()];
     let (search, first) =
         ring_search::Search::begin(action, constraints, surface, options.search, initial)?;
-    let learner = Learner::new(search, surface, options, before);
-    let (state, status) = learner.finish(first, options.search.maximum_iterations, observe)?;
-    Ok(RingSearch {
+    let limit = options.search.maximum_iterations;
+    let (state, status) =
+        Learner::new(search, surface, options, before).finish(first, limit, &mut observe)?;
+    let mut found = RingSearch {
         ring: action.clone(),
         state,
         status,
-    })
+    };
+    if !found.may_leave_reference(initial, &options.search) {
+        return Ok(found);
+    }
+    let ring = action.without_reference()?;
+    let limits = options.search.with_full_stationarity(true);
+    let (search, first) = ring_search::Search::resume(&ring, constraints, surface, limits, &found)?;
+    let mut learner = Learner::new(search, surface, options, before);
+    let (mut state, status) = learner.finish(first, limit, &mut observe)?;
+    if status == PathSearchStatus::Converged {
+        learner.search.look_along(&mut state)?;
+    }
+    if learner.search.improves(&found, &state, &status)? {
+        return Ok(RingSearch {
+            ring,
+            state,
+            status,
+        });
+    }
+    found.state.counts = state.counts;
+    // The curvature of the model may lead there where its values do not.
+    found.leave_reference(constraints, Vec::new(), surface, &limits, observe)?;
+    found.state.counts.evaluations = surface.evaluations() - before[0];
+    found.state.counts.batches = surface.batches() - before[1];
+    Ok(found)
 }
 
 /// Where a search on the model ended.
@@ -465,7 +492,7 @@ where
     }
 
     fn finish(
-        mut self,
+        &mut self,
         mut first: T::State,
         limit: usize,
         observe: impl FnMut(&T::State),
