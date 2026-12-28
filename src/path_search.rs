@@ -5,7 +5,7 @@
 //! [`optimize_arc`](crate::optimize_arc) and
 //! [`optimize_ring`](crate::optimize_ring) are such searches.
 
-use ndarray::{Array1, Array2, ArrayView2, s};
+use ndarray::{Array1, Array2, ArrayView2, Axis, s};
 
 use crate::PointSurface;
 use crate::checked;
@@ -81,6 +81,15 @@ impl PathConstraints {
         Self {
             normals: self.normals.slice(s![.., column..=column]).to_owned(),
             target: self.target.slice(s![column..=column]).to_owned(),
+        }
+    }
+
+    /// All conditions but `column`.
+    pub(crate) fn without(&self, column: usize) -> Self {
+        let others: Vec<_> = (0..self.target.len()).filter(|i| *i != column).collect();
+        Self {
+            normals: self.normals.select(Axis(1), &others),
+            target: self.target.select(Axis(0), &others),
         }
     }
 

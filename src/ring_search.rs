@@ -291,11 +291,13 @@ pub(crate) struct Search<'a, S: ?Sized> {
 /// that of the first try.
 ///
 /// A reference with a curvature along the motion moves the stationary path off
-/// the orbit, and the rate of such a path can miss its own error. The search of
-/// a reflected ring without constraints therefore goes on from the path it has
-/// found on the ring without a reference, which [`RingSearch::ring`] then is.
-/// That takes three or four more steps as a rule, and none on a ring whose
-/// reference is a zero matrix. When it finds no orbit the outcome stays.
+/// the orbit, and the rate of such a path can miss its own error. The search
+/// therefore goes on from the path it has found on the ring without a reference,
+/// which [`RingSearch::ring`] then is. That takes three or four more steps as a
+/// rule, and none on a ring whose reference is a zero matrix. When it finds no
+/// orbit the outcome stays. So it does for a path that constraints hold away
+/// from a stationary one, and on a ring that ends on an image of its start:
+/// these have no rate.
 ///
 /// The rate takes [`RingSearch::ring`] and not `action`. The counts are those of
 /// all tries, `observe` sees the states of all, and
@@ -347,41 +349,46 @@ pub fn optimize_ring<S: PathSurface + ?Sized>(
         state,
         status,
     };
-    let curved = found.ring.reference().curvature().iter().any(|k| *k != 0.0);
-    if alone
-        && curved
-        && options.maximum_nodes > 0
-        && found.converged()
-        && extent(&found.state.path) > AT_REST * extent(initial)
-    {
-        found.leave_reference(hessians, surface, options, observe)?;
+    if found.may_leave_reference(initial, options) {
+        let free = PathConstraints::none(found.ring.nodes() * found.ring.dimension());
+        let planes = if alone { &free } else { constraints };
+        let options = &options.with_full_stationarity(true);
+        found.leave_reference(planes, hessians, surface, options, observe)?;
     }
     Ok(found)
 }
 
 impl RingSearch {
+    /// Whether the search from `initial` goes on without the reference.
+    pub(crate) fn may_leave_reference(
+        &self,
+        initial: &[Array1<f64>],
+        options: &RingSearchOptions,
+    ) -> bool {
+        options.maximum_nodes > 0
+            && self.converged()
+            && self.state.residuals.force <= options.force_tolerance
+            && has_reference_to_leave(&self.ring)
+            && extent(&self.state.path) > AT_REST * extent(initial)
+    }
+
     /// Go on without the reference, from the converged path and the `hessians`
     /// of the last step to it.
-    fn leave_reference<S: PathSurface + ?Sized>(
+    pub(crate) fn leave_reference<S: PathSurface + ?Sized>(
         &mut self,
+        constraints: &PathConstraints,
         hessians: Vec<Array2<f64>>,
         surface: &S,
         options: &RingSearchOptions,
         observe: impl FnMut(&RingState),
     ) -> Result<(), SaddleError> {
         let ring = self.ring.without_reference()?;
-        let none = PathConstraints::none(ring.nodes() * ring.dimension());
-        let mut search = Search::new(&ring, &none, surface, *options, &self.state.path)?;
-        search.counts = self.state.counts;
+        let (mut search, first) = Search::resume(&ring, constraints, surface, *options, self)?;
         search.inherited = !hessians.is_empty();
         search.hessians = hessians;
-        let first = search.state(self.state.path.clone(), self.state.native.clone())?;
         let (mut state, status) = search.run(first, options.maximum_iterations, observe)?;
         state.counts = search.counts;
-        if status == PathSearchStatus::Converged
-            && extent(&state.path) > AT_REST * extent(&self.state.path)
-            && (search.hessians.is_empty() || !search.misses_orbit(&state)?)
-        {
+        if search.improves(self, &state, &status)? {
             *self = Self {
                 ring,
                 state,
@@ -392,6 +399,12 @@ impl RingSearch {
         }
         Ok(())
     }
+}
+
+/// Whether the ring has a rate that a curvature of its reference can spoil.
+pub(crate) fn has_reference_to_leave(ring: &RingAction) -> bool {
+    !matches!(ring.closure(), RingClosure::Image { .. })
+        && ring.reference().curvature().iter().any(|k| *k != 0.0)
 }
 
 /// Longest distance of a node from the first one.
@@ -439,6 +452,43 @@ impl<'a, S: PathSurface + ?Sized> Search<'a, S> {
         let mut search = Self::new(action, constraints, surface, options, initial)?;
         let state = search.measure(search.region.centre.clone())?;
         Ok((search, state))
+    }
+
+    /// A search on `action` from the path of `found`, and its first state.
+    pub(crate) fn resume(
+        action: &'a RingAction,
+        constraints: &'a PathConstraints,
+        surface: &'a S,
+        options: RingSearchOptions,
+        found: &RingSearch,
+    ) -> Result<(Self, RingState), SaddleError> {
+        let RingState { path, native, .. } = &found.state;
+        let mut search = Self::new(action, constraints, surface, options, path)?;
+        search.counts = found.state.counts;
+        let state = search.state(path.clone(), native.clone())?;
+        Ok((search, state))
+    }
+
+    /// Take the search Hessians along the path of `state`.
+    pub(crate) fn look_along(&mut self, state: &mut RingState) -> Result<(), SaddleError> {
+        let points = self.action.points(&state.path)?;
+        self.hessians = hessians_at(self.surface, &points)?;
+        self.counts.search_hessians += points.len();
+        state.counts = self.counts;
+        Ok(())
+    }
+
+    /// Whether `state`, where this search has ended, is an orbit that can take
+    /// the place of `found`.
+    pub(crate) fn improves(
+        &self,
+        found: &RingSearch,
+        state: &RingState,
+        status: &PathSearchStatus,
+    ) -> Result<bool, SaddleError> {
+        Ok(*status == PathSearchStatus::Converged
+            && extent(&state.path) > AT_REST * extent(&found.state.path)
+            && (self.hessians.is_empty() || !self.misses_orbit(state)?))
     }
 
     fn new(
@@ -1310,6 +1360,32 @@ mod tests {
             assert!(held.converged() && held.ring == action);
             assert_eq!((&held.state.path, held.state.counts.steps), (path, 1));
         }
+    }
+
+    /// A path that its plane holds against a force is not stationary, and a
+    /// ring that ends on an image has no rate.
+    #[test]
+    fn a_path_without_a_rate_keeps_the_reference() {
+        let surface = Valley::new(cubic);
+        let kind = ReferenceDiscretization::default();
+        let action = ring(Some(kind), 60, RingClosure::Reflected);
+        let start = bounce(&action, 1.0);
+        let mut normal = Array2::zeros((120, 1));
+        normal[(0, 0)] = 1.0;
+        let plane = PathConstraints::new(normal, array![0.8]).unwrap();
+        let options = tight().with_full_stationarity(false);
+        let held = optimize_ring(&action, &start, Some(&plane), &surface, &options, |_| ());
+        let held = held.unwrap();
+        assert!(held.converged(), "{:?}", held.status);
+        assert!(held.state.residuals.force > 1e-3);
+        assert_eq!(held.ring, action);
+
+        let closure = RingClosure::Image {
+            twist: Array2::eye(2),
+            offset: array![2.0 * PI, 0.0],
+        };
+        assert!(!has_reference_to_leave(&ring(Some(kind), 60, closure)));
+        assert!(has_reference_to_leave(&action));
     }
 
     /// Neither part of the search takes a step, and there are no Hessians.
