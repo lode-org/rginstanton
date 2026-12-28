@@ -294,7 +294,7 @@ impl MetastableWell {
         let moving = &about.held;
         let action = ring.evaluate(path, native)?.action;
         let momenta = momenta(ring, &about.nodes);
-        let energy_spread = self.orbit_spread(ring, path, native, &momenta)?;
+        let energy_spread = self.orbit_spread(ring, path, native, Some(hessians), &momenta)?;
         let phase_speed = phase_speed(&momenta);
         let resting = self.resting(ring)?;
         let chain = moving.chain()?;
@@ -395,7 +395,7 @@ impl MetastableWell {
             ));
         }
         ring.evaluate(path, native)?;
-        self.orbit_spread(ring, path, native, &momenta(ring, &ring.ring(path)?))
+        self.orbit_spread(ring, path, native, None, &momenta(ring, &ring.ring(path)?))
     }
 
     /// The check for the momenta of [`momenta`].
@@ -404,13 +404,14 @@ impl MetastableWell {
         ring: &RingAction,
         path: &[Array1<f64>],
         native: &[PotentialEvaluation],
+        hessians: Option<&[Array2<f64>]>,
         momenta: &[[Array1<f64>; 2]],
     ) -> Result<f64, SaddleError> {
         let native = &native[..ring.nodes()];
         let potential: Vec<_> = native.iter().map(|at| at.energy).collect();
         let momenta = means(momenta, ring.nodes());
         let orbit = require_orbit(&potential, &momenta, self.minimum.energy);
-        refuse_wrong_forces(orbit, path, native)
+        refuse_wrong_forces(orbit, path, native, hessians)
     }
 
     /// The action of the ring collapsed to the minimum.

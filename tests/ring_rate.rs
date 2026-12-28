@@ -397,7 +397,7 @@ fn a_ring_that_its_mesh_holds_has_no_rate() {
         let (action, rate) = tilted_ring(32, shape);
         assert!((action - expected).abs() < 1e-3, "{action}");
         let error = rate.unwrap_err().to_string();
-        assert!(error.contains("use more links"), "{error}");
+        assert!(error.ends_with("use more links"), "{error}");
     }
     let found = [128, 256].map(|nodes| tilted_ring(nodes, [0.7, 1.2]).1.unwrap());
     let errors = found.each_ref().map(|rate| rate.mesh_log_rate + 26.897_11);
@@ -918,7 +918,7 @@ fn an_arc_that_its_mesh_holds_has_no_rate() {
     };
     for shape in [[1.6, 3.0], [1.8, 4.0]] {
         let error = rate(17, shape).unwrap_err().to_string();
-        assert!(error.contains("use more links"), "{error}");
+        assert!(error.ends_with("use more links"), "{error}");
     }
     let found = rate(129, [0.7, 1.2]).unwrap();
     assert!((found.log_rate + 26.897_11).abs() < 0.01);

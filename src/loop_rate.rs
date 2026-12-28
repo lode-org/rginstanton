@@ -459,7 +459,7 @@ impl ArcState {
             None => require_orbit(&potential, &momenta, 0.0),
             Some(_) => require_corrected_orbit(&potential, &momenta),
         };
-        let energy_spread = refuse_wrong_forces(orbit, &self.path, &self.native)?;
+        let energy_spread = refuse_wrong_forces(orbit, &self.path, &self.native, Some(&hessians))?;
         let normal = match phase {
             Some(phase) => phase.to_owned(),
             None => &velocity / velocity.dot(&velocity).sqrt(),

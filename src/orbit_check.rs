@@ -115,11 +115,15 @@ pub(crate) fn refuse_wrong_forces(
     orbit: Result<f64, SaddleError>,
     path: &[Array1<f64>],
     native: &[PotentialEvaluation],
+    hessians: Option<&[Array2<f64>]>,
 ) -> Result<f64, SaddleError> {
     let path: Vec<_> = path.iter().map(|node| node.view()).collect();
     let energies: Vec<_> = native.iter().map(|at| at.energy).collect();
     let gradients: Vec<_> = native.iter().map(|at| at.gradient.view()).collect();
-    match (orbit, wrong_force_scale(&path, &energies, &gradients)) {
+    match (
+        orbit,
+        wrong_force_scale(&path, &energies, &gradients, hessians),
+    ) {
         (Ok(_), Some(scale)) => Err(SaddleError::Invalid(mismatch(scale, "the path"))),
         (Err(SaddleError::Invalid(reason)), Some(scale)) => Err(SaddleError::Invalid(format!(
             "{reason}. If more links do not help, {}",
@@ -241,7 +245,7 @@ pub(crate) fn refuse_wrong_band_forces(band: &MeasuredBand) -> Result<(), Saddle
     let images: Vec<_> = band.positions.rows().into_iter().collect();
     let energies = band.energies.to_vec();
     let gradients: Vec<_> = band.gradients.rows().into_iter().collect();
-    let Some(scale) = wrong_force_scale(&images, &energies, &gradients) else {
+    let Some(scale) = wrong_force_scale(&images, &energies, &gradients, None) else {
         return Ok(());
     };
     let mut message = mismatch(scale, "the band");
@@ -261,18 +265,26 @@ pub(crate) fn refuse_wrong_band_forces(band: &MeasuredBand) -> Result<(), Saddle
 /// be off by a third of the difference of the two fits, and all of that range
 /// has to be outside. A path whose fit over the links does not track the energy
 /// passes. Where only the fit over every second link does not, the fit over the
-/// links decides alone.
+/// links decides alone. With the `hessians` at the nodes the work on a link has
+/// its next order as well, which long links need. Every second link then misses
+/// the energy by sixteen times as much, and a fifteenth of the difference is
+/// the error.
 fn wrong_force_scale(
     path: &[ArrayView1<'_, f64>],
     energies: &[f64],
     gradients: &[ArrayView1<'_, f64>],
+    hessians: Option<&[Array2<f64>]>,
 ) -> Option<f64> {
     let fit = |stride: usize| {
         let nodes: Vec<_> = (0..path.len()).step_by(stride).collect();
         let (mut place, mut work) = (vec![0.0], vec![0.0]);
         for (link, ends) in nodes.windows(2).enumerate() {
             let step = &path[ends[1]] - &path[ends[0]];
-            let gained = 0.5 * step.dot(&(&gradients[ends[0]] + &gradients[ends[1]]));
+            let mut gained = 0.5 * step.dot(&(&gradients[ends[0]] + &gradients[ends[1]]));
+            if let Some(hessians) = hessians {
+                let change = &hessians[ends[1]] - &hessians[ends[0]];
+                gained -= step.dot(&change.dot(&step)) / 12.0;
+            }
             place.push(place[link] + step.dot(&step).sqrt());
             work.push(work[link] + gained);
         }
@@ -296,7 +308,8 @@ fn wrong_force_scale(
         return None;
     }
     let (low, high) = if coarse_left <= LARGEST_FIT_LEFTOVER {
-        let error = (fine - coarse).abs() / 3.0;
+        let parts = if hessians.is_some() { 15.0 } else { 3.0 };
+        let error = (fine - coarse).abs() / parts;
         ((fine - error).min(coarse), (fine + error).max(coarse))
     } else {
         (fine, fine)
