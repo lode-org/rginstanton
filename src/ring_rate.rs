@@ -234,7 +234,9 @@ pub struct RingRate {
     /// tell how large the noise is, and the Hessians how far it moves the ring
     /// and the well. With exact forces it is nearly nothing. How a bend changes
     /// along itself is not known from one path, so for a bent molecule this
-    /// part has the right size only.
+    /// part has the right size only. For a system that is held in place it
+    /// leaves that change out, and is too small where a very soft vibration
+    /// decides the rate.
     ///
     /// It can be too small on a ring around a reference with a curvature along
     /// the motion, whose path lies far off the orbit. In a double well whose
