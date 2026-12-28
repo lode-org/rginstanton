@@ -438,6 +438,61 @@ fn a_ring_that_its_mesh_holds_gets_more_nodes() {
     }
 }
 
+/// `2 q^2 (1 - q)^2 - tilt q^2 (3 - 2 q)`: a well at 0 and one at 1 that is
+/// deeper by `tilt`, with a barrier of about 1 / 8 between them.
+struct Uneven(f64);
+
+impl PointSurface for Uneven {
+    fn eval(&self, x: ArrayView1<'_, f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let q = x[0];
+        let across = q * (1.0 - q);
+        let energy = 2.0 * across * across - self.0 * q * q * (3.0 - 2.0 * q);
+        let slope = 4.0 * across * (1.0 - 2.0 * q) - 6.0 * self.0 * across;
+        Ok((energy, array![slope]))
+    }
+}
+
+impl PathSurface for Uneven {
+    fn search_hessians(&self, x: ArrayView2<'_, f64>) -> Result<Vec<Array2<f64>>, SaddleError> {
+        let curvature = |q: f64| {
+            let across = q * (1.0 - q);
+            4.0 * (1.0 - 2.0 * q).powi(2) - 8.0 * across - 6.0 * self.0 * (1.0 - 2.0 * q)
+        };
+        Ok(x.iter().map(|x| array![[curvature(*x)]]).collect())
+    }
+}
+
+/// The curvature of the well moves the ring off the orbit where that dwells
+/// beyond the barrier, and the rate then misses its own error by up to ten
+/// times. The values are those of 512 nodes without a reference.
+#[test]
+fn a_search_around_the_curvature_of_the_well_ends_on_the_orbit() {
+    let kind = ReferenceDiscretization::default();
+    for (tilt, converged) in [(0.003, -26.320_90), (0.006, -26.105_22), (0.01, -25.682_22)] {
+        let surface = Uneven(tilt);
+        let well = stationary(array![0.0], &surface);
+        let curvature = well.hessian.view();
+        let ring = RingAction::new(curvature, kind, 10.0, 64, RingClosure::Reflected).unwrap();
+        let start: Vec<_> = times(&ring).iter().map(|t| pulse(*t, [0.9, 1.8])).collect();
+        let rate = |ring: &RingAction, state: &RingState| {
+            let bent = hessians(&state.path, &surface);
+            MetastableWell::new(well.clone(), RigidMotion::Held, 0.02)
+                .and_then(|well| well.ring_rate(ring, &state.path, &state.native, &bent))
+                .unwrap()
+        };
+        let kept = rate(&ring, &relaxed(&ring, &start, None, &surface));
+        assert!((kept.log_rate - converged).abs() > 1.5 * kept.log_rate_error);
+        let options = RingSearchOptions::default().with_force_tolerance(1e-11);
+        let found = optimize_ring(&ring, &start, None, &surface, &options, |_| ()).unwrap();
+        assert!(found.converged(), "{:?}", found.status);
+        assert_eq!(found.ring.nodes(), 64);
+        let left = rate(&found.ring, &found.state);
+        let error = (left.log_rate - converged).abs();
+        assert!(error < 5e-4 && error < left.log_rate_error, "{left:?}");
+        assert!(left.log_rate_error < 0.01, "{left:?}");
+    }
+}
+
 /// Forces 27.2 times too large make no orbit on any ring. The search tries once
 /// more, and the error then names the forces.
 #[test]

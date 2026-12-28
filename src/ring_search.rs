@@ -126,7 +126,8 @@ pub struct RingSearchOptions {
     pub hessian_step: f64,
     /// Most stored nodes of a second try, which a reflected ring without
     /// constraints gets when its links are too long for an orbit; see
-    /// [`optimize_ring`]. With zero there is no second try.
+    /// [`optimize_ring`]. With zero the search keeps the given ring: there is
+    /// no second try, and the reference stays.
     pub maximum_nodes: usize,
 }
 
@@ -235,7 +236,7 @@ pub struct RingState {
 #[non_exhaustive]
 pub struct RingSearch {
     /// The ring of `state`. It has more nodes than the given one when a second
-    /// try has converged.
+    /// try has converged, and no reference when the search has left it out.
     pub ring: RingAction,
     pub state: RingState,
     pub status: PathSearchStatus,
@@ -264,6 +265,9 @@ pub(crate) struct Search<'a, S: ?Sized> {
     pub(crate) counts: PathSearchCounts,
     /// The search Hessians at the points of the last step.
     hessians: Vec<Array2<f64>>,
+    /// Whether the next step takes these Hessians, which an earlier search has
+    /// left next to the first path.
+    inherited: bool,
     /// Whether the last step had no solution.
     unsolved: bool,
 }
@@ -283,9 +287,18 @@ pub(crate) struct Search<'a, S: ?Sized> {
 /// singular step or at its limit of iterations, and when it converges on a path
 /// that is no orbit ([`orbit_check`](crate::orbit_check)) and has no rate.
 /// The check needs no evaluation. When the second try converges,
-/// [`RingSearch::ring`] is the ring with more nodes, and the rate takes this
-/// ring and not `action`. Otherwise the outcome is that of the first try. The
-/// counts are those of both tries, `observe` sees the states of both, and
+/// [`RingSearch::ring`] is the ring with more nodes. Otherwise the outcome is
+/// that of the first try.
+///
+/// A reference with a curvature along the motion moves the stationary path off
+/// the orbit, and the rate of such a path can miss its own error. The search of
+/// a reflected ring without constraints therefore goes on from the path it has
+/// found on the ring without a reference, which [`RingSearch::ring`] then is.
+/// That takes three or four more steps as a rule, and none on a ring whose
+/// reference is a zero matrix. When it finds no orbit the outcome stays.
+///
+/// The rate takes [`RingSearch::ring`] and not `action`. The counts are those of
+/// all tries, `observe` sees the states of all, and
 /// [`RingSearchOptions::maximum_iterations`] holds for each.
 pub fn optimize_ring<S: PathSurface + ?Sized>(
     action: &RingAction,
@@ -306,35 +319,79 @@ pub fn optimize_ring<S: PathSurface + ?Sized>(
     } else {
         None
     };
+    let (mut ring, mut hessians) = (action.clone(), search.hessians);
     if let Some(nodes) = more.filter(|nodes| *nodes <= options.maximum_nodes) {
-        let ring = action.with_nodes(nodes)?;
+        let finer = action.with_nodes(nodes)?;
         let path = reflected_path_on(initial, nodes);
-        let none = PathConstraints::none(nodes * ring.dimension());
-        let (mut second, mut first) = Search::begin(&ring, &none, surface, *options, &path)?;
+        let none = PathConstraints::none(nodes * finer.dimension());
+        let (mut second, mut first) = Search::begin(&finer, &none, surface, *options, &path)?;
         second.counts.add(&state.counts);
         first.counts = second.counts;
         let (mut found, end) = second.run(first, options.maximum_iterations, &mut observe)?;
         let counts = second.counts;
         if end == PathSearchStatus::Converged {
             found.counts = counts;
-            return Ok(RingSearch {
-                ring,
-                state: found,
-                status: end,
-            });
-        }
-        state.counts = counts;
-        if let PathSearchStatus::Unresolved(reason) = &mut status {
-            reason.push_str(&format!(
-                ". A second try with {nodes} nodes did not converge: {end:?}"
-            ));
+            hessians = second.hessians;
+            (state, status, ring) = (found, end, finer);
+        } else {
+            state.counts = counts;
+            if let PathSearchStatus::Unresolved(reason) = &mut status {
+                reason.push_str(&format!(
+                    ". A second try with {nodes} nodes did not converge: {end:?}"
+                ));
+            }
         }
     }
-    Ok(RingSearch {
-        ring: action.clone(),
+    let mut found = RingSearch {
+        ring,
         state,
         status,
-    })
+    };
+    let curved = found.ring.reference().curvature().iter().any(|k| *k != 0.0);
+    if alone
+        && curved
+        && options.maximum_nodes > 0
+        && found.converged()
+        && extent(&found.state.path) > AT_REST * extent(initial)
+    {
+        found.leave_reference(hessians, surface, options, observe)?;
+    }
+    Ok(found)
+}
+
+impl RingSearch {
+    /// Go on without the reference, from the converged path and the `hessians`
+    /// of the last step to it.
+    fn leave_reference<S: PathSurface + ?Sized>(
+        &mut self,
+        hessians: Vec<Array2<f64>>,
+        surface: &S,
+        options: &RingSearchOptions,
+        observe: impl FnMut(&RingState),
+    ) -> Result<(), SaddleError> {
+        let ring = self.ring.without_reference()?;
+        let none = PathConstraints::none(ring.nodes() * ring.dimension());
+        let mut search = Search::new(&ring, &none, surface, *options, &self.state.path)?;
+        search.counts = self.state.counts;
+        search.inherited = !hessians.is_empty();
+        search.hessians = hessians;
+        let first = search.state(self.state.path.clone(), self.state.native.clone())?;
+        let (mut state, status) = search.run(first, options.maximum_iterations, observe)?;
+        state.counts = search.counts;
+        if status == PathSearchStatus::Converged
+            && extent(&state.path) > AT_REST * extent(&self.state.path)
+            && (search.hessians.is_empty() || !search.misses_orbit(&state)?)
+        {
+            *self = Self {
+                ring,
+                state,
+                status,
+            };
+        } else {
+            self.state.counts = search.counts;
+        }
+        Ok(())
+    }
 }
 
 /// Longest distance of a node from the first one.
@@ -379,6 +436,18 @@ impl<'a, S: PathSurface + ?Sized> Search<'a, S> {
         options: RingSearchOptions,
         initial: &[Array1<f64>],
     ) -> Result<(Self, RingState), SaddleError> {
+        let mut search = Self::new(action, constraints, surface, options, initial)?;
+        let state = search.measure(search.region.centre.clone())?;
+        Ok((search, state))
+    }
+
+    fn new(
+        action: &'a RingAction,
+        constraints: &'a PathConstraints,
+        surface: &'a S,
+        options: RingSearchOptions,
+        initial: &[Array1<f64>],
+    ) -> Result<Self, SaddleError> {
         options.require()?;
         let total = action.nodes() * action.dimension();
         if constraints.normals().nrows() != total {
@@ -397,24 +466,23 @@ impl<'a, S: PathSurface + ?Sized> Search<'a, S> {
         };
         let mut path = initial.to_vec();
         constraints.enforce(&mut path);
-        let mut search = Self {
+        Ok(Self {
             action,
             constraints,
             surface,
             options,
             free,
             region: TrustRegion {
-                centre: path.clone(),
+                centre: path,
                 radius: options.maximum_displacement,
             },
             error: None,
             trials: options.maximum_backtracks,
             counts: PathSearchCounts::default(),
             hessians: Vec::new(),
+            inherited: false,
             unsolved: false,
-        };
-        let state = search.measure(path)?;
-        Ok((search, state))
+        })
     }
 
     /// The same search from `measured` on a model of the surface, and its first
@@ -469,6 +537,15 @@ impl<'a, S: PathSurface + ?Sized> Search<'a, S> {
         let native = evaluate_points(self.surface, &points)?;
         self.counts.evaluations += points.len();
         self.counts.batches += 1;
+        self.state(path, native)
+    }
+
+    /// The state of `path` with the surface at its points.
+    fn state(
+        &self,
+        path: Vec<Array1<f64>>,
+        native: Vec<PotentialEvaluation>,
+    ) -> Result<RingState, SaddleError> {
         let mut evaluation = self.action.evaluate(&path, &native)?;
         self.correct(&path, &mut evaluation);
         Ok(RingState {
@@ -668,8 +745,10 @@ impl<S: PathSurface + ?Sized> Stepper for Search<'_, S> {
             return Ok(Err(PathSearchStatus::TrustBoundary));
         }
         let points = self.action.points(&state.path)?;
-        self.counts.search_hessians += points.len();
-        self.hessians = hessians_at(self.surface, &points)?;
+        if !std::mem::take(&mut self.inherited) {
+            self.counts.search_hessians += points.len();
+            self.hessians = hessians_at(self.surface, &points)?;
+        }
         let links = self.action.stored_links(&self.hessians)?;
         let planes = self.constraints.planes();
         let chain = match CyclicChain::new(&links, self.action.twist(), planes) {
@@ -874,6 +953,7 @@ mod tests {
     #[test]
     fn the_action_of_the_bounce_has_the_error_of_its_links() {
         let surface = Valley::new(cubic);
+        let given = tight().with_maximum_nodes(0);
         for (reference, coefficient) in [
             (None, -1.0 / 63.0),
             (
@@ -888,9 +968,9 @@ mod tests {
             for nodes in [100, 200] {
                 let action = ring(reference, nodes, RingClosure::Reflected);
                 let start = bounce(&action, 1.3);
-                let found =
-                    optimize_ring(&action, &start, None, &surface, &tight(), |_| ()).unwrap();
+                let found = optimize_ring(&action, &start, None, &surface, &given, |_| ()).unwrap();
                 assert!(found.converged(), "{:?}", found.status);
+                assert_eq!(found.ring, action);
                 assert!(found.state.residuals.force <= 1e-10);
                 let square = action.step().powi(2);
                 let error = found.state.evaluation.action - BOUNCE;
@@ -1151,6 +1231,8 @@ mod tests {
         assert!(found.converged(), "{:?}", found.status);
         let ring = &found.ring;
         assert_eq!((ring.nodes(), ring.duration()), (100, PERIOD));
+        // The path has come to rest, where the reference moves nothing.
+        assert!(extent(&found.state.path) < 1e-6);
         assert_eq!(ring.reference().curvature(), action.reference().curvature());
         assert_eq!((seen[0].0, seen[1].0), (20, 100));
         assert_eq!(seen[1].1.evaluations, 120);
@@ -1179,6 +1261,78 @@ mod tests {
             }
             status => panic!("{status:?}"),
         }
+    }
+
+    #[test]
+    fn a_search_goes_on_without_the_reference() {
+        let run = |action: &RingAction, options: &RingSearchOptions| {
+            let surface = Valley::new(cubic);
+            let start = bounce(action, 1.3);
+            let mut seen = Vec::new();
+            let watch = |state: &RingState| seen.push(state.counts);
+            let found = optimize_ring(action, &start, None, &surface, options, watch).unwrap();
+            assert!(found.converged(), "{:?}", found.status);
+            let used = surface.evaluations.load(Ordering::Relaxed);
+            assert_eq!(found.state.counts.evaluations, used);
+            assert_eq!(seen.last(), Some(&found.state.counts));
+            (found, seen)
+        };
+        let plain = ring(None, 60, RingClosure::Reflected);
+        let (free, alone) = run(&plain, &tight());
+        assert_eq!(alone.len(), free.state.counts.steps + 1);
+        for kind in [
+            ReferenceDiscretization::SymmetricResidual,
+            ReferenceDiscretization::FrequencyFittedKinetic,
+        ] {
+            let action = ring(Some(kind), 60, RingClosure::Reflected);
+            let (kept, first) = run(&action, &tight().with_maximum_nodes(0));
+            assert_eq!(kept.ring, action);
+            let (found, seen) = run(&action, &tight());
+            assert_eq!(
+                found.ring.reference().curvature(),
+                Array2::<f64>::zeros((2, 2))
+            );
+            assert!(separation(&found.state.path, &free.state.path) < 1e-9);
+            assert!(separation(&kept.state.path, &free.state.path) > 1e-3);
+            // It goes on with the values and the Hessians of the first part.
+            assert_eq!(seen[..first.len()], first);
+            assert_eq!(seen[first.len()], kept.state.counts);
+            let (before, after) = (kept.state.counts, found.state.counts);
+            let steps = after.steps - before.steps;
+            assert!((1..5).contains(&steps), "{steps}");
+            let hessians = after.search_hessians - before.search_hessians;
+            assert_eq!(hessians, 60 * (steps - 1));
+            // One step does not lead to the orbit, and the first part stands.
+            let surface = Valley::new(cubic);
+            let once = tight().with_maximum_iterations(1);
+            let path = &kept.state.path;
+            let held = optimize_ring(&action, path, None, &surface, &once, |_| ()).unwrap();
+            assert!(held.converged() && held.ring == action);
+            assert_eq!((&held.state.path, held.state.counts.steps), (path, 1));
+        }
+    }
+
+    /// Neither part of the search takes a step, and there are no Hessians.
+    #[test]
+    fn a_path_at_rest_on_both_rings_needs_no_hessians() {
+        let surface = Valley::new(cubic);
+        let plain = ring(None, 60, RingClosure::Reflected);
+        let start = bounce(&plain, 1.3);
+        let orbit = optimize_ring(&plain, &start, None, &surface, &tight(), |_| ()).unwrap();
+        let action = RingAction::new(
+            array![[1e-9, 0.0], [0.0, 1e-9]].view(),
+            ReferenceDiscretization::default(),
+            PERIOD,
+            60,
+            RingClosure::Reflected,
+        )
+        .unwrap();
+        let loose = tight().with_force_tolerance(1e-6);
+        let path = &orbit.state.path;
+        let found = optimize_ring(&action, path, None, &surface, &loose, |_| ()).unwrap();
+        assert!(found.converged() && found.ring == plain);
+        assert_eq!(&found.state.path, path);
+        assert_eq!(found.state.counts.search_hessians, 0);
     }
 
     /// The new nodes lie on the same curve, and the same nodes come back.

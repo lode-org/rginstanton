@@ -343,9 +343,12 @@ impl Ring {
         }
     }
 
+    /// The path on the surface around the reference, which the search on a model
+    /// keeps.
     fn direct(&self, saddle: &Saddle) -> RingSearch {
         let surface = weighted(saddle, saddle);
-        let (planes, options) = (self.phase.as_ref(), &self.options);
+        let options = &self.options.with_maximum_nodes(0);
+        let planes = self.phase.as_ref();
         let found =
             optimize_ring(&self.action, &self.start, planes, &surface, options, |_| ()).unwrap();
         assert!(found.converged(), "{:?}", found.status);

@@ -187,6 +187,18 @@ impl RingAction {
         .with_energy_shift(self.energy_shift)
     }
 
+    /// The same ring without a harmonic reference.
+    pub(crate) fn without_reference(&self) -> Result<Self, SaddleError> {
+        Self::new(
+            Array2::zeros(self.reference.curvature().dim()).view(),
+            self.reference.discretization(),
+            self.duration,
+            self.nodes,
+            self.closure.clone(),
+        )?
+        .with_energy_shift(self.energy_shift)
+    }
+
     /// Number of stored nodes.
     pub fn nodes(&self) -> usize {
         self.nodes
