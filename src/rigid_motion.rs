@@ -21,6 +21,11 @@
 //! Orientations are counted as if no two atoms were equal, so symmetry
 //! numbers are left to the caller.
 //!
+//! No search puts the atoms of a linear molecule exactly on a line, and a third
+//! rotation would then take the place of one of its bends. The rates tell the
+//! two from their Hessians: a turn about the axis is as stiff as a bend in a
+//! linear molecule and costs nothing in a bent one.
+//!
 //! # Examples
 //!
 //! ```
@@ -50,6 +55,26 @@ use crate::mass_metric::MassMetric;
 /// A generator that is shorter than this part of the size of a body is the
 /// rotation of a line about itself.
 const ROTATION_TOLERANCE: f64 = 1e-10;
+
+/// The largest stiffness against a turn, in units of that against the bend, of
+/// a body that is bent. It is a third where the line stops being stable.
+const TURNS: f64 = 0.2;
+
+/// The smallest one of a body that is a line. Its inverse is the largest.
+const BENDS: f64 = 0.7;
+
+/// Part of the stiffness of the single atoms that a bend has at least. The
+/// atoms of a bent saddle can cancel each other.
+const STIFFNESS: f64 = 0.1;
+
+/// How the atoms of all nodes of a path lie.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Shape {
+    /// On one line, up to the forces that are left. It turns about two axes.
+    Line,
+    /// It turns about three axes, unless it is a line up to rounding.
+    Bent,
+}
 
 /// Motions of a system that change none of its energies.
 #[derive(Debug, Clone, Default)]
@@ -85,7 +110,21 @@ pub struct RigidOrbit {
 impl RigidMotion {
     /// The orbit of a path with the mass-weighted nodes `path`. A single
     /// geometry is a path of one node.
+    ///
+    /// A molecule turns about three axes here as soon as an atom is off the
+    /// common line by more than rounding. A linear molecule from a search is,
+    /// by the forces that are left on it. The rates therefore ask its Hessians
+    /// whether it is linear.
     pub fn orbit(&self, path: &[Array1<f64>]) -> Result<RigidOrbit, SaddleError> {
+        self.orbit_as(path, Shape::Bent)
+    }
+
+    /// The orbit of a path with the shape from [`Self::shape`].
+    pub(crate) fn orbit_as(
+        &self,
+        path: &[Array1<f64>],
+        shape: Shape,
+    ) -> Result<RigidOrbit, SaddleError> {
         let (metric, turns) = match self {
             Self::Held => {
                 let coordinates = path.iter().map(|q| q.len()).sum();
@@ -98,22 +137,12 @@ impl RigidMotion {
             Self::Translation(metric) => (metric, false),
             Self::Molecule(metric) => (metric, true),
         };
-        let d = metric.len();
-        if d % 3 != 0 || path.is_empty() || path.iter().any(|q| q.len() != d) {
-            return Err(SaddleError::Shape(format!(
-                "a body of {d} masses needs three coordinates per atom in every node"
-            )));
-        }
-        if path.iter().flatten().any(|v| !v.is_finite()) {
-            return Err(SaddleError::NonFinite("nodes of a rigid body"));
-        }
-        // The nodes move together, as one body of all their atoms.
-        let atoms = path.len() * d / 3;
-        let roots = metric.sqrt_vector();
-        let repeated: Array1<f64> = path.iter().flat_map(|_| roots.iter().copied()).collect();
-        let metric = MassMetric::from_square_roots(repeated.view())?;
-        check_atom_masses(&metric, atoms)?;
-        let body: Array1<f64> = path.iter().flatten().copied().collect();
+        let Body {
+            repeated,
+            metric,
+            coordinates: body,
+        } = Body::new(metric, path)?;
+        let atoms = body.len() / 3;
         let mut generators: Vec<Array1<f64>> = (0..3)
             .map(|axis| {
                 Array1::from_shape_fn(
@@ -127,10 +156,12 @@ impl RigidMotion {
         let mut log_volume = 0.0;
         let mut log_volume_gradient = Array1::zeros(body.len());
         if turns {
-            let centre = centre_of_mass(body.view(), &metric, atoms)?;
-            // Centring a body rounds it by its distance from the origin.
-            let rounding = 64.0 * f64::EPSILON * body.dot(&body).sqrt();
-            let rotations = rotations(&center(body.view(), &metric, centre), rounding)?;
+            let (centred, rounding) = centred(&body, &metric, atoms)?;
+            let mut rotations = rotations(&centred, rounding)?;
+            if shape == Shape::Line && rotations.len() == 3 {
+                // The first one has the smallest moment of inertia.
+                rotations.remove(0);
+            }
             // The orientations of a body are the rotations, those of a line
             // the points of a sphere.
             log_volume += match rotations.len() {
@@ -156,6 +187,101 @@ impl RigidMotion {
             log_volume_gradient,
         })
     }
+
+    /// Whether the atoms of all nodes of `path` lie on one line, up to the
+    /// forces that are left on them. `stiffness` applies the second derivatives
+    /// of the energy or of the action, in any unit, and `what` names the path.
+    ///
+    /// About its own line a molecule turns by a small move of its atoms across
+    /// the line. That costs nothing at a bent minimum, and in a linear molecule
+    /// as much as to move them by the same in the plane of the bend. With the
+    /// energy `a r^2 / 2 + b r^4 / 4` of the distance `r` from the line the two
+    /// have the curvatures `a + b r^2` and `a + 3 b r^2`. Their ratio does not
+    /// depend on how far the forces left have moved the atoms, so noise in the
+    /// forces does not change the answer.
+    pub(crate) fn shape(
+        &self,
+        path: &[Array1<f64>],
+        stiffness: impl Fn(&Array1<f64>) -> Array1<f64>,
+        what: &str,
+    ) -> Result<Shape, SaddleError> {
+        let Self::Molecule(metric) = self else {
+            return Ok(Shape::Bent);
+        };
+        let body = Body::new(metric, path)?;
+        let atoms = body.coordinates.len() / 3;
+        let (centred, rounding) = centred(&body.coordinates, &body.metric, atoms)?;
+        let rotations = rotations(&centred, rounding)?;
+        let [[axis, turn], _, _] = rotations.as_slice() else {
+            return Ok(Shape::Line);
+        };
+        // A quarter turn about the axis takes the offsets from the line to
+        // minus these.
+        let bend = -about(axis.view(), turn);
+        let turned = turn.dot(&stiffness(turn));
+        // By the atoms of the molecule, over all nodes: the springs between
+        // the nodes then add to each of them.
+        let mut bends = vec![0.0; metric.len() / 3];
+        let pull = stiffness(&bend);
+        for (i, (v, pull)) in bend.iter().zip(&pull).enumerate() {
+            bends[i % metric.len() / 3] += v * pull;
+        }
+        let single: f64 = bends.iter().map(|v| v.abs()).sum();
+        let bent = bends.iter().sum::<f64>().max(STIFFNESS * single);
+        if turned.abs() <= TURNS * bent {
+            return Ok(Shape::Bent);
+        }
+        let ratio = turned / bent;
+        if (BENDS..=BENDS.recip()).contains(&ratio) {
+            return Ok(Shape::Line);
+        }
+        Err(SaddleError::Invalid(format!(
+            "it is open whether the molecule of {what} is linear, and so how many rotations it has: a turn about its axis is {ratio:.2} times as stiff as its bend, where a linear molecule has 1 and a bent one 0. Relax it further, or put its atoms on one line if it is linear"
+        )))
+    }
+}
+
+/// All nodes of a path as one body.
+struct Body {
+    /// Square roots of the masses of all coordinates.
+    repeated: Array1<f64>,
+    metric: MassMetric,
+    coordinates: Array1<f64>,
+}
+
+impl Body {
+    fn new(metric: &MassMetric, path: &[Array1<f64>]) -> Result<Self, SaddleError> {
+        let d = metric.len();
+        if d % 3 != 0 || path.is_empty() || path.iter().any(|q| q.len() != d) {
+            return Err(SaddleError::Shape(format!(
+                "a body of {d} masses needs three coordinates per atom in every node"
+            )));
+        }
+        if path.iter().flatten().any(|v| !v.is_finite()) {
+            return Err(SaddleError::NonFinite("nodes of a rigid body"));
+        }
+        let roots = metric.sqrt_vector();
+        let repeated: Array1<f64> = path.iter().flat_map(|_| roots.iter().copied()).collect();
+        let metric = MassMetric::from_square_roots(repeated.view())?;
+        check_atom_masses(&metric, path.len() * d / 3)?;
+        Ok(Self {
+            repeated,
+            metric,
+            coordinates: path.iter().flatten().copied().collect(),
+        })
+    }
+}
+
+/// A body about its centre of mass, and how much that rounds it, by its
+/// distance from the origin.
+fn centred(
+    body: &Array1<f64>,
+    metric: &MassMetric,
+    atoms: usize,
+) -> Result<(Array1<f64>, f64), SaddleError> {
+    let centre = centre_of_mass(body.view(), metric, atoms)?;
+    let rounding = 64.0 * f64::EPSILON * body.dot(body).sqrt();
+    Ok((center(body.view(), metric, centre), rounding))
 }
 
 /// `axis x p` for the three coordinates `p` of every atom. With `q = sqrt(m) x`

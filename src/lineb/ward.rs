@@ -22,6 +22,12 @@ use crate::checked;
 use crate::error::SaddleError;
 use crate::minmode::PointSurface;
 
+/// A rotation that moves the atoms by less than this part of the largest one
+/// counts as internal. Its column from the gradient would have the noise of the
+/// forces over that short way, where a bend of the molecule must show its
+/// stiffness.
+const NEARLY_LINEAR: f64 = 1e-2;
+
 /// Centered finite-difference gradient stencil for directional Hessian columns.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WardStencil {
@@ -282,8 +288,9 @@ fn small_jacobi_svd(r: &Array2<f64>) -> (Array2<f64>, Vec<f64>, Array2<f64>) {
 /// Set `include_rotations = true` for a free molecule in vacuum (3 translations
 /// plus 2 or 3 rotations depending on linearity), or `false` when only
 /// translational invariance holds (e.g. a periodic cell or external orienting
-/// field). Refuses rank-deficient or coincident geometries rather than
-/// guessing a threshold.
+/// field). A nearly linear molecule has 2 as well, and the turn about its axis
+/// is an internal direction. Refuses rank-deficient or coincident geometries
+/// rather than guessing a threshold.
 pub fn ward_rigid_frame(
     cartesian: ArrayView1<f64>,
     gradient: ArrayView1<f64>,
@@ -375,7 +382,14 @@ pub fn ward_rigid_frame(
         ));
     }
     let tol = f64::EPSILON * (dof as f64) * sigma_all[0];
-    let rank = sigma_all.iter().take_while(|&&sv| sv > tol).count();
+    let independent = sigma_all.iter().take_while(|&&sv| sv > tol).count();
+    let turns = t_mat.columns().into_iter().skip(3);
+    let size = turns.map(|turn| turn.dot(&turn).sqrt()).fold(0.0, f64::max);
+    let rank = if independent == 6 && sigma_all[5] < NEARLY_LINEAR * size {
+        5
+    } else {
+        independent
+    };
     if include_rotations && atoms >= 2 {
         if rank != 5 && rank != 6 {
             return Err(SaddleError::Invalid(
@@ -406,7 +420,7 @@ pub fn ward_rigid_frame(
     for row in 0..dof {
         for col in 0..n_gen {
             let mut recon = 0.0;
-            for k in 0..rank {
+            for k in 0..independent {
                 recon += u_head[(row, k)] * sigma_all[k] * z_mat[(col, k)];
             }
             let diff = t_mat[(row, col)] - recon;
@@ -983,6 +997,22 @@ mod tests {
         assert_eq!(wh_lin.rigid_rank, 5);
         assert_eq!(lin_mol.calls.load(Ordering::Relaxed), 16); // 4 internal * 4
         assert!(frob(&(&wh_lin.cartesian - &h_lin)) / frob(&h_lin) < 1.0e-11);
+
+        // The turn about the axis of a nearly linear one is no exact column.
+        let mut x_near = x_lin.clone();
+        x_near[4] += 1e-6;
+        let (g_near, h_near) = lin_mol.exact_grad_hess(x_near.view());
+        let wh_near = ward_cartesian_hessian(
+            &lin_mol,
+            &lin_masses,
+            x_near.view(),
+            Some(g_near.view()),
+            1.0e-2,
+            WardStencil::FivePointD5,
+        )
+        .unwrap();
+        assert_eq!(wh_near.rigid_rank, 5);
+        assert!(frob(&(&wh_near.cartesian - &h_near)) / frob(&h_near) < 1.0e-11);
 
         // Coincident geometry must be refused.
         let x_bad = Array1::zeros(9);

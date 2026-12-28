@@ -55,7 +55,7 @@ use crate::error::SaddleError;
 use crate::exact_eigh;
 use crate::gaussian_segment::{GaussianSegment, exact_segment, from_modes, symmetrized};
 use crate::path_search::{blocks, flat, norm};
-use crate::rigid_motion::RigidMotion;
+use crate::rigid_motion::{RigidMotion, Shape};
 
 /// The largest estimated error of the logarithm of a rate.
 ///
@@ -135,6 +135,9 @@ pub(crate) struct ContinuousLoop<'a> {
     /// Whether node `n - 1 - j` has the surface of node `j`, with equal steps.
     pub(crate) mirrored: bool,
     pub(crate) motion: &'a RigidMotion,
+    /// How the atoms of the path lie. It stays when the nodes move, which noise
+    /// in the forces does across the line of a linear molecule.
+    pub(crate) shape: Shape,
     pub(crate) reduced_planck: f64,
 }
 
@@ -336,7 +339,7 @@ impl ContinuousLoop<'_> {
     /// their orbit.
     fn planes(&self, velocity: &[Array1<f64>]) -> Result<(Array2<f64>, f64, f64), SaddleError> {
         let path: Vec<_> = self.nodes.iter().map(|at| at.position.clone()).collect();
-        let orbit = self.motion.orbit(&path)?;
+        let orbit = self.motion.orbit_as(&path, self.shape)?;
         let rigid = &orbit.directions;
         let mut along = flat(velocity);
         for _ in 0..2 {

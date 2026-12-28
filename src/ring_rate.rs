@@ -87,7 +87,7 @@ use crate::harmonic_reference::PotentialEvaluation;
 use crate::loop_rate::{FamilyLoop, log_family_rate};
 use crate::orbit_check::{refuse_wrong_forces, require_orbit};
 use crate::path_search::norm;
-use crate::rigid_motion::{RigidMotion, RigidOrbit};
+use crate::rigid_motion::{RigidMotion, RigidOrbit, Shape};
 use crate::ring::{RingAction, RingClosure, RingEvaluation};
 use crate::ring_fluctuations::{HeldLoop, RingFluctuations};
 use crate::segment_chain::{Inertia, require_reduced_planck};
@@ -101,6 +101,11 @@ pub struct StationaryPoint {
 }
 
 impl StationaryPoint {
+    fn shape(&self, motion: &RigidMotion, hessian: &Array2<f64>) -> Result<Shape, SaddleError> {
+        let path = from_ref(&self.position);
+        motion.shape(path, |v| hessian.dot(v), "a stationary point")
+    }
+
     /// Orthonormal directions across the rigid motions, one per column, the
     /// Hessian in them, and the orbit of these motions.
     pub(crate) fn inner(
@@ -117,7 +122,8 @@ impl StationaryPoint {
             return Err(SaddleError::NonFinite("stationary point"));
         }
         let hessian = symmetric_part(self.hessian.view(), "Hessian of a stationary point")?;
-        let orbit = motion.orbit(from_ref(&self.position))?;
+        let shape = self.shape(motion, &hessian)?;
+        let orbit = motion.orbit_as(from_ref(&self.position), shape)?;
         let rigid = &orbit.directions;
         if rigid.ncols() == d {
             return Err(SaddleError::Shape(
@@ -321,7 +327,7 @@ impl MetastableWell {
         let residual = |column: usize| norm(&residuals.column(column).to_owned()) / ring.step();
         let rigid = moving.planes.ncols() - 1;
         let mesh_log_rate = log_family_rate(&well, &family, self.reduced_planck, self.equivalent)?;
-        let orbit = self.continuous(ring, &about.nodes, native, hessians)?;
+        let orbit = self.continuous(ring, &about, native, hessians)?;
         let (weight, partition) = (orbit.weight()?, self.log_partition(ring.duration())?);
         Ok(RingRate {
             log_rate: weight.logarithm - partition + self.equivalent.ln(),
@@ -340,10 +346,11 @@ impl MetastableWell {
     fn continuous(
         &self,
         ring: &RingAction,
-        nodes: &[Array1<f64>],
+        about: &RingFluctuations,
         native: &[PotentialEvaluation],
         hessians: &[Array2<f64>],
     ) -> Result<ContinuousLoop<'_>, SaddleError> {
+        let nodes = &about.nodes;
         let hessians: Vec<_> = hessians
             .iter()
             .map(|hessian| symmetric_part(hessian.view(), "ring Hessian"))
@@ -364,6 +371,7 @@ impl MetastableWell {
             resting: None,
             mirrored: matches!(ring.closure(), RingClosure::Reflected),
             motion: &self.motion,
+            shape: about.held.shape,
             reduced_planck: self.reduced_planck,
         })
     }
@@ -441,13 +449,15 @@ impl MetastableWell {
         }
         let hessian = symmetric_part(minimum.hessian.view(), "Hessian of a well")?;
         let link = ring.reference().quadratic(hessian.view(), hessian.view())?;
+        let shape = minimum.shape(&self.motion, &hessian)?;
         let orbit = self
             .motion
-            .orbit(&vec![minimum.position.clone(); ring.links()])?;
+            .orbit_as(&vec![minimum.position.clone(); ring.links()], shape)?;
         Ok(HeldLoop {
             links: vec![link; ring.links()],
             planes: orbit.directions.clone(),
             orbit,
+            shape,
         })
     }
 }

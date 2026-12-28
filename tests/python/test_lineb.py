@@ -212,6 +212,52 @@ def test_molecule_on_a_fixed_surface_is_refused(adjacent: bool) -> None:
         )
 
 
+def collinear_transfer(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """A light atom between two others, on a line at rest."""
+    atoms = x.reshape(3, 3)
+    first, second = np.diff(atoms, axis=0)
+    a, b = np.linalg.norm(first), np.linalg.norm(second)
+    height = 1 / np.cosh((a - b) / 2) ** 2
+    slope = -height * np.tanh((a - b) / 2)
+    stretch = 3 * (a + b - 4)
+    cosine = first @ second / (a * b)
+    pull = (slope + stretch) * first / a - 0.6 * (second / b - cosine * first / a) / a
+    push = (stretch - slope) * second / b - 0.6 * (first / a - cosine * second / b) / b
+    energy = height + 1.5 * (a + b - 4) ** 2 + 0.6 * (1 - cosine)
+    return np.array([energy]), np.concatenate([-pull, pull - push, push]).reshape(1, 9)
+
+
+def test_a_linear_molecule_from_a_bent_start_has_two_rotations() -> None:
+    masses = np.array([1.0, 2.0, 1.0])
+    part = np.linspace(-1, 1, 15)
+    options = dict(hbar=0.2, molecular=True)
+
+    def hessian(x: np.ndarray) -> np.ndarray:
+        def slope(step: np.ndarray) -> np.ndarray:
+            ahead, behind = collinear_transfer(x + step)[1], collinear_transfer(x - step)[1]
+            return (ahead - behind)[0] / 2e-5
+
+        rows = np.array([slope(step) for step in 1e-5 * np.eye(9)])
+        return (rows + rows.T) / 2
+
+    def rate(bow: float) -> LinebResult:
+        positions = np.zeros((15, 9))
+        positions[:, 0], positions[:, 6] = -2, 2
+        positions[:, 3] = np.arccosh(0.4**-0.5) * part
+        positions[:, 4] = bow * (1 - part**2)
+        path = lineb_solve(
+            collinear_transfer, positions, masses, 0.4, 1e-5, 1e-5, max_steps=8000, **options
+        ).positions
+        hessians = np.array([hessian(x) for x in path])
+        return lineb_rate_from_hessians(
+            collinear_transfer, path, masses, 0.4, 32, hessians, **options
+        )
+
+    straight, bent = rate(0.0), rate(0.05)
+    assert straight.modes == bent.modes == 9 * 32 - 6
+    assert bent.log_rate_over_reactant == pytest.approx(straight.log_rate_over_reactant, abs=1e-3)
+
+
 def solve_pair(held=(0.0, 0.0, 0.0), sideways=(0.0, 0.0), noise=0.0, edge=np.inf, error=ValueError, **options):
     """The rate of a bond that stretches over a barrier along x. Springs hold
     its first atom, and its second one across the bond."""

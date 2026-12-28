@@ -304,7 +304,9 @@ fn hqtst_rate_observed<S: PointSurface>(
         gradients.row_mut(bead).assign(&gradient);
         blocks.push(block);
     }
-    let gauges = gauge_modes(&replicas.weighted, &path.masses)?;
+    let gauges = gauge_modes(&replicas.weighted, &path.masses, kappa, |bead, v| {
+        blocks[bead.min(beads - bead)].dot(v) + 2.0 * kappa * v
+    })?;
     let spectrum = deflated_log_abs_det(beads * dof, &gauges, kappa, |vector| {
         let mut out = Array1::zeros(vector.len());
         for bead in 0..beads {
@@ -331,6 +333,7 @@ fn hqtst_rate_observed<S: PointSurface>(
         block
     };
     let response = held_response(block, &gauges, &force);
+    let modes = beads * dof - gauges.len();
     let curvature = calls.load(Ordering::Relaxed) - distinct;
     let free = Replicas {
         positions: positions.view(),
@@ -343,7 +346,7 @@ fn hqtst_rate_observed<S: PointSurface>(
         path,
         &replicas,
         &energies,
-        (spectrum, response),
+        (spectrum, response, modes),
         None,
         free,
         RateWork {
@@ -710,9 +713,12 @@ fn interpolated_rate_on_supports<S: PointSurface>(
         gradients.row_mut(i).assign(&gradient);
         energies.push(energy);
     }
-    let gauges = gauge_modes(&replicas.weighted, &path.masses)?;
+    let gauges = gauge_modes(&replicas.weighted, &path.masses, kappa, |bead, v| {
+        blocks[bead].dot(v)
+    })?;
+    let modes = beads * dof - gauges.len();
     let force = replica_force(path, &replicas, kappa, |bead| gradients.row(bead))?;
-    let ring = ring_spectrum(&blocks, kappa, gauges, &force)?;
+    let (spectrum, response) = ring_spectrum(&blocks, kappa, gauges, &force)?;
     let calls = AtomicUsize::new(0);
     let counted = crate::lineb::Counted {
         surface,
@@ -730,7 +736,7 @@ fn interpolated_rate_on_supports<S: PointSurface>(
         path,
         &replicas,
         &energies,
-        ring,
+        (spectrum, response, modes),
         step,
         free,
         RateWork {
@@ -803,7 +809,7 @@ fn finish(
     path: &LinebPath<impl Sized>,
     replicas: &path::Replicas,
     energies: &[f64],
-    (spectrum, response): (FluctuationSpectrum, Option<f64>),
+    (spectrum, response, modes): (FluctuationSpectrum, Option<f64>, usize),
     image_hessian_displacement: Option<f64>,
     (free_motions, free_molecule): (FreeMotions, bool),
     work: RateWork,
@@ -815,7 +821,6 @@ fn finish(
     } = spectrum;
     let bead_action = bead_action(beads, energies, period, path.hbar)?;
     let line_action = (2.0 * path.action + path.energy * period) / path.hbar;
-    let modes = beads.len() - gauge_modes(beads, &path.masses)?.len();
     let log_rate = log_rate(beads, period, path.hbar, log_abs_det, modes, bead_action)?;
     let beta_n = period / (path.hbar * beads.nrows() as f64);
     let spring = spring_constant(period, path.hbar, beads.nrows())?;
@@ -977,13 +982,33 @@ fn difference_step(path: &LinebPath<impl Sized>) -> Result<f64, SaddleError> {
     Ok(length * f64::EPSILON.cbrt())
 }
 
-fn gauge_modes(beads: &Array2<f64>, masses: &Masses) -> Result<Vec<Array1<f64>>, SaddleError> {
+/// The directions in which the action of the ring is flat. `block` applies the
+/// second derivatives by one replica, with those of its two springs.
+fn gauge_modes(
+    beads: &Array2<f64>,
+    masses: &Masses,
+    kappa: f64,
+    block: impl Fn(usize, &ArrayView1<f64>) -> Array1<f64>,
+) -> Result<Vec<Array1<f64>>, SaddleError> {
     let mut modes = Vec::new();
     modes.push(velocity_mode(beads)?);
     if masses.atoms.is_some() {
         // The whole ring moves rigidly.
         let ring: Vec<_> = beads.rows().into_iter().map(|q| q.to_owned()).collect();
-        let orbit = RigidMotion::Molecule(masses.metric().clone()).orbit(&ring)?;
+        let (count, dof) = beads.dim();
+        let stiffness = |v: &Array1<f64>| {
+            let node = |bead: usize| v.slice(s![bead * dof..(bead + 1) * dof]);
+            let mut out = Array1::zeros(v.len());
+            for bead in 0..count {
+                let near = &node((bead + count - 1) % count) + &node((bead + 1) % count);
+                out.slice_mut(s![bead * dof..(bead + 1) * dof])
+                    .assign(&(block(bead, &node(bead)) - near * kappa));
+            }
+            out
+        };
+        let motion = RigidMotion::Molecule(masses.metric().clone());
+        let shape = motion.shape(&ring, stiffness, "the band")?;
+        let orbit = motion.orbit_as(&ring, shape)?;
         modes.extend(orbit.directions.columns().into_iter().map(|q| q.to_owned()));
     }
     Ok(orthonormalize(modes))
