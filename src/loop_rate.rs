@@ -50,7 +50,7 @@ use crate::gaussian_segment::{NormalModes, exact_segment, exceeds, frobenius, sy
 use crate::harmonic_reference::PotentialEvaluation;
 use crate::orbit_check::{refuse_wrong_forces, require_corrected_orbit, require_orbit};
 use crate::path_search::blocks;
-use crate::rigid_motion::RigidMotion;
+use crate::rigid_motion::{RigidMotion, Shape};
 use crate::segment_chain::Inertia;
 
 /// One loop of a family, at one value of the coordinates that are kept.
@@ -545,6 +545,7 @@ impl ArcState {
             resting: Some(action.well_curvature().view()),
             mirrored: false,
             motion: &RigidMotion::Held,
+            shape: Shape::Bent,
             reduced_planck: action.reduced_planck(),
         }
     }

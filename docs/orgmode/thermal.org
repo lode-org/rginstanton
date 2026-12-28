@@ -75,6 +75,8 @@ Just below the crossover temperature the instanton is a small orbit around the s
 
 Name the rigid motions with =RigidMotion=: =Held= for a system in an external field, =Translation= for a periodic cell without fixed atoms, =Molecule= for an isolated molecule, linear or not. =with_equivalent= counts the ways out of the well that symmetry makes equal, for a molecule from the symmetry numbers of the well and of the saddle.
 
+A linear molecule has two rotations and a bent one three. No search puts atoms exactly on a line, so the rates decide this from the Hessians and not from the positions: a turn about the axis is as stiff as a bend in a linear molecule, and costs nothing in a bent one. In between, where the forces that are left hide the shape of a molecule that is hardly bent, the rate is refused with the ratio of the two. Relax the geometry further then, or put the atoms on one line if the molecule is linear. Pass the full Hessians: when rotations are projected out of them, a linear molecule that is off its line looks bent.
+
 Check four fields of =RingRate= before you use its =log_rate=:
 
 - =inertia.negative= has to be 1. A ring with another number of unstable directions is not the instanton of this decay.
