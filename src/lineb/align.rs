@@ -138,7 +138,7 @@ pub(crate) fn rotate_hessian(hessian: &Array2<f64>, placement: &Placement) -> Ar
 
 /// Change of the energy of a moved copy, relative to the height of the barrier
 /// above the tunneling energy, from which a surface is fixed in space.
-const FREE_ENERGY_CHANGE: f64 = 0.02;
+pub(super) const FREE_ENERGY_CHANGE: f64 = 0.02;
 
 /// Refuses a surface that is fixed in space for a molecule.
 ///

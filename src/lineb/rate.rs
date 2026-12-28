@@ -42,7 +42,7 @@ use ndarray::ArrayView2;
 use ndarray::{Array1, Array2, ArrayView1, s};
 
 use super::action::l2;
-use super::free::is_free_molecule;
+use super::free::{FreeMotions, Replicas, free_motions};
 use super::mass::Masses;
 use super::optimize::LinebPath;
 use super::path;
@@ -137,6 +137,11 @@ pub struct HqtstRate {
     /// then counted as vibrations without a frequency, and the rate is wrong.
     /// Use [`Masses::molecule`].
     pub free_molecule: bool,
+    /// The motions of the whole molecule that do not change the energy, with
+    /// the masses of [`Masses::coordinates`]. The rate counts each of them as a
+    /// vibration without a frequency. Some are free on a smooth wall or in a
+    /// uniform field, and [`Masses::molecule`] is not for these surfaces.
+    pub free_motions: FreeMotions,
     /// Log flux with the chosen gauge directions projected out. Free molecules
     /// require rigid-body factors and reactant normalization for an absolute rate.
     pub log_rate_over_reactant: f64,
@@ -149,6 +154,8 @@ pub struct HqtstRate {
     pub curvature_evaluations: usize,
     /// Geometries evaluated for the replica energies and gradients.
     pub bead_evaluations: usize,
+    /// Geometries evaluated to tell which motions of the molecule are free.
+    pub motion_evaluations: usize,
     /// Surface evaluations used to build the factor.
     pub evaluations: usize,
 }
@@ -261,7 +268,8 @@ fn hqtst_rate_observed<S: PointSurface>(
     let distinct = beads / 2 + 1;
     let mut energies = vec![0.0; beads];
     let mut blocks = Vec::with_capacity(distinct);
-    let mut free_molecule = true;
+    let mut positions = Array2::zeros((distinct, dof));
+    let mut gradients = Array2::zeros((distinct, dof));
     for bead in 0..distinct {
         let cartesian = path.masses.to_cartesian(replicas.weighted.row(bead))?;
         let (energy, gradient) = counted.eval(cartesian.view())?;
@@ -278,10 +286,8 @@ fn hqtst_rate_observed<S: PointSurface>(
             gradient.view(),
             step,
         )?;
-        if bead == 0 || 2 * bead == beads {
-            free_molecule &=
-                is_free_molecule(&path.masses, cartesian.view(), gradient.view(), &block);
-        }
+        positions.row_mut(bead).assign(&cartesian);
+        gradients.row_mut(bead).assign(&gradient);
         blocks.push(block);
     }
     let gauges = gauge_modes(&replicas.weighted, &path.masses)?;
@@ -302,16 +308,25 @@ fn hqtst_rate_observed<S: PointSurface>(
         }
         out
     })?;
+    let curvature = calls.load(Ordering::Relaxed) - distinct;
+    let free = Replicas {
+        positions: positions.view(),
+        gradients: gradients.view(),
+        energies: &energies[..distinct],
+        level: path.energy,
+    };
+    let free = free_motions(&counted, &path.masses, &free)?;
     finish(
         path,
         &replicas,
         &energies,
         spectrum,
         None,
-        free_molecule,
+        free,
         RateWork {
-            curvature: calls.load(Ordering::Relaxed) - distinct,
+            curvature,
             beads: distinct,
+            motions: calls.load(Ordering::Relaxed) - distinct - curvature,
         },
     )
 }
@@ -666,37 +681,42 @@ fn interpolated_rate_on_supports<S: PointSurface>(
     }
     let observations = checked::eval_batch(surface, coordinates.view())?;
     let mut energies = Vec::with_capacity(beads);
-    let mut gradients = return_orbit.then(|| Array2::zeros(coordinates.dim()));
-    let mut free_molecule = true;
+    let mut gradients = Array2::zeros(coordinates.dim());
     for (i, (energy, gradient)) in observations.into_iter().enumerate() {
         if !energy.is_finite() || gradient.iter().any(|component| !component.is_finite()) {
             return Err(SaddleError::NonFinite("ring-polymer replica"));
         }
-        if i == 0 || 2 * i == beads {
-            let mut block = blocks[i].clone();
-            block.diag_mut().mapv_inplace(|value| value - 2.0 * kappa);
-            free_molecule &=
-                is_free_molecule(&path.masses, coordinates.row(i), gradient.view(), &block);
-        }
-        if let Some(rows) = gradients.as_mut() {
-            rows.row_mut(i).assign(&gradient);
-        }
+        gradients.row_mut(i).assign(&gradient);
         energies.push(energy);
     }
+    let calls = AtomicUsize::new(0);
+    let counted = crate::lineb::Counted {
+        surface,
+        calls: &calls,
+    };
+    let distinct = beads / 2 + 1;
+    let free = Replicas {
+        positions: coordinates.slice(s![..distinct, ..]),
+        gradients: gradients.slice(s![..distinct, ..]),
+        energies: &energies[..distinct],
+        level: path.energy,
+    };
+    let free = free_motions(&counted, &path.masses, &free)?;
     let rate = finish(
         path,
         &replicas,
         &energies,
         spectrum,
         step,
-        free_molecule,
+        free,
         RateWork {
             curvature: setup_evaluations,
             beads,
+            motions: calls.load(Ordering::Relaxed),
         },
     )?;
-    let orbit = gradients
-        .map(|rows| orbit_residual(path, rate.period, coordinates, rows))
+    let orbit = return_orbit
+        .then(|| orbit_residual(path, rate.period, coordinates, gradients))
         .transpose()?;
     Ok((rate, orbit))
 }
@@ -704,6 +724,7 @@ fn interpolated_rate_on_supports<S: PointSurface>(
 struct RateWork {
     curvature: usize,
     beads: usize,
+    motions: usize,
 }
 
 fn finish(
@@ -712,7 +733,7 @@ fn finish(
     energies: &[f64],
     spectrum: FluctuationSpectrum,
     image_hessian_displacement: Option<f64>,
-    free_molecule: bool,
+    (free_motions, free_molecule): (FreeMotions, bool),
     work: RateWork,
 ) -> Result<HqtstRate, SaddleError> {
     let (beads, period) = (&replicas.weighted, replicas.period);
@@ -734,13 +755,15 @@ fn finish(
         image_hessian_displacement,
         modes,
         free_molecule,
+        free_motions,
         log_rate_over_reactant: log_rate,
         rate_over_reactant: if log_rate > f64::MAX.ln() {
             f64::INFINITY
         } else {
             log_rate.exp()
         },
-        evaluations: work.curvature + work.beads,
+        evaluations: work.curvature + work.beads + work.motions,
+        motion_evaluations: work.motions,
         bead_evaluations: work.beads,
         curvature_evaluations: work.curvature,
     })

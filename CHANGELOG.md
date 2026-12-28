@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The warning at a rate with `molecular=False` also covers motions that a surface leaves free. On a smooth wall, along a tube or in a uniform field the molecule moves or turns in some ways without a change of the energy. The rate counts these as vibrations and is wrong, and it gave no warning.
+  - The Python warning names the motions, such as `moves along (1.00, 0.00, 0.00) and turns about (0.00, 0.00, 1.00)`, or gives only their number when noise hides the directions. Rust has them in `HqtstRate::free_motions`. C has their number in `rginstanton_lineb_free_motions()` and the text in `rginstanton_lineb_free_motion_names()`, with the macro `RGINSTANTON_HAS_LINEB_FREE_MOTIONS`.
+
+### Fixed
+
+- Noise in the forces no longer hides a free molecule from the warning that asks for `molecular=True`. With 1e-6 hartree/bohr H + CH4 gave none. The rate now moves and turns copies of its highest replica and compares their energies, where it looked at the curvature of the rigid motions before. That takes six evaluations for a free molecule, five for a linear one and a few more where a surface holds some of the motions. `HqtstRate::motion_evaluations` counts them. The rate itself does not change.
+
 ## [0.10.0] - 2026-12-28
 
 This release takes a harmonic bath out of the rate, in Rust only, and fits each image of a molecule to the one before it by default in Rust and Python.

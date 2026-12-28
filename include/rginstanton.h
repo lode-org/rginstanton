@@ -424,6 +424,19 @@ double rginstanton_lineb_energy_noise(void);
 #define RGINSTANTON_HAS_LINEB_FREE_MOLECULE 1
 int32_t rginstanton_lineb_free_molecule(void);
 
+/** How many of the six motions of the whole molecule leave the energy as it
+ * is, after a rate with molecular 0. More can be free where the names below
+ * are empty. A smooth wall or a uniform field leaves some of them free, and
+ * log_rate_over_reactant counts these as vibrations too. molecular 2 is not
+ * for such a surface. */
+#define RGINSTANTON_HAS_LINEB_FREE_MOTIONS 1
+int32_t rginstanton_lineb_free_motions(void);
+/** These motions in words, such as "moves along (1.00, 0.00, 0.00) and turns
+ * about (0.00, 0.00, 1.00)". Empty when there are none, or when noise in the
+ * forces hides their directions. Valid until the next LI-NEB call of this
+ * thread. */
+const char *rginstanton_lineb_free_motion_names(void);
+
 /** Evaluate the harmonic quantum TST rate on an already-converged path using
  * externally supplied Cartesian Hessians at a strictly increasing subset of
  * image indices `support_indices` (containing 0 and n_images - 1). `hessians`

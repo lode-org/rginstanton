@@ -911,6 +911,8 @@ enum Outside {
     Field,
     /// A wall that attracts from afar and repels nearby.
     Wall,
+    /// A spring on each atom, with another stiffness along each axis.
+    Springs,
 }
 
 struct Placed(Outside);
@@ -943,6 +945,13 @@ impl PointSurface for Placed {
                     let near = (-(x[3 * a + 2] + 1.0)).exp();
                     energy += 0.1 * near * (near - 2.0 * (-1.0_f64).exp());
                     g[3 * a + 2] -= 0.2 * near * (near - (-1.0_f64).exp());
+                }
+            }
+            Outside::Springs => {
+                for i in 0..9 {
+                    let stiffness = 0.05 * (1 + i % 3) as f64;
+                    energy += 0.5 * stiffness * x[i] * x[i];
+                    g[i] += stiffness * x[i];
                 }
             }
         }
@@ -984,35 +993,168 @@ fn placed_path(outside: Outside, masses: Masses) -> rginstanton::LinebPath {
     session.path(&Placed(outside)).unwrap()
 }
 
-/// Without [`Masses::molecule`] the six rigid motions of a free molecule count
-/// as vibrations without a frequency. The rate says so, and only then.
+/// [`Placed`] with an error of up to `noise` in the forces, which changes from
+/// point to point, and without values farther than `edge` from the plane of the
+/// path.
+struct Measured {
+    outside: Outside,
+    noise: f64,
+    edge: f64,
+    calls: AtomicUsize,
+}
+
+impl Measured {
+    fn new(outside: Outside, noise: f64) -> Self {
+        Self {
+            outside,
+            noise,
+            edge: f64::INFINITY,
+            calls: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl PointSurface for Measured {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        if x.iter().skip(2).step_by(3).any(|z| z.abs() > self.edge) {
+            return Err(SaddleError::Invalid("outside of the table".into()));
+        }
+        let (energy, mut g) = Placed(self.outside).eval(x)?;
+        let place: f64 = x.iter().zip(1..).map(|(x, i)| x * f64::from(i)).sum();
+        for (i, g) in g.iter_mut().enumerate() {
+            *g += self.noise * (1e9 * place + (i * i) as f64).sin();
+        }
+        Ok((energy, g))
+    }
+}
+
+fn placed_coordinates() -> Masses {
+    let each = Array1::from_shape_fn(9, |i| PLACED_MASSES[i / 3]);
+    Masses::coordinates(each.view()).unwrap()
+}
+
+/// Without [`Masses::molecule`] the rigid motions that nothing holds count as
+/// vibrations without a frequency. The rate names them, also with noise in the
+/// forces, and asks the surface only about a molecule without alignment.
 #[test]
-fn the_rate_of_a_free_molecule_without_alignment_is_marked() {
-    let coordinates = || {
-        let each = Array1::from_shape_fn(9, |i| PLACED_MASSES[i / 3]);
-        Masses::coordinates(each.view()).unwrap()
-    };
-    for (outside, masses, marked) in [
-        (Outside::Nothing, coordinates(), true),
-        (
-            Outside::Nothing,
-            Masses::molecule(&PLACED_MASSES).unwrap(),
-            false,
-        ),
-        (Outside::Trap, coordinates(), false),
-        (Outside::Field, coordinates(), false),
-        (Outside::Wall, coordinates(), false),
+fn the_rate_names_the_free_motions_of_a_molecule_without_alignment() {
+    let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let coordinates = placed_coordinates();
+    let molecule = Masses::molecule(&PLACED_MASSES).unwrap();
+    for (outside, masses, shifts, turns) in [
+        (Outside::Nothing, &coordinates, vec![x, y, z], vec![x, y, z]),
+        (Outside::Nothing, &molecule, vec![], vec![]),
+        (Outside::Trap, &coordinates, vec![], vec![x, y, z]),
+        (Outside::Field, &coordinates, vec![x, y, z], vec![y]),
+        (Outside::Wall, &coordinates, vec![x, y], vec![z]),
+        (Outside::Springs, &coordinates, vec![], vec![]),
     ] {
-        let path = placed_path(outside, masses);
-        for beads in [16, 17] {
-            let rate = hqtst_rate(&Placed(outside), &path, beads).unwrap();
-            assert_eq!(rate.free_molecule, marked, "{outside:?}, {beads} beads");
+        let path = placed_path(outside, masses.clone());
+        let all = shifts.len() + turns.len() == 6;
+        for (beads, noise) in [(16, 0.0), (17, 0.0), (16, 1e-6), (16, 1e-5)] {
+            let case = format!("{outside:?}, {beads} beads, noise {noise}");
+            let surface = Measured::new(outside, noise);
+            let rate = hqtst_rate(&surface, &path, beads).unwrap();
+            assert_eq!(rate.evaluations, surface.calls.into_inner(), "{case}");
+            let mut rates = vec![rate];
             #[cfg(feature = "lineb-interpolated-hessian")]
             {
-                let rate = hqtst_rate_interpolated_hessian(&Placed(outside), &path, beads).unwrap();
-                assert_eq!(rate.free_molecule, marked, "{outside:?}, {beads} beads");
+                let surface = Measured::new(outside, noise);
+                let rate = hqtst_rate_interpolated_hessian(&surface, &path, beads).unwrap();
+                assert_eq!(rate.evaluations, surface.calls.into_inner(), "{case}");
+                rates.push(rate);
+            }
+            for rate in rates {
+                let (free, asked) = (&rate.free_motions, rate.motion_evaluations);
+                assert_eq!(rate.free_molecule, all, "{case}: {free:?}");
+                assert_eq!(free.count, shifts.len() + turns.len(), "{case}: {free:?}");
+                for (found, right) in [(&free.shifts, &shifts), (&free.turns, &turns)] {
+                    assert_eq!(found.len(), right.len(), "{case}: {free:?}");
+                    for (a, b) in found.iter().flatten().zip(right.iter().flatten()) {
+                        assert!((a - b).abs() < 0.02, "{case}: {free:?}");
+                    }
+                }
+                let most = if std::ptr::eq(masses, &molecule) {
+                    0
+                } else {
+                    12
+                };
+                assert!(asked <= most, "{case}: {asked}");
+                assert!(!all || asked == 6, "{case}: {asked}");
             }
         }
+    }
+}
+
+/// The copies of the molecule may lie where a surface has no values. The rate
+/// does not need them.
+#[test]
+fn a_rate_does_not_fail_with_a_moved_copy() {
+    let path = placed_path(Outside::Nothing, placed_coordinates());
+    let whole = Measured::new(Outside::Nothing, 0.0);
+    let mut table = Measured::new(Outside::Nothing, 0.0);
+    table.edge = 0.1;
+    let (whole, table) = (
+        hqtst_rate(&whole, &path, 16).unwrap(),
+        hqtst_rate(&table, &path, 16).unwrap(),
+    );
+    assert!(whole.free_molecule && !table.free_molecule);
+    assert_eq!(table.free_motions, Default::default());
+    assert_eq!(whole.log_rate_over_reactant, table.log_rate_over_reactant);
+}
+
+/// A linear molecule has no turn about its axis.
+#[test]
+fn a_linear_molecule_has_five_free_motions() {
+    struct Pair {
+        wall: f64,
+    }
+    impl PointSurface for Pair {
+        fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+            let d = [0, 1, 2].map(|k| x[3 + k] - x[k]);
+            let bond = d.iter().map(|d| d * d).sum::<f64>().sqrt();
+            let (height, slope) = (1.0 / (bond - 2.0).cosh().powi(2), (bond - 2.0).tanh());
+            let mut g = Array1::zeros(6);
+            let mut energy = height;
+            for k in 0..3 {
+                g[3 + k] = -2.0 * height * slope * d[k] / bond;
+                g[k] = -g[3 + k];
+            }
+            for i in [2, 5] {
+                energy += 0.5 * self.wall * x[i] * x[i];
+                g[i] += self.wall * x[i];
+            }
+            Ok((energy, g))
+        }
+    }
+    let end = 0.9 * 2.0_f64.acosh();
+    let seed = Array2::from_shape_fn((9, 6), |(i, k)| match k {
+        3 => 2.0 + end * (i as f64 / 4.0 - 1.0),
+        _ => 0.0,
+    });
+    let masses = Masses::coordinates(ndarray::array![4.0, 4.0, 4.0, 1.0, 1.0, 1.0].view()).unwrap();
+    for (wall, count, text) in [
+        (
+            0.0,
+            5,
+            "moves along any axis and turns about (0.00, 1.00, 0.00) and (0.00, 0.00, 1.00)",
+        ),
+        (
+            0.1,
+            3,
+            "moves along (1.00, 0.00, 0.00) and (0.00, 1.00, 0.00) and turns about (0.00, 0.00, 1.00)",
+        ),
+    ] {
+        let config = LinebConfig::new(1e-2, 1e-2).with_endpoint_convergence(true);
+        let mut session = LinebSession::new(config, masses.clone(), seed.clone(), 0.25).unwrap();
+        let report = session.run(&Pair { wall }, 5000).unwrap();
+        assert_eq!(report.status, LinebStatus::Converged);
+        let path = session.path(&Pair { wall }).unwrap();
+        let rate = hqtst_rate(&Pair { wall }, &path, 8).unwrap();
+        assert_eq!(rate.free_motions.count, count);
+        assert_eq!(rate.free_molecule, count == 5);
+        assert_eq!(rate.free_motions.to_string(), text);
     }
 }
 
