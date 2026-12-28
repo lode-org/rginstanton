@@ -101,7 +101,8 @@ pub struct ArcSearchOptions {
     /// Whether the forces of the constraints must vanish as well. Turn it off
     /// for constraints that hold the ends of the arc.
     pub full_stationarity: bool,
-    /// Add the force-gradient correction to a residual arc.
+    /// Add the force-gradient correction to an arc of
+    /// [`ArcQuadrature::Residual`], the only one that has it.
     pub force_gradient: bool,
     /// First step of the differences for the correction.
     pub hessian_step: f64,
@@ -143,13 +144,29 @@ impl ArcSearchOptions {
         }
     }
 
-    /// Nodes at fixed times, without the correction.
+    /// Nodes at fixed times on free links, without the correction.
+    ///
+    /// [`ArcQuadrature::Residual`] has the curvature of the well in every link.
+    /// Without the correction that moves the path off its orbit, and the rate
+    /// can miss its own [`ArcRate::log_rate_error`](crate::ArcRate::log_rate_error).
     pub fn fixed_duration() -> Self {
         Self {
             duration: ArcDuration::Fixed,
+            quadrature: ArcQuadrature::Positive,
             force_gradient: false,
             ..Self::free_duration()
         }
+    }
+
+    /// Set [`Self::force_gradient`]. The correction also takes
+    /// [`ArcQuadrature::Residual`].
+    #[must_use]
+    pub fn with_force_gradient(mut self, force_gradient: bool) -> Self {
+        self.force_gradient = force_gradient;
+        if force_gradient {
+            self.quadrature = ArcQuadrature::Residual;
+        }
+        self
     }
 
     fn require(&self) -> Result<(), SaddleError> {
@@ -207,7 +224,6 @@ with_setters!(ArcSearchOptions {
     with_maximum_iterations => maximum_iterations: val usize,
     with_maximum_backtracks => maximum_backtracks: val usize,
     with_full_stationarity => full_stationarity: val bool,
-    with_force_gradient => force_gradient: val bool,
     with_hessian_step => hessian_step: val f64,
     with_hessian_refinements => hessian_refinements: val usize,
     with_index_one => index_one: val bool,
@@ -923,7 +939,9 @@ mod tests {
     }
 
     fn tight() -> ArcSearchOptions {
-        ArcSearchOptions::fixed_duration().with_force_tolerance(1e-10)
+        ArcSearchOptions::fixed_duration()
+            .with_quadrature(ArcQuadrature::Residual)
+            .with_force_tolerance(1e-10)
     }
 
     /// The mesh error of the action for the step `h` is `-h^2 / 24` times the

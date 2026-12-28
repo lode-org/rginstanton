@@ -558,6 +558,41 @@ fn a_search_around_the_curvature_of_the_well_ends_on_the_orbit() {
     }
 }
 
+/// The curvature of the well in every link moves an arc off the orbit too. No
+/// link has it by default.
+#[test]
+fn an_arc_at_fixed_times_ends_on_the_orbit() {
+    let (arc, links) = (8.0, 64);
+    for (tilt, converged) in [(0.003, -26.320_90), (0.006, -26.105_22), (0.01, -25.682_22)] {
+        let surface = Uneven(tilt);
+        let well = stationary(array![0.0], &surface).hessian;
+        let shares = vec![1.0 / f64::from(links); links as usize];
+        let action = ArcTailAction::new(well.view(), 10.0, 0.02, shares).unwrap();
+        let start: Vec<_> = (0..=links)
+            .map(|j| pulse(arc * (f64::from(j) / f64::from(links) - 0.5), [0.9, 1.8]))
+            .collect();
+        let rate = |options: ArcSearchOptions| {
+            let velocity = action
+                .nodal_velocity(options.quadrature, &start, arc)
+                .unwrap();
+            let normal = (&velocity / velocity.dot(&velocity).sqrt()).insert_axis(Axis(1));
+            let phase = PathConstraints::new(normal, array![0.0]).unwrap();
+            let options = options.with_force_tolerance(1e-9);
+            let found = optimize_arc(&action, &start, arc, &phase, &surface, &options, |_| ());
+            let found = found.unwrap();
+            assert!(found.converged(), "{:?}", found.status);
+            let bent = hessians(&found.state.path, &surface);
+            found.state.rate(&action, &bent, None, None).unwrap()
+        };
+        let options = ArcSearchOptions::fixed_duration();
+        let free = rate(options);
+        let error = (free.log_rate - converged).abs();
+        assert!(error < 5e-4 && error < free.log_rate_error, "{free:?}");
+        let held = rate(options.with_quadrature(ArcQuadrature::Residual));
+        assert!((held.log_rate - converged).abs() > 1.5 * held.log_rate_error);
+    }
+}
+
 /// [`Uneven`] with 0.8 of its energy, as a model that learns nothing.
 struct Softer(Uneven);
 

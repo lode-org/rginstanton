@@ -108,6 +108,8 @@ The quadrature of an arc decides about its =mesh_log_rate=. For the well of the 
 | =ArcQuadrature::Positive= | 6.7e-4 | second power |
 | =Residual= with =force_gradient= | 8.8e-5 | fourth power |
 
+=ArcSearchOptions::fixed_duration= takes the positive links. The residual ones have the curvature of the well in every link. Where the path dwells beyond the barrier, as in a double well with a small tilt, that moves the path off its orbit, and the rate can miss its own =log_rate_error=. Without the correction, take them only for a check.
+
 The force-gradient correction @@rst::cite:`takahashiMonteCarloCalculation1984`@@ needs one Hessian-vector product of the surface for every node, and derivatives of the Hessians for the rate.
 
 A family of loops that share a soft coordinate, or several places at which a loop may start, adds up in =log_family_rate=, the imaginary part of the partition function over collective coordinates @@rst::cite:`callanFateFalseVacuum1977,affleckQuantumstatisticalMetastability1981,gervaisExtendedParticlesQuantum1975`@@. =log_constrained_weight= is the same sum for loops that are positive on their planes.
@@ -123,7 +125,7 @@ The table counts energies with their gradients, and in parentheses the batches, 
 
 | Path | Direct search | Its Hessians | Model | Model with the curvature of the well |
 |------+---------------+--------------+-------+--------------------------------------|
-| Arc of 49 nodes, fixed times | 294 (6) | 245 | 301 (7) | 256 (6) |
+| Arc of 49 nodes, fixed times | 294 (6) | 245 | 304 (7) | 254 (6) |
 | The same, =reflection_even= | 294 (6) | 245 | 200 (8) | 125 (5) |
 | The same, free duration and =force_gradient= | 3675 (45) | 1323 | 1350 (18) | 1105 (15) |
 | Reflected ring of 60 nodes | 360 (6) | 300 | 420 (7) | not measured |

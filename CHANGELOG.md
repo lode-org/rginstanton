@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The warning at a rate with `molecular=False` also covers motions that a surface leaves free. On a smooth wall, along a tube or in a uniform field the molecule moves or turns in some ways without a change of the energy. The rate counts these as vibrations and is wrong, and it gave no warning.
   - The Python warning names the motions, such as `moves along (1.00, 0.00, 0.00) and turns about (0.00, 0.00, 1.00)`, or gives only their number when noise hides the directions. Rust has them in `HqtstRate::free_motions`. C has their number in `rginstanton_lineb_free_motions()` and the text in `rginstanton_lineb_free_motion_names()`, with the macro `RGINSTANTON_HAS_LINEB_FREE_MOTIONS`.
 
+### Changed
+
+- `ArcSearchOptions::fixed_duration()` takes `ArcQuadrature::Positive` in place of `Residual`. `with_force_gradient(true)` takes `Residual`, the only one with that correction, and `with_quadrature(ArcQuadrature::Residual)` gives the arc of before. `free_duration()`, the default, stays as it is.
+
 ### Fixed
 
 - Noise in the forces no longer hides a free molecule from the warning that asks for `molecular=True`. With 1e-6 hartree/bohr H + CH4 gave none. The rate now moves and turns copies of its highest replica and compares their energies, where it looked at the curvature of the rigid motions before. That takes six evaluations for a free molecule, five for a linear one and a few more where a surface holds some of the motions. `HqtstRate::motion_evaluations` counts them. The rate itself does not change.
@@ -19,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - On 709 searches in tilted double wells with a model 10 % off that learns nothing, 378 have a rate, where 366 had one. None of the 364 with a known converged value misses it by more than its error, where 3 of 355 did. Every search that had a rate still has one.
   - Only a search that kept its reference tries this. It takes a median of 3900 more evaluations there and at most 8900. The other 685 searches have the same numbers and calls as before.
 - A search for a ring with `RingSearchOptions::refine_above` returns its last path with the reason where the linear equations of a step have no accurate solution. It returned the error alone.
+- The rate of an arc at fixed times no longer misses its own `log_rate_error`. The curvature of the well in every link moved the path off its orbit: in a tilted double well `ln k` was -27.178 ± 0.287, where the converged value is -26.321. It is now -26.321 ± 0.106.
+  - On 126 tilted double wells 135 of 2289 rates missed the converged value by more than the error, by up to 2.0 in `ln k`. None of 4059 does now.
 - `ArcState::rate` follows the path into the well beyond a short arc. It took the fluctuations there from the width of the well, which gives too low a rate in a bent valley: with an arc of 10 `ln k` was off by -0.189, and is now by 0.003. A shorter arc, which was off by -0.417 with an error of 0.302, is refused with the advice to take a longer one. On 450 wells in bent valleys 28 of 2155 rates missed the converged value by more than their error, and 1 of 2130 does now.
 - `ring_rate` and `ArcState::rate` compare the work of the forces with the energies to the fourth order of the step, with the Hessians that they have anyway. On long links they blamed exact forces, on 136 of 2180 coarse rings and 166 of 2458 coarse arcs, and let 106 of these rings with gradients per bohr and positions in angstrom have a wrong rate. Now they blame none with exact forces, and name the wrong unit on all of them where the Hessians have it too.
 
