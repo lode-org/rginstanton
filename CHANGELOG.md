@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The Python warning names the motions, such as `moves along (1.00, 0.00, 0.00) and turns about (0.00, 0.00, 1.00)`, or gives only their number when noise hides the directions. Rust has them in `HqtstRate::free_motions`. C has their number in `rginstanton_lineb_free_motions()` and the text in `rginstanton_lineb_free_motion_names()`, with the macro `RGINSTANTON_HAS_LINEB_FREE_MOTIONS`.
 - The rate of an LI-NEB band has an estimate of its error from a band that has not converged. `lineb_rate_from_hessians`, and the Rust and C functions behind it, take any band, such as one that was relaxed on a learned model, and gave no sign that it was no instanton of the surface. In curved valleys `ln k` was then off by almost 20.
   - The estimate is `log_rate_path_error` of the Python result and of `HqtstRate`, and `rginstanton_lineb_log_rate_path_error()` in C with the macro `RGINSTANTON_HAS_LINEB_LOG_RATE_PATH_ERROR`. Above 0.5 Python gives a `RuntimeWarning`. It comes from the forces and Hessians that the rate has anyway, and no rate changes.
-  - It is the error of the action, and leaves out that of the prefactor. Where the action is off by more than 0.5, on model valleys and molecules, it is between 0.85 and 1.43 times that error.
+  - It is the error of the action, and leaves out that of the prefactor. Where the action is off by more than 0.5, on model valleys and a bent molecule, it is between 0.85 and 1.43 times that error.
 
 ### Changed
 

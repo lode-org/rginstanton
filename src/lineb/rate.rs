@@ -152,9 +152,9 @@ pub struct HqtstRate {
     /// fluctuations do not resolve it.
     ///
     /// A small value does not prove the rate right. The estimate leaves out the
-    /// prefactor, which changes too: a bent band of a linear molecule was off
-    /// by 1.6 with an estimate of 0.2. Nor does it cover the error of the
-    /// Hessians or of the number of replicas.
+    /// prefactor, which changes too: a band of a bent molecule was off by 1.5
+    /// with an estimate of 0.2. Nor does it cover the error of the Hessians or
+    /// of the number of replicas.
     pub log_rate_path_error: Option<f64>,
     /// Log flux with the chosen gauge directions projected out. Free molecules
     /// require rigid-body factors and reactant normalization for an absolute rate.
