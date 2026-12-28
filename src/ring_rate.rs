@@ -276,8 +276,8 @@ impl MetastableWell {
     /// The rate through the stationary path `path` of `ring`. `native` and
     /// `hessians` have the surface at [`RingAction::points`].
     ///
-    /// The ring must have one unstable direction and pass
-    /// [`Self::require_orbit`]: with too few links a search converges on paths
+    /// The ring must have one unstable direction and be an orbit of the surface
+    /// ([`Self::require_orbit`]): with too few links a search converges on paths
     /// that are no orbit and have no rate. A rate whose
     /// [`RingRate::log_rate_error`] would be above 1 is refused as well, with
     /// the number of links that it needs. The rate assumes that the ring is
@@ -381,8 +381,11 @@ impl MetastableWell {
     /// `native` has the surface at [`RingAction::points`]. The result is
     /// [`RingRate::energy_spread`].
     ///
-    /// [`Self::ring_rate`] does this itself. [`Self::ring_response`] and
-    /// [`RingFluctuations`] get no energies and cannot.
+    /// [`Self::ring_rate`] does this itself, and with the Hessians it compares
+    /// the gradients more closely. Without them exact gradients on long links
+    /// can be taken for wrong ones, so where the Hessians are known its answer
+    /// counts. [`Self::ring_response`] and [`RingFluctuations`] get no energies
+    /// and cannot check.
     pub fn require_orbit(
         &self,
         ring: &RingAction,

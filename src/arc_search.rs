@@ -103,6 +103,7 @@ pub struct ArcSearchOptions {
     pub full_stationarity: bool,
     /// Add the force-gradient correction to an arc of
     /// [`ArcQuadrature::Residual`], the only one that has it.
+    /// [`Self::with_force_gradient`] sets both.
     pub force_gradient: bool,
     /// First step of the differences for the correction.
     pub hessian_step: f64,
@@ -190,7 +191,9 @@ impl ArcSearchOptions {
             return refuse("an arc search needs positive tolerances and step limits");
         }
         if self.force_gradient && self.quadrature == ArcQuadrature::Positive {
-            return refuse("the force-gradient correction belongs to the residual quadrature");
+            return refuse(
+                "the force-gradient correction belongs to the residual quadrature, which with_force_gradient(true) also sets",
+            );
         }
         if self.index_one && self.duration == ArcDuration::Free {
             return refuse("the index of an arc search is defined at a fixed duration");
