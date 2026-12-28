@@ -114,6 +114,7 @@ fn check_memory(beads: usize, rows: usize, columns: usize) -> Result<(), SaddleE
 
 /// Ring-polymer instanton rate at the temperature of a tunneling path.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct HqtstRate {
     /// `ℏ / (k_B τ)` of the replica period.
     pub temperature: f64,
@@ -164,6 +165,7 @@ pub fn hqtst_rate<S: PointSurface>(
 
 /// Equal-time Cartesian configurations and energy gradients sampled for the rate.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct LinebRateOrbit {
     /// Rows cover one full period at the coordinates used by the rate evaluator.
     pub positions: Array2<f64>,

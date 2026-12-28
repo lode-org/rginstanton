@@ -314,6 +314,7 @@ pub enum LinebStatus {
 
 /// One step of a fixed-energy search.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct LinebReport {
     /// The status.
     pub status: LinebStatus,
@@ -375,6 +376,7 @@ impl LinebCalls {
 /// Measured agreement between the force-interpolated return turn and the
 /// optimized turning image on the opposite end of the path.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct LinebTurning {
     /// Index of the image from which the trajectory starts at rest.
     pub launch_image: usize,

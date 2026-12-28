@@ -77,6 +77,7 @@ pub struct WardRigidFrame {
 
 /// Completed Cartesian and mass-weighted Hessians with Ward diagnostics.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct WardHessian {
     /// Symmetric Cartesian Hessian `H = M^{1/2} W M^{1/2}`, shape `(dof, dof)`.
     pub cartesian: Array2<f64>,

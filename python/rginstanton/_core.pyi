@@ -56,7 +56,7 @@ class LinebResult:
 
     @property
     def log_rate_over_reactant(self) -> float:
-        """Projected log flux, or NaN when beads is 0."""
+        """Projected log flux, or NaN when beads is 0. With molecular=True the translations and rotations of the whole molecule are projected out, and an absolute rate needs their factors."""
 
     @property
     def search_counts(self) -> dict[str, int]: ...
