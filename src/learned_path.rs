@@ -278,9 +278,17 @@ where
     }
     found.state.counts = state.counts;
     // The curvature of the model may lead there where its values do not.
-    found.leave_reference(constraints, Vec::new(), surface, &limits, observe)?;
-    found.state.counts.evaluations = surface.evaluations() - before[0];
-    found.state.counts.batches = surface.batches() - before[1];
+    let count = |state: &mut RingState| {
+        state.counts.evaluations = surface.evaluations() - before[0];
+        state.counts.batches = surface.batches() - before[1];
+    };
+    let watch = |state: &RingState| {
+        let mut state = state.clone();
+        count(&mut state);
+        observe(&state);
+    };
+    found.leave_reference(constraints, Vec::new(), surface, &limits, watch)?;
+    count(&mut found.state);
     Ok(found)
 }
 

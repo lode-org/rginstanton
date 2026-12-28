@@ -7,9 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-28
+
 This release takes a harmonic bath out of the rate, in Rust only, and fits each image of a molecule to the one before it by default in Rust and Python.
 
-Its version is 0.10.0 and not 0.9.2, because `log_rate` of `RingRate` and `ArcRate` changes its meaning. A caller that wants the old number reads `mesh_log_rate`.
+Its version is 0.10.0 and not 0.9.2, because `log_rate` of `RingRate` and `ArcRate` changes its meaning. A caller that wants the old number reads `mesh_log_rate`. Twelve result structures in Rust, `HqtstRate` among them, are now `#[non_exhaustive]`, so code outside the library can't build one any more and needs `..` to take one apart. The C interface has new functions and constants and no other changes: programs built against 0.9.1 still work, its ABI version is still 1.0, and a macro such as `RGINSTANTON_HAS_LINEB_FREE_MOLECULE` tells whether a function is there.
+
+Rust callers of `optimize_ring`, `optimize_learned_ring` and `optimize_ring_amplitude` have to pass `RingSearch::ring` to `ring_rate`, and to every other function that takes the ring of the path, in place of the ring they gave to the search. The search may return a path on more nodes or on a ring without the harmonic reference, and the ring of the caller is then refused with an error or gives another rate. `RingSearchOptions::with_maximum_nodes(0)` keeps the ring of the caller.
 
 ### Added
 
@@ -61,6 +65,7 @@ Its version is 0.10.0 and not 0.9.2, because `log_rate` of `RingRate` and `ArcRa
 
 ### Changed
 
+- The crate needs `rgsafemath-core` 0.14.
 - Twelve result structures of the Rust interface are `#[non_exhaustive]`, as those of the ring and arc searches are, so that a later field breaks nobody: `HqtstRate`, `LinebRateOrbit`, `LinebReport`, `LinebTurning`, `WardHessian`, `GoswamiFactor`, `ThermalGoswamiResult`, `HarmonicTail`, `HarmonicLinkEvaluation`, `RestrictedDeterminant`, `LinearPotentialAction` and `TrajectoryPoint`. Read their fields as before. A pattern that takes one apart needs `..`, and code outside the library can no longer build one. Structures that a caller fills in stay open.
 - An omitted `image_hessian_step` is the cube root of machine epsilon times the Cartesian length of the path, the step that the bead Hessian has. It was a mass-weighted length, which changed with the units and with the distance of the molecule from the origin.
 - `MetastableWell::ring_rate` and `ArcState::rate` refuse a path whose energy changes by more than 0.6 of the height that it climbs (0.8 with the force-gradient correction), with an error that asks for more links. With too few links a search converges on paths that the mesh holds and not the surface. On a tilted double well at 0.05 of the crossover temperature, three rings of 32 nodes had the rates `exp(-22.06)`, `exp(-25.02)` and `exp(-27.08)` without an error, where the exact one is `exp(-26.90)`.

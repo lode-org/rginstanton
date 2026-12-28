@@ -513,10 +513,22 @@ fn a_search_around_the_curvature_of_the_well_ends_on_the_orbit() {
         let options = options.with_force_tolerance(1e-9);
         let held = optimize_ring(&whole, &start, phase.as_ref(), &surface, &options, |_| ());
         let options = LearnedPathOptions::new(options);
-        let learned = |tilt: f64| {
+        let learned = |tilt: f64| -> Result<RingSearch, SaddleError> {
             let model = Uneven(tilt);
             let modelled = ModelledSurface::new(&surface, &model);
-            optimize_learned_ring(&ring, &start[64..], None, &modelled, &options, |_| ())
+            let search = || {
+                let before = (modelled.evaluations(), modelled.batches());
+                let watch = |state: &RingState| {
+                    let counts = (state.counts.evaluations, state.counts.batches);
+                    assert_eq!(modelled.evaluations(), before.0 + counts.0);
+                    assert_eq!(modelled.batches(), before.1 + counts.1);
+                };
+                optimize_learned_ring(&ring, &start[64..], None, &modelled, &options, watch)
+            };
+            let found = search();
+            // All of its points are known by now.
+            assert_eq!(search()?.state.counts.evaluations, 0);
+            found
         };
         let mut found = vec![held.unwrap(), learned(1.2 * tilt).unwrap()];
         if tilt == 0.01 {

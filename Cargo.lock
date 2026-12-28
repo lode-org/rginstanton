@@ -362,7 +362,7 @@ version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cec71a7163922cfde6af8d9c1a8a628725d92a711f6b19b39eb949687a89b6cb"
 dependencies = [
- "rgsafemath-core",
+ "rgsafemath-core 0.12.0",
  "rustfft",
  "thiserror 1.0.69",
 ]
@@ -1019,7 +1019,7 @@ checksum = "03251193000f4bd3b042892be858ee50e8b3719f2b08e5833ac4353724632430"
 
 [[package]]
 name = "rginstanton"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "cc",
  "faer",
@@ -1030,7 +1030,7 @@ dependencies = [
  "rgmin",
  "rgpot-core",
  "rgsaddle",
- "rgsafemath-core",
+ "rgsafemath-core 0.14.1",
  "serde_json",
 ]
 
@@ -1048,7 +1048,7 @@ dependencies = [
  "ndarray",
  "rand",
  "rayon",
- "rgsafemath-core",
+ "rgsafemath-core 0.12.0",
  "thiserror 2.0.24",
 ]
 
@@ -1080,7 +1080,7 @@ dependencies = [
  "ndarray",
  "rayon",
  "rgmin",
- "rgsafemath-core",
+ "rgsafemath-core 0.12.0",
  "thiserror 2.0.24",
  "zerocopy",
 ]
@@ -1090,6 +1090,15 @@ name = "rgsafemath-core"
 version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6cc4efdfba0fa86351d364f5c4a5f55ec799bef11985ba9276b6e434c4eda981"
+dependencies = [
+ "ndarray",
+]
+
+[[package]]
+name = "rgsafemath-core"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "629127cbcc4c5be13c2b6bc50e96da0e5214993e27314284c12d879bd632c0ce"
 dependencies = [
  "ndarray",
 ]
