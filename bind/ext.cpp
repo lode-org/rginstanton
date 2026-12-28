@@ -583,7 +583,7 @@ NB_MODULE(_core, m) {
       .def_ro("energy_noise", &LinebResultPy::energy_noise,
               "Standard deviation of the noise in the energies where it decided how finely half_period was measured, or None.")
       .def_ro("log_rate_path_error", &LinebResultPy::log_rate_path_error,
-              "Estimate of how far log_rate_over_reactant is off because the band is not the orbit of its temperature. It is the part of the action. The prefactor changes too, so the rate can miss by more. None without a rate or where it can't be told.")
+              "Estimate of how far log_rate_over_reactant is off because the band is not the orbit of its temperature. Above 0.5 it gives a RuntimeWarning. A small value and no warning do not prove the rate right: the estimate covers the action and leaves out the prefactor, which changes too. A bent band of a linear molecule was off by 1.6 with an estimate of 0.2. None without a rate or where it can't be told.")
       .def_ro("modes", &LinebResultPy::modes,
               "Fluctuation eigenvalues retained after gauge projection, or None without a rate.")
       .def_prop_ro("iterations", [](const LinebResultPy &report) { return report.iterations; },
@@ -660,5 +660,6 @@ NB_MODULE(_core, m) {
       "Evaluate the harmonic quantum TST rate on a converged path using externally supplied "
       "Cartesian Hessians at support_indices (containing 0 and n_images - 1). Each Hessian has "
       "the axes of its row in positions. A path that has not converged on this surface gives a "
-      "RuntimeWarning when log_rate_path_error is above 0.5.");
+      "RuntimeWarning when log_rate_path_error is above 0.5. No warning is no proof that the rate "
+      "is right, because that estimate leaves out the prefactor.");
 }

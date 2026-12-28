@@ -147,11 +147,14 @@ pub struct HqtstRate {
     /// Estimate of how far [`Self::log_rate_over_reactant`] is off because the
     /// path is not the orbit of its temperature, as a band that has not
     /// converged. The forces left on the replicas give the change of the
-    /// action, over `ℏ`, to the second order. The prefactor changes too, which
-    /// this leaves out, so the rate can miss by more. Nor does it cover the
-    /// error of the Hessians or of the number of replicas. Above about 0.5 the
-    /// band needs more steps, or more replicas if it has converged. `None`
-    /// where the fluctuations do not resolve it.
+    /// action, over `ℏ`, to the second order. Above about 0.5 the band needs
+    /// more steps, or more replicas if it has converged. `None` where the
+    /// fluctuations do not resolve it.
+    ///
+    /// A small value does not prove the rate right. The estimate leaves out the
+    /// prefactor, which changes too: a bent band of a linear molecule was off
+    /// by 1.6 with an estimate of 0.2. Nor does it cover the error of the
+    /// Hessians or of the number of replicas.
     pub log_rate_path_error: Option<f64>,
     /// Log flux with the chosen gauge directions projected out. Free molecules
     /// require rigid-body factors and reactant normalization for an absolute rate.
