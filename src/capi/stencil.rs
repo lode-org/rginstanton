@@ -7,6 +7,7 @@ thread_local! {
     static ENERGY_NOISE: Cell<f64> = const { Cell::new(f64::NAN) };
     static FREE_MOLECULE: Cell<bool> = const { Cell::new(false) };
     static FREE_MOTIONS: Cell<i32> = const { Cell::new(0) };
+    static LOG_RATE_PATH_ERROR: Cell<f64> = const { Cell::new(f64::NAN) };
     static FREE_MOTION_NAMES: RefCell<CString> = RefCell::new(c_string(""));
     static LAST_ERROR: RefCell<CString> = RefCell::new(c_string(""));
 }
@@ -37,7 +38,9 @@ pub(super) fn set_energy_noise(noise: Option<f64>) {
     ENERGY_NOISE.set(noise.unwrap_or(f64::NAN));
 }
 
-pub(super) fn set_free_motions(rate: Option<&HqtstRate>) {
+pub(super) fn set_rate_checks(rate: Option<&HqtstRate>) {
+    let path_error = rate.and_then(|rate| rate.log_rate_path_error);
+    LOG_RATE_PATH_ERROR.set(path_error.unwrap_or(f64::NAN));
     FREE_MOLECULE.set(rate.is_some_and(|rate| rate.free_molecule));
     // Six at most.
     FREE_MOTIONS.set(rate.map_or(0, |rate| rate.free_motions.count as i32));
@@ -65,6 +68,15 @@ pub extern "C" fn rginstanton_lineb_free_motions() -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn rginstanton_lineb_free_motion_names() -> *const c_char {
     FREE_MOTION_NAMES.with(|slot| slot.borrow().as_ptr())
+}
+
+/// Estimate of how far the log rate of the last LI-NEB call of this thread is
+/// off because its band is not the orbit of its temperature. NaN without one.
+/// It covers the action and not the prefactor, so a small value does not prove
+/// the rate right: see [`crate::HqtstRate::log_rate_path_error`].
+#[unsafe(no_mangle)]
+pub extern "C" fn rginstanton_lineb_log_rate_path_error() -> f64 {
+    LOG_RATE_PATH_ERROR.get()
 }
 
 /// Standard deviation of the noise in the energies that decided how finely the

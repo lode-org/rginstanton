@@ -229,6 +229,13 @@ The =lineb-interpolated-hessian= feature gates =cartesian_image_hessian(surface,
 
 For free molecular bands built on an invariant surface, =hqtst_rate_ward_interpolated_hessian_supports= evaluates only the =3N - r= internal directional derivatives at each support image (via =ward_cartesian_hessian= and a chosen =WardStencil=) and completes the =r= off-stationary rigid columns directly from the base gradient before interpolating onto the bead ring. See [[file:reference.org][the API reference]] and [[file:gpridge-active.org][GPRidge active learning]] for the Ward types and diagnostics.
 
+* A band that has not converged
+The searches end with an error when a band misses its tolerances. =hqtst_rate_from_support_hessians= and =lineb_rate_from_hessians= take any band, for example one that was relaxed on a learned model, and its rate means little when the band is no instanton of the surface that gives the rate. =log_rate_path_error= of =HqtstRate= and of the Python result tells how far =log_rate_over_reactant= is off for this reason. In C it is ~rginstanton_lineb_log_rate_path_error()~, after the call on the same thread. Python gives a =RuntimeWarning= above 0.5.
+
+With the force =r= that is left on the replicas and the Hessian =A= of the ring, the action falls by =beta_N r . A^-1 r / 2= when the ring relaxes at its temperature, without the shift in time and the motions of the whole molecule. The estimate is the size of that number. It takes no evaluation beyond those of the rate. A band that meets a tight tolerance has an estimate far below 0.1, and noise in the forces of 1e-4 hartree/bohr leaves it there: for bands of H + CH_4 that met 1e-4 it was 0.004 at most. With a dozen replicas or fewer the ring is no orbit even on a converged band. The estimate can then pass 0.5 too, and the rate needs more replicas.
+
+The estimate leaves the prefactor out, which changes as well while the band moves. On curved valleys and a bent model molecule, in 1201 rates with an action that is off by more than 0.5, it was between 0.85 and 1.43 times the error of the action. The rate itself can miss by more: an unconverged band of that molecule missed by 1.5 with an estimate of 0.2. So relax the band until the estimate is small, and don't correct a rate with it.
+
 * Python and the C ABI
 =rginstanton.lineb_solve(surface, positions, atom_masses, energy, opt_tol, perp_tol, molecular=False, max_steps=1000, beads=0, ...)= runs the path and any requested rate calculation. =positions= is =(n_images, 3N)=. =atom_masses= is one mass per atom. The callback receives a matrix with one Cartesian geometry per row and returns the associated energy vector and gradient matrix. A calculator exception propagates. An unconverged search raises with the C status.
 

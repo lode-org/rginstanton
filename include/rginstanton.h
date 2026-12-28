@@ -437,12 +437,25 @@ int32_t rginstanton_lineb_free_motions(void);
  * thread. */
 const char *rginstanton_lineb_free_motion_names(void);
 
+/** Estimate of how far log_rate_over_reactant of the last LI-NEB call of this
+ * thread is off because the band is not the orbit of its temperature, as a band
+ * that has not converged on this surface. The forces left on the replicas give
+ * the change of the action, without a further evaluation. Above about 0.5 the
+ * band needs more steps, or more beads if it has converged. NaN without a rate,
+ * or where the fluctuations do not resolve the estimate.
+ * A small value does not prove the rate right. The estimate leaves out the
+ * prefactor, which changes too: a band of a bent molecule was off by 1.5 with an
+ * estimate of 0.2. */
+#define RGINSTANTON_HAS_LINEB_LOG_RATE_PATH_ERROR 1
+double rginstanton_lineb_log_rate_path_error(void);
+
 /** Evaluate the harmonic quantum TST rate on an already-converged path using
  * externally supplied Cartesian Hessians at a strictly increasing subset of
  * image indices `support_indices` (containing 0 and n_images - 1). `hessians`
  * holds `n_supports * dof * dof` row-major doubles (`dof = 3 * n_atoms`). Each
  * Hessian has the axes of its image in `positions`. The images of a molecule
- * need not be aligned with each other. */
+ * need not be aligned with each other. Nothing here checks that the path has
+ * converged: read rginstanton_lineb_log_rate_path_error() after the call. */
 rginstanton_status_t rginstanton_lineb_rate_from_hessians(const rginstanton_lineb_config_t *cfg,
                                        int64_t n_images, int64_t n_atoms,
                                        const double *positions,

@@ -39,7 +39,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
 use ndarray::ArrayView2;
-use ndarray::{Array1, Array2, ArrayView1, s};
+use ndarray::{Array1, Array2, ArrayView1, Axis, s};
 
 use super::action::l2;
 use super::free::{FreeMotions, Replicas, free_motions};
@@ -49,12 +49,14 @@ use super::path;
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
 use super::path::Curve;
 use crate::checked;
+use crate::cyclic_chain::CyclicChain;
 #[cfg(all(
     any(test, feature = "lineb-interpolated-hessian"),
     not(feature = "faer")
 ))]
 use crate::eigensolve::exact_eigh;
 use crate::error::SaddleError;
+use crate::gaussian_segment::GaussianSegment;
 use crate::linalg::numerical_hvp;
 use crate::minmode::PointSurface;
 use crate::path_search::check_difference;
@@ -142,6 +144,18 @@ pub struct HqtstRate {
     /// vibration without a frequency. Some are free on a smooth wall or in a
     /// uniform field, and [`Masses::molecule`] is not for these surfaces.
     pub free_motions: FreeMotions,
+    /// Estimate of how far [`Self::log_rate_over_reactant`] is off because the
+    /// path is not the orbit of its temperature, as a band that has not
+    /// converged. The forces left on the replicas give the change of the
+    /// action, over `ℏ`, to the second order. Above about 0.5 the band needs
+    /// more steps, or more replicas if it has converged. `None` where the
+    /// fluctuations do not resolve it.
+    ///
+    /// A small value does not prove the rate right. The estimate leaves out the
+    /// prefactor, which changes too: a band of a bent molecule was off by 1.5
+    /// with an estimate of 0.2. Nor does it cover the error of the Hessians or
+    /// of the number of replicas.
+    pub log_rate_path_error: Option<f64>,
     /// Log flux with the chosen gauge directions projected out. Free molecules
     /// require rigid-body factors and reactant normalization for an absolute rate.
     pub log_rate_over_reactant: f64,
@@ -310,6 +324,15 @@ fn hqtst_rate_observed<S: PointSurface>(
         }
         out
     })?;
+    let force = replica_force(path, &replicas, kappa, |bead| {
+        gradients.row(bead.min(beads - bead))
+    })?;
+    let block = |bead: usize| {
+        let mut block = &blocks[bead.min(beads - bead)] / kappa;
+        block.diag_mut().mapv_inplace(|value| value + 2.0);
+        block
+    };
+    let response = held_response(block, &gauges, &force);
     let modes = beads * dof - gauges.len();
     let curvature = calls.load(Ordering::Relaxed) - distinct;
     let free = Replicas {
@@ -323,7 +346,7 @@ fn hqtst_rate_observed<S: PointSurface>(
         path,
         &replicas,
         &energies,
-        (spectrum, modes),
+        (spectrum, response, modes),
         None,
         free,
         RateWork {
@@ -676,11 +699,6 @@ fn interpolated_rate_on_supports<S: PointSurface>(
         .map(|&idx| curve.knots()[idx])
         .collect();
     let blocks = interpolated_blocks(hessians, &support_knots, &replicas.parameter, dof, kappa)?;
-    let gauges = gauge_modes(&replicas.weighted, &path.masses, kappa, |bead, v| {
-        blocks[bead].dot(v)
-    })?;
-    let modes = beads * dof - gauges.len();
-    let spectrum = ring_spectrum(&blocks, kappa, gauges)?;
     let mut coordinates = Array2::zeros(replicas.weighted.dim());
     for (mut point, row) in coordinates.outer_iter_mut().zip(replicas.weighted.rows()) {
         point.assign(&path.masses.to_cartesian(row)?);
@@ -695,6 +713,12 @@ fn interpolated_rate_on_supports<S: PointSurface>(
         gradients.row_mut(i).assign(&gradient);
         energies.push(energy);
     }
+    let gauges = gauge_modes(&replicas.weighted, &path.masses, kappa, |bead, v| {
+        blocks[bead].dot(v)
+    })?;
+    let modes = beads * dof - gauges.len();
+    let force = replica_force(path, &replicas, kappa, |bead| gradients.row(bead))?;
+    let (spectrum, response) = ring_spectrum(&blocks, kappa, gauges, &force)?;
     let calls = AtomicUsize::new(0);
     let counted = crate::lineb::Counted {
         surface,
@@ -712,7 +736,7 @@ fn interpolated_rate_on_supports<S: PointSurface>(
         path,
         &replicas,
         &energies,
-        (spectrum, modes),
+        (spectrum, response, modes),
         step,
         free,
         RateWork {
@@ -727,6 +751,54 @@ fn interpolated_rate_on_supports<S: PointSurface>(
     Ok((rate, orbit))
 }
 
+/// The force that is left on the replicas, in units of the spring.
+fn replica_force<'a>(
+    path: &LinebPath<impl Sized>,
+    replicas: &path::Replicas,
+    kappa: f64,
+    gradient: impl Fn(usize) -> ArrayView1<'a, f64>,
+) -> Result<Array2<f64>, SaddleError> {
+    let beads = &replicas.weighted;
+    let count = beads.nrows();
+    let mut force = Array2::zeros(beads.dim());
+    for (bead, mut row) in force.outer_iter_mut().enumerate() {
+        let here = beads.row(bead);
+        let before = &here - &beads.row((bead + count - 1) % count);
+        let after = &here - &beads.row((bead + 1) % count);
+        let pull = path.masses.weighted_force(gradient(bead))?;
+        row.assign(&(before + after - pull / kappa));
+    }
+    Ok(force)
+}
+
+/// `f · x` of the displacement `x` that takes the force `f` away and holds the
+/// gauges. `block` is the diagonal block of a replica, in units of the spring.
+/// `None` where the fluctuations do not resolve `x`.
+fn held_response(
+    block: impl Fn(usize) -> Array2<f64>,
+    gauges: &[Array1<f64>],
+    force: &Array2<f64>,
+) -> Option<f64> {
+    let (count, dof) = force.dim();
+    let ends: Vec<_> = (0..count).map(|bead| block(bead) / 2.0).collect();
+    let links: Vec<_> = (0..count)
+        .map(|bead| GaussianSegment {
+            a: ends[bead].clone(),
+            l: Array2::eye(dof),
+            log_det_l: 0.0,
+            duration: 1.0,
+            minimum_caustic_distance: f64::INFINITY,
+            right_a: Some(ends[(bead + 1) % count].clone()),
+        })
+        .collect();
+    let gauges: Vec<_> = gauges.iter().map(|gauge| gauge.view()).collect();
+    let gauges = ndarray::stack(Axis(1), &gauges).ok()?;
+    let force = force.to_shape((count * dof, 1)).ok()?;
+    let chain = CyclicChain::new(&links, None, Some(gauges.view())).ok()?;
+    let moved = chain.solve(force.view()).ok()?.values;
+    Some((&moved * &force).sum())
+}
+
 struct RateWork {
     curvature: usize,
     beads: usize,
@@ -737,7 +809,7 @@ fn finish(
     path: &LinebPath<impl Sized>,
     replicas: &path::Replicas,
     energies: &[f64],
-    (spectrum, modes): (FluctuationSpectrum, usize),
+    (spectrum, response, modes): (FluctuationSpectrum, Option<f64>, usize),
     image_hessian_displacement: Option<f64>,
     (free_motions, free_molecule): (FreeMotions, bool),
     work: RateWork,
@@ -750,6 +822,11 @@ fn finish(
     let bead_action = bead_action(beads, energies, period, path.hbar)?;
     let line_action = (2.0 * path.action + path.energy * period) / path.hbar;
     let log_rate = log_rate(beads, period, path.hbar, log_abs_det, modes, bead_action)?;
+    let beta_n = period / (path.hbar * beads.nrows() as f64);
+    let spring = spring_constant(period, path.hbar, beads.nrows())?;
+    let log_rate_path_error = response
+        .map(|response| (0.5 * beta_n * spring * response).abs())
+        .filter(|error| error.is_finite());
     Ok(HqtstRate {
         temperature: path::temperature(0.5 * period, path.hbar, path.boltzmann)?,
         period,
@@ -761,6 +838,7 @@ fn finish(
         modes,
         free_molecule,
         free_motions,
+        log_rate_path_error,
         log_rate_over_reactant: log_rate,
         rate_over_reactant: if log_rate > f64::MAX.ln() {
             f64::INFINITY
@@ -1177,21 +1255,24 @@ fn ring_spectrum(
     blocks: &[Array2<f64>],
     kappa: f64,
     gauges: Vec<Array1<f64>>,
-) -> Result<FluctuationSpectrum, SaddleError> {
+    force: &Array2<f64>,
+) -> Result<(FluctuationSpectrum, Option<f64>), SaddleError> {
     // In units of the spring, the unit vectors of the gauges and the blocks
     // have the same size for every unit of time.
     let kept = blocks.len() * blocks[0].nrows() - gauges.len();
     let blocks: Vec<_> = blocks.iter().map(|block| block / kappa).collect();
-    let mut spectrum = match bordered_ring(&blocks, 1.0, &gauges)? {
-        Some(spectrum) => spectrum,
+    let (mut spectrum, response) = match bordered_ring(&blocks, 1.0, &gauges, force)? {
+        Some((spectrum, response)) => (spectrum, Some(response)),
         None => {
             let order = blocks.len() * blocks[0].nrows();
             check_memory(blocks.len(), 2 * order, order)?;
-            projected_log_abs_det(dense_ring(&blocks, 1.0), gauges)?
+            let response = held_response(|bead| blocks[bead].clone(), &gauges, force);
+            let spectrum = projected_log_abs_det(dense_ring(&blocks, 1.0), gauges)?;
+            (spectrum, response)
         }
     };
     spectrum.log_abs_det += kept as f64 * kappa.ln();
-    Ok(spectrum)
+    Ok((spectrum, response))
 }
 
 /// For orthonormal gauge columns G, the bordered Hessian [A G; Gᵀ 0]
@@ -1199,12 +1280,15 @@ fn ring_spectrum(
 /// negative eigenvalue per gauge. Eliminate each bead except the last one;
 /// keeping that bead and the gauges in the border closes the periodic chain.
 /// A poorly conditioned block requests the full symmetric projection.
+///
+/// The second result is `f · x` of [`held_response`], from the same elimination.
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
 fn bordered_ring(
     blocks: &[Array2<f64>],
     kappa: f64,
     gauges: &[Array1<f64>],
-) -> Result<Option<FluctuationSpectrum>, SaddleError> {
+    force: &Array2<f64>,
+) -> Result<Option<(FluctuationSpectrum, f64)>, SaddleError> {
     let last = blocks.len() - 1;
     let dof = blocks[0].nrows();
     let width = dof + gauges.len();
@@ -1219,6 +1303,10 @@ fn bordered_ring(
     }
     let mut update = Array2::<f64>::zeros((dof, dof));
     let mut coupling = Array2::<f64>::zeros((dof, width));
+    let mut carried = Array1::<f64>::zeros(dof);
+    let mut held = Array1::<f64>::zeros(width);
+    held.slice_mut(s![..dof]).assign(&force.row(last));
+    let mut response = 0.0;
     let mut result = FluctuationSpectrum {
         log_abs_det: 0.,
         negative_modes: 0,
@@ -1259,10 +1347,15 @@ fn bordered_ring(
         let inverse = scaled.dot(&vectors.t());
         let solved = inverse.dot(&coupling);
         border -= &coupling.t().dot(&solved);
+        let source = &force.row(i) + &carried;
+        let moved = inverse.dot(&source);
+        response += source.dot(&moved);
+        held -= &coupling.t().dot(&moved);
+        carried = moved * kappa;
         coupling = solved * kappa;
         update = inverse * (kappa * kappa);
     }
-    let (values, _) = crate::eigensolve::exact_eigh(border.view())?;
+    let (values, vectors) = crate::eigensolve::exact_eigh(border.view())?;
     let largest = values.iter().fold(0.0_f64, |scale, &x| scale.max(x.abs()));
     if values
         .iter()
@@ -1270,6 +1363,12 @@ fn bordered_ring(
     {
         return Ok(None);
     }
+    let along = vectors.t().dot(&held);
+    response += along
+        .iter()
+        .zip(&values)
+        .map(|(a, value)| a * a / value)
+        .sum::<f64>();
     let tail = summarize_spectrum(values.iter())?;
     result.log_abs_det += tail.log_abs_det;
     let Some(negative) = (result.negative_modes + tail.negative_modes).checked_sub(gauges.len())
@@ -1293,7 +1392,7 @@ fn bordered_ring(
         }
         result.log_abs_det -= metric.iter().map(|v| v.ln()).sum::<f64>();
     }
-    Ok(Some(result))
+    Ok(Some((result, response)))
 }
 
 /// Log absolute determinant of the symmetric ring Hessian restricted to
@@ -1370,7 +1469,13 @@ mod tests {
             ndarray::array![1., 2., -2., 0., 1., 1., 2., 0.],
         ]);
         let dense = projected_log_abs_det(dense_ring(&blocks, 0.5), gauges.clone()).unwrap();
-        let schur = bordered_ring(&blocks, 0.5, &gauges).unwrap().unwrap();
+        let force = ndarray::array![[1., -2.], [0.5, 3.], [2., 0.], [-1., 1.]];
+        let (schur, response) = bordered_ring(&blocks, 0.5, &gauges, &force)
+            .unwrap()
+            .unwrap();
+        let scaled = |bead: usize| &blocks[bead] / 0.5;
+        let chain = held_response(scaled, &gauges, &(&force / 0.5)).unwrap();
+        assert!((response - 0.5 * chain).abs() < 1e-10 * chain.abs());
         assert_eq!(schur.negative_modes, dense.negative_modes);
         assert!((schur.log_abs_det - dense.log_abs_det).abs() < 1e-11);
     }
@@ -1388,7 +1493,10 @@ mod tests {
             ndarray::array![2., 1., 3., 1.],
         ];
         let dense = projected_log_abs_det(dense_ring(&blocks, 0.4), gauges.clone()).unwrap();
-        let schur = bordered_ring(&blocks, 0.4, &gauges).unwrap().unwrap();
+        let force = Array2::zeros((4, 1));
+        let (schur, _) = bordered_ring(&blocks, 0.4, &gauges, &force)
+            .unwrap()
+            .unwrap();
         assert_eq!(schur.negative_modes, dense.negative_modes);
         assert!((schur.log_abs_det - dense.log_abs_det).abs() < 1e-11);
     }
@@ -1401,9 +1509,14 @@ mod tests {
             ndarray::array![[3.]],
         ];
         let gauges = orthonormalize(vec![ndarray::array![1., 2., 2.]]);
-        assert!(bordered_ring(&blocks, 1., &gauges).unwrap().is_none());
+        let force = ndarray::array![[1.], [-2.], [0.5]];
+        assert!(
+            bordered_ring(&blocks, 1., &gauges, &force)
+                .unwrap()
+                .is_none()
+        );
         let dense = projected_log_abs_det(dense_ring(&blocks, 1.), gauges.clone()).unwrap();
-        let measured = ring_spectrum(&blocks, 1., gauges).unwrap();
+        let (measured, _) = ring_spectrum(&blocks, 1., gauges, &force).unwrap();
         assert_eq!(measured.negative_modes, dense.negative_modes);
         assert_eq!(measured.log_abs_det, dense.log_abs_det);
     }
