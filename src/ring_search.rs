@@ -1351,6 +1351,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn a_search_goes_on_without_the_reference() {
         let run = |action: &RingAction, options: &RingSearchOptions| {
             let surface = Valley::new(cubic);
