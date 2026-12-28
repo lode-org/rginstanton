@@ -480,6 +480,37 @@ int main(void) {
     }
   }
 
+  double path_error = 0.;
+  for (int32_t relaxed = 0; relaxed < 2; ++relaxed) {
+    const rginstanton_status_t path = rginstanton_lineb_solve(
+        &cfg, N_IMAGES, N_ATOMS, pos, masses, 0, 0.25, 2000, relaxed ? 32 : 0,
+        surface, NULL, out_pos, &result);
+    const double error = rginstanton_lineb_log_rate_path_error();
+    if (path != RGINSTANTON_OK || (relaxed ? !(error < 0.1) : !isnan(error))) {
+      fprintf(stderr, "path error %g with a rate %d\n", error, relaxed);
+      return 1;
+    }
+    path_error = error;
+  }
+  double wide[N_IMAGES * DOF], curvature[N_IMAGES * DOF * DOF] = {0};
+  int64_t every[N_IMAGES];
+  for (int i = 0; i < N_IMAGES; ++i) {
+    every[i] = i;
+    for (int k = 0; k < DOF; ++k) {
+      const double off = k == 1 ? 1. - pow(2. * i / (N_IMAGES - 1) - 1., 2) : 0.;
+      wide[i * DOF + k] = out_pos[i * DOF + k] + off;
+      curvature[i * DOF * DOF + k * (DOF + 1)] = 1.;
+    }
+  }
+  const rginstanton_status_t bowed = rginstanton_lineb_rate_from_hessians(
+      &cfg, N_IMAGES, N_ATOMS, wide, masses, 0, 0.25, 32, N_IMAGES, every, curvature,
+      surface, NULL, 0, &result, NULL, NULL);
+  if (bowed != RGINSTANTON_OK || !(rginstanton_lineb_log_rate_path_error() > 10. * path_error)) {
+    fprintf(stderr, "bowed band: %s, path error %g after %g, %s\n", rginstanton_status_name(bowed),
+            rginstanton_lineb_log_rate_path_error(), path_error, rginstanton_last_error());
+    return 1;
+  }
+
   const int64_t large[] = {RGINSTANTON_LINEB_MAX_BEADS + 1, (int64_t)1 << 40, INT64_MAX};
   const int64_t ends[2] = {0, N_IMAGES - 1};
   double blocks[2 * DOF * DOF] = {0};

@@ -2656,3 +2656,70 @@ fn noise_that_hides_the_end_of_the_path_is_named() {
         assert!(calls < 3_000, "{calls} calls");
     }
 }
+
+/// A barrier along a curved valley.
+#[cfg(feature = "lineb-interpolated-hessian")]
+struct Valley;
+
+#[cfg(feature = "lineb-interpolated-hessian")]
+impl PointSurface for Valley {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let (height, side) = (x[0].cosh().powi(-2), 4.0);
+        let off = x[1] - 0.6 * height;
+        let slope = -2.0 * height * x[0].tanh();
+        Ok((
+            height + 0.5 * side * off * off,
+            Array1::from(vec![slope * (1.0 - 0.6 * side * off), side * off]),
+        ))
+    }
+}
+
+/// The right rate of an unconverged band is the one of the converged bands at
+/// its temperature.
+#[cfg(feature = "lineb-interpolated-hessian")]
+#[test]
+fn a_rate_tells_how_far_an_unconverged_band_puts_it_off() {
+    let band = |energy: f64, side: f64, steps| {
+        let turn = 1.02 * energy.powf(-0.5).acosh();
+        let seed = Array2::from_shape_fn((21, 2), |(i, k)| {
+            let x = turn * (0.1 * i as f64 - 1.0);
+            if k == 0 { x } else { side * x.cosh().powi(-2) }
+        });
+        let mut config = LinebConfig::new(1e-6, 1e-6);
+        config.hbar = 0.1;
+        let masses = Masses::coordinates(Array1::ones(2).view()).unwrap();
+        let mut session = LinebSession::new(config, masses, seed, energy).unwrap();
+        let ran = session.run(&Valley, steps).unwrap();
+        (session.path(&Valley).unwrap(), ran.status)
+    };
+    let mut converged = Vec::new();
+    for energy in [0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55] {
+        let (path, status) = band(energy, 0.48, 5000);
+        assert_eq!(status, LinebStatus::Converged);
+        let rate = hqtst_rate_interpolated_hessian(&Valley, &path, 32).unwrap();
+        assert!(rate.log_rate_path_error.unwrap() < 0.02, "{rate:?}");
+        converged.push((1.0 / rate.temperature, rate.log_rate_over_reactant));
+    }
+    let right = |x: f64| -> f64 {
+        let weight = |a: f64| -> f64 {
+            let others = converged.iter().map(|point| point.0).filter(|b| *b != a);
+            others.map(|b| (x - b) / (a - b)).product()
+        };
+        converged.iter().map(|(a, rate)| weight(*a) * rate).sum()
+    };
+    for steps in [1, 5] {
+        let (path, status) = band(0.4, 0.36, steps);
+        assert_eq!(status, LinebStatus::Running);
+        for rate in [
+            hqtst_rate_interpolated_hessian(&Valley, &path, 32).unwrap(),
+            hqtst_rate(&Valley, &path, 32).unwrap(),
+        ] {
+            let off = right(1.0 / rate.temperature) - rate.log_rate_over_reactant;
+            let told = rate.log_rate_path_error.unwrap();
+            assert!(
+                off > 1.0 && (0.8..1.2).contains(&(told / off)),
+                "{steps} steps: off by {off}, told {told}"
+            );
+        }
+    }
+}

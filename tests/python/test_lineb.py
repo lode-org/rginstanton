@@ -270,6 +270,39 @@ def test_a_rate_does_not_fail_where_only_a_moved_copy_does() -> None:
         solve_pair(edge=-1.0)
 
 
+def test_a_rate_of_a_band_that_has_not_converged_warns() -> None:
+    def surface(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        height = np.cosh(x[:, 0]) ** -2
+        off = x[:, 1] - 0.6 * height
+        slope = -2 * height * np.tanh(x[:, 0])
+        gradient = np.stack([slope * (1 - 2.4 * off), 4 * off, x[:, 2]], axis=1)
+        return height + 2 * off**2 + x[:, 2] ** 2 / 2, gradient
+
+    def rate(positions: np.ndarray) -> LinebResult:
+        step = 1e-5 * np.eye(3)
+        hessians = np.stack([(surface(x + step)[1] - surface(x - step)[1]) / 2e-5 for x in positions])
+        return lineb_rate_from_hessians(
+            surface, positions, np.ones(1), 0.4, 32, hessians, hbar=0.1, batch_surface=True
+        )
+
+    options = {"hbar": 0.1, "batch_surface": True, "max_steps": 5000}
+    straight = np.zeros((11, 3))
+    straight[:, 0] = np.linspace(-1.05, 1.05, 11)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        path = lineb_solve(surface, straight, np.ones(1), 0.4, 1e-5, 1e-5, **options)
+        assert path.log_rate_path_error is None
+        converged = rate(path.positions)
+    assert converged.log_rate_path_error < 0.05
+    with pytest.warns(RuntimeWarning, match="is no converged instanton") as seen:
+        result = rate(straight)
+    assert [warning.filename for warning in seen] == [__file__]
+    assert result.log_rate_path_error > 1
+    with pytest.warns(RuntimeWarning, match="is no converged instanton"):
+        solved = lineb_solve(surface, straight, np.ones(1), 0.4, 1e9, 1e9, beads=32, **options)
+    assert solved.log_rate_path_error > 1
+
+
 def test_lineb_fixed_endpoint_coefficient() -> None:
     positions, energy, _ = eckart_seed()
     result = lineb_solve(eckart, positions, np.ones(1), energy, 0.5, 0.5, endpoint_kappa=0.2)

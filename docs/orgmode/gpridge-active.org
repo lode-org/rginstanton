@@ -132,7 +132,9 @@ include both endpoints =0= and =n_images - 1=). In Python and C a Hessian has th
 axes of its row in =positions=, in Rust those of its row in =path.cartesian=.
 The call mass-weights and interpolates the Hessians onto the =beads=
 imaginary-time ring, and returns the exact same rate and mode-index diagnostics
-as an inline rate calculation.
+as an inline rate calculation. Nothing in it relaxes the band. Read
+=log_rate_path_error= of the result, which is large when the band has not
+converged on =surface=. Python warns above 0.5.
 
 #+begin_src python
 from rginstanton import lineb_rate_from_hessians
