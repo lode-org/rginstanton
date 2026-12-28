@@ -341,7 +341,8 @@ fn second_try_stopped(status: &PathSearchStatus) -> &str {
 /// therefore goes on while the next step is longer than a millionth of the
 /// extent of the path, until only the noise of the forces is left, in at most
 /// eight steps. At a tolerance that suits exact forces, such as the default,
-/// it seldom needs any.
+/// it seldom needs any. A first path that has already converged costs one set of
+/// Hessians for this.
 ///
 /// The rate takes [`RingSearch::ring`] and not `action`. The counts are those of
 /// all tries, `observe` sees the states of all, and
@@ -400,7 +401,7 @@ pub fn optimize_ring<S: PathSurface + ?Sized>(
         let options = &options.with_full_stationarity(true);
         hessians = found.leave_reference(planes, hessians, surface, options, &mut observe)?;
     }
-    if found.converged() && !hessians.is_empty() {
+    if found.converged() {
         found.settle(constraints, hessians, surface, options, observe)?;
     }
     Ok(found)
@@ -470,7 +471,8 @@ impl RingSearch {
     }
 
     /// Go on from the converged path until only the noise of the forces is
-    /// left. `hessians` are those of the last step to it.
+    /// left. `hessians` are those of the last step to it, and none when the first
+    /// path had converged.
     ///
     /// A force that the tolerance accepts leaves a soft vibration, such as the
     /// bend of a nearly straight molecule, far from its minimum, and the rate
@@ -494,18 +496,17 @@ impl RingSearch {
         let (mut search, mut state) = Search::resume(&ring, constraints, surface, *options, self)?;
         let least = SETTLED * extent(&state.path);
         let far = |step: &Vec<Array1<f64>>| largest_norm(step) > least;
-        search.hessians = hessians;
-        if !search.step_from(&state)?.as_ref().is_some_and(far) {
-            return Ok(());
+        if !hessians.is_empty() {
+            search.hessians = hessians;
+            if !search.step_from(&state)?.as_ref().is_some_and(far) {
+                return Ok(());
+            }
         }
         search.look_along(&mut state)?;
         let mut step = search.step_from(&state)?;
         for _ in 0..SETTLING_STEPS {
             let Some(own) = step.filter(far) else { break };
-            if largest_norm(&own) > options.maximum_step {
-                break;
-            }
-            let mut next = search.trial(&state, &own, 1.0)?;
+            let mut next = search.trial(&state, &own, search.admitted(&own))?;
             search.look_along(&mut next)?;
             let Some(further) = search.step_from(&next)? else {
                 break;
@@ -1591,9 +1592,10 @@ mod tests {
         assert!(has_reference_to_leave(&action));
     }
 
-    /// Neither part of the search takes a step, and there are no Hessians.
+    /// No part of the search takes a step. One set of Hessians tells that no
+    /// soft vibration is off its minimum.
     #[test]
-    fn a_path_at_rest_on_both_rings_needs_no_hessians() {
+    fn a_path_at_rest_on_both_rings_stays() {
         let surface = Valley::new(cubic);
         let plain = ring(None, 60, RingClosure::Reflected);
         let start = bounce(&plain, 1.3);
@@ -1611,7 +1613,8 @@ mod tests {
         let found = optimize_ring(&action, path, None, &surface, &loose, |_| ()).unwrap();
         assert!(found.converged() && found.ring == plain);
         assert_eq!(&found.state.path, path);
-        assert_eq!(found.state.counts.search_hessians, 0);
+        let counts = found.state.counts;
+        assert_eq!((counts.steps, counts.search_hessians), (0, 60));
     }
 
     /// The new nodes lie on the same curve, and the same nodes come back.
