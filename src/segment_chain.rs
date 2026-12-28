@@ -57,6 +57,7 @@ pub(crate) fn require_reduced_planck(reduced_planck: f64) -> Result<(), SaddleEr
 
 /// The operator restricted to the complement of one unit nodal direction.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct RestrictedDeterminant {
     /// `log |D|` of the restricted operator.
     pub log_abs_d: f64,

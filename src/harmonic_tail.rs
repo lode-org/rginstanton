@@ -40,6 +40,7 @@ pub(crate) fn log_sech(x: f64) -> f64 {
 
 /// One round-trip tail from a matching point.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct HarmonicTail {
     /// Round-trip action, the matching displacement dotted with the momentum.
     pub action: f64,

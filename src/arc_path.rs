@@ -10,6 +10,7 @@ use crate::reparam::{Spline, SplineEnds};
 pub use rgsaddle::arc_path::{ArcPath, PathFrame, PathGeometry};
 /// One sample of inverted-potential motion on a normalized path.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct TrajectoryPoint {
     /// Time from the left turning point.
     pub time: f64,

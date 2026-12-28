@@ -700,6 +700,7 @@ pub fn fixed_energy_action(
 
 /// Fixed-energy action of a path whose potential is linear on each link.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct LinearPotentialAction {
     /// Abbreviated action over `hbar`, on the scale of
     /// [`fixed_energy_action`].

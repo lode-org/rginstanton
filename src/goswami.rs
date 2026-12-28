@@ -420,6 +420,7 @@ impl GoswamiInput {
 
 /// Non-parametric Goswami factor `G(E) = exp(ln G(E))` and associated invariants.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct GoswamiFactor {
     /// Dimensionless log correction `ln G(E) = S_0^raw / ℏ − ln(1 + exp(σ_eff))`.
     pub log_g: f64,
@@ -727,6 +728,7 @@ pub fn effective_w2_dynamic(w2: f64, w2_top: f64) -> f64 {
 /// Thermal Boltzmann-weighted Goswami flux evaluated by delegating the energy
 /// integral to [`rgmin::laplace_quad::integrate_laplace_1d`].
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct ThermalGoswamiResult {
     /// Inverse temperature `β = 1 / (k_B T)`.
     pub beta: f64,

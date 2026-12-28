@@ -68,6 +68,7 @@ pub enum ReferenceDiscretization {
 
 /// Action of one link and its derivatives with respect to the two ends.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct HarmonicLinkEvaluation {
     pub action: f64,
     pub left_gradient: Array1<f64>,
