@@ -2723,3 +2723,91 @@ fn a_rate_tells_how_far_an_unconverged_band_puts_it_off() {
         }
     }
 }
+
+/// A barrier with a soft bend beside it that rests at `REST`.
+#[cfg(feature = "lineb-interpolated-hessian")]
+struct SoftBend {
+    beside: bool,
+}
+
+#[cfg(feature = "lineb-interpolated-hessian")]
+impl SoftBend {
+    const REST: f64 = 0.3;
+}
+
+#[cfg(feature = "lineb-interpolated-hessian")]
+impl PointSurface for SoftBend {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        if !self.beside && x[1] < 0.42 {
+            return Err(SaddleError::Surface("no forces beside the path".into()));
+        }
+        let height = x[0].cosh().powi(-2);
+        let (stiffness, rest) = (0.02, Self::REST);
+        let bent = x[1] * x[1] - rest * rest;
+        Ok((
+            height + stiffness * bent * bent / (8.0 * rest * rest),
+            Array1::from(vec![
+                -2.0 * height * x[0].tanh(),
+                stiffness * bent * x[1] / (2.0 * rest * rest),
+            ]),
+        ))
+    }
+}
+
+/// The force of the bend is below 2e-3 and its curvature twice that at rest.
+#[cfg(feature = "lineb-interpolated-hessian")]
+#[test]
+fn a_rate_tells_how_far_a_soft_bend_puts_its_prefactor_off() {
+    const HBAR: f64 = 0.1;
+    let band = |bend: f64| {
+        let energy = 0.4_f64;
+        let turn = energy.powf(-0.5).acosh();
+        let seed = Array2::from_shape_fn((21, 2), |(i, k)| {
+            if k == 0 {
+                turn * (0.1 * i as f64 - 1.0)
+            } else {
+                bend
+            }
+        });
+        let mut config = LinebConfig::new(2.5e-3, 2.5e-3);
+        config.hbar = HBAR;
+        let masses = Masses::coordinates(Array1::ones(2).view()).unwrap();
+        let surface = SoftBend { beside: true };
+        let mut session = LinebSession::new(config, masses, seed, energy).unwrap();
+        assert_eq!(
+            session.run(&surface, 5000).unwrap().status,
+            LinebStatus::Converged
+        );
+        session.path(&surface).unwrap()
+    };
+    // The change of the action with the period is left out.
+    let value =
+        |rate: &rginstanton::HqtstRate| rate.log_rate_over_reactant + 0.4 * rate.period / HBAR;
+    let beside = SoftBend { beside: true };
+    let (right, loose) = (band(SoftBend::REST), band(0.45));
+    for rate in [hqtst_rate::<SoftBend>, hqtst_rate_interpolated_hessian] {
+        let exact = rate(&beside, &right, 32).unwrap();
+        assert!(exact.log_rate_path_error.unwrap() < 0.05, "{exact:?}");
+        let rate_there = rate(&beside, &loose, 32).unwrap();
+        let off = (value(&rate_there) - value(&exact)).abs();
+        let told = rate_there.log_rate_path_error.unwrap();
+        assert!(
+            off > 0.3 && (0.6..1.6).contains(&(told / off)),
+            "off by {off}, told {told}"
+        );
+        assert!(rate_there.path_error_evaluations > 0);
+        let alone = rate(&SoftBend { beside: false }, &loose, 32).unwrap();
+        assert_eq!(
+            alone.log_rate_over_reactant,
+            rate_there.log_rate_over_reactant
+        );
+        assert!(alone.log_rate_path_error.unwrap() < 0.2 * told, "{alone:?}");
+        assert_eq!(
+            rate_there.evaluations,
+            rate_there.curvature_evaluations
+                + rate_there.bead_evaluations
+                + rate_there.motion_evaluations
+                + rate_there.path_error_evaluations
+        );
+    }
+}

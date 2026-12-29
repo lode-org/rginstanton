@@ -455,11 +455,14 @@ def test_interpolated_hessian_orbit_reuses_each_measured_replica(beads):
     assert result.curvature_evaluations == 2*positions.size
     assert result.bead_evaluations == beads
     assert result.image_hessian_step == 0.005
-    assert result.rate_calls == 2*positions.size+beads
+    # The error of the band may take more, after the orbit.
+    beside = result.rate_calls - 2*positions.size - beads
+    assert beside >= 0
+    orbit = observed[len(observed)-beside-beads:len(observed)-beside]
     assert result.log_rate_over_reactant == plain.log_rate_over_reactant
     assert result.orbit is not None
-    np.testing.assert_array_equal(result.orbit.positions,np.concatenate([row for row, _ in observed[-beads:]]))
-    np.testing.assert_array_equal(result.orbit.gradients,np.concatenate([g for _,g in observed[-beads:]]))
+    np.testing.assert_array_equal(result.orbit.positions,np.concatenate([row for row, _ in orbit]))
+    np.testing.assert_array_equal(result.orbit.gradients,np.concatenate([g for _,g in orbit]))
 
 
 def test_hessian_step_lost_in_rounding_is_an_error():

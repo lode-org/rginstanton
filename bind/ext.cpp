@@ -224,7 +224,7 @@ std::string path_warning(double error) {
   std::snprintf(size, sizeof size, "%.2g", error);
   return std::string("the band is no converged instanton of this surface, and log_rate_over_reactant "
                      "is off by about ") + size +
-         " from its action alone: relax the band further on the surface that gives the rate, or use more "
+         " for this reason: relax the band further on the surface that gives the rate, or use more "
          "beads if it has converged there";
 }
 
@@ -583,7 +583,7 @@ NB_MODULE(_core, m) {
       .def_ro("energy_noise", &LinebResultPy::energy_noise,
               "Standard deviation of the noise in the energies where it decided how finely half_period was measured, or None.")
       .def_ro("log_rate_path_error", &LinebResultPy::log_rate_path_error,
-              "Estimate of how far log_rate_over_reactant is off because the band is not the orbit of its temperature. Above 0.5 it gives a RuntimeWarning. A small value and no warning do not prove the rate right: the estimate covers the action and leaves out the prefactor, which changes too. A band of a bent molecule was off by 1.5 with an estimate of 0.2. None without a rate or where it can't be told.")
+              "Estimate of how far log_rate_over_reactant is off because the band is not the orbit of its temperature. Above 0.5 it gives a RuntimeWarning. It holds the change of the action and of the prefactor when the ring takes one step to the orbit. A small value and no warning do not prove the rate right, because one step may not reach the orbit. None without a rate or where it can't be told.")
       .def_ro("modes", &LinebResultPy::modes,
               "Fluctuation eigenvalues retained after gauge projection, or None without a rate.")
       .def_prop_ro("iterations", [](const LinebResultPy &report) { return report.iterations; },
@@ -661,5 +661,5 @@ NB_MODULE(_core, m) {
       "Cartesian Hessians at support_indices (containing 0 and n_images - 1). Each Hessian has "
       "the axes of its row in positions. A path that has not converged on this surface gives a "
       "RuntimeWarning when log_rate_path_error is above 0.5. No warning is no proof that the rate "
-      "is right, because that estimate leaves out the prefactor.");
+      "is right, because that estimate follows the band for one step only.");
 }
