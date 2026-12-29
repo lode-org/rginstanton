@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- With GPRidge 2.0 the feature `gpridge` uses all functions of the library again. GPRidge 2.0 starts its minor interface number at 0, and the check read only that number, so it took the library for an old one: the product of a Hessian with a vector was missing without a word, the variance of the trace of a Hessian and the joint covariance gave an error, every update refitted the model, and the Cholesky solver was never chosen. The check now reads the major and the minor number together. Hessians themselves were right before.
+- A GPRidge with a major interface number above 2 stops the build with a message.
+- `gpridge::library_limits` says what an old GPRidge lacks, which version it needs and what happens without it. The error of `Model::hessian_trace_variance` with an old GPRidge had no text and now has this one.
 - `MetastableWell::ring_rate` gave rates of bent molecules that were off to one side, by more than their `log_rate_error`, when the forces had noise. A soft bend is far from its minimum at a force that a tolerance above the noise accepts, and the rate took its Hessians there.
   - `optimize_ring` goes on after it has converged until only the noise of the forces is left, in at most eight steps with new Hessians, and more only where `maximum_step` cuts them short. A first path that has already converged takes one set of Hessians, where it took none. On 296 model wells with exact forces, tolerances of 1e-7, the default, and below changed no digit and no call. A tolerance of 1e-3 takes about a sixth more evaluations. With noise of 1e-4 the rings of the molecules below take 256 on average instead of 170.
   - The step in `ring_rate` that takes the nodes onto the orbit changes the Hessian as the rotations of a molecule ask. With exact forces that moves rates of molecules by less than a tenth of their error, and those of other systems not at all.
