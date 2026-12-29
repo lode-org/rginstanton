@@ -29,6 +29,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - With noise of 1e-4 in the forces, 7 of 288 good rates of H + CH4 now get the warning.
   - This takes evaluations where a vibration is soft: about 110 gradients at 32 replicas in these chains and 210 for H + CH4. That is 30 % more for `hqtst_rate`, and four times as many in all where the caller gives the Hessians. `HqtstRate::path_error_evaluations` counts them, and `rate_calls` of Python and C has them. A band without soft vibrations takes none.
   - Where the change of the prefactor can't be told, the estimate holds the action alone. That is so where the surface fails beside the path. `path_error_is_lower_limit` of `HqtstRate` and of the Python result says it now, and `rginstanton_lineb_path_error_is_lower_limit()` in C.
+- `log_rate_path_error` left out the errors of the Hessians. Noise in the forces is divided by the default `image_hessian_step`, which is 6e-6 of the path, and a step that is too long makes a soft vibration look stiff. Both put `ln k` off by more than 1 without a warning.
+  - The estimate now holds both. The noise is twice its standard deviation, from how far the measured Hessians are from symmetric. For a step above 1e-4 of the path, the Hessian of the middle image is measured once more over twice the step. No rate changes, and Python names the Hessians in its `RuntimeWarning` when most of the error is theirs.
+  - `log_rate_hessian_error` of `HqtstRate` and of the Python result is their part of the estimate, and `rginstanton_lineb_log_rate_hessian_error()` in C, with the macro `RGINSTANTON_HAS_LINEB_LOG_RATE_HESSIAN_ERROR`.
+  - On 1657 rates of model chains, with steps up to 0.3 of the path and noise up to 3e-5 in the forces, 350 were off by more than 0.5. The estimate was above 0.5 in 30 of these and is in all 350 now. It is also above 0.5 in 90 rates that are off by less, 9 of them by less than 0.05. All but one of the 90 have noise, which can be small by chance in one rate. For CH3 + CH4 on GFN2-xTB, 12 of 22 rates were off by 0.6 to 10 with an estimate below 0.4, and all 12 have one above 0.5 now.
+  - The default step takes no more evaluations. A step above 1e-4 of the path takes two gradients for each coordinate, once. Where the surface fails at twice the step, `path_error_is_lower_limit` is true.
+  - The step of Hessians that the caller gives can't be told, and their noise only where they come as measured. Hessians that were made symmetric show none.
 
 ## [0.10.0] - 2026-12-28
 
