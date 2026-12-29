@@ -93,6 +93,12 @@ class LinebResult:
         """
 
     @property
+    def path_error_is_lower_limit(self) -> bool:
+        """
+        Whether log_rate_path_error holds the action alone, because the change of the prefactor could not be told, as where the surface fails beside the path.
+        """
+
+    @property
     def modes(self) -> int | None:
         """
         Fluctuation eigenvalues retained after gauge projection, or None without a rate.

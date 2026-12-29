@@ -486,7 +486,8 @@ int main(void) {
         &cfg, N_IMAGES, N_ATOMS, pos, masses, 0, 0.25, 2000, relaxed ? 32 : 0,
         surface, NULL, out_pos, &result);
     const double error = rginstanton_lineb_log_rate_path_error();
-    if (path != RGINSTANTON_OK || (relaxed ? !(error < 0.1) : !isnan(error))) {
+    if (path != RGINSTANTON_OK || (relaxed ? !(error < 0.1) : !isnan(error)) ||
+        rginstanton_lineb_path_error_is_lower_limit()) {
       fprintf(stderr, "path error %g with a rate %d\n", error, relaxed);
       return 1;
     }

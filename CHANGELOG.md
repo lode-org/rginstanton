@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - On 384 rates of model chains of three and four atoms, at tolerances from 2e-4 to 1.2e-3, 156 were off by more than 0.5. The estimate was below 0.5 in 150 of these and is in 6 now. None of the 132 rates that were off by less than 0.1 has an estimate above 0.5. For CH3 + CH4 on GFN2-xTB, 6 of 12 rates were off by 0.6 to 1.8 without a warning, and all 6 have one now. The estimate can be several times the error for a group that turns.
   - With noise of 1e-4 in the forces, 7 of 288 good rates of H + CH4 now get the warning.
   - This takes evaluations where a vibration is soft: about 110 gradients at 32 replicas in these chains and 210 for H + CH4. That is 30 % more for `hqtst_rate`, and four times as many in all where the caller gives the Hessians. `HqtstRate::path_error_evaluations` counts them, and `rate_calls` of Python and C has them. A band without soft vibrations takes none.
+  - Where the change of the prefactor can't be told, the estimate holds the action alone. That is so where the surface fails beside the path. `path_error_is_lower_limit` of `HqtstRate` and of the Python result says it now, and `rginstanton_lineb_path_error_is_lower_limit()` in C.
 
 ## [0.10.0] - 2026-12-28
 

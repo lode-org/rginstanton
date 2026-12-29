@@ -1153,6 +1153,8 @@ fn a_linear_molecule_has_five_free_motions() {
         let path = session.path(&Pair { wall }).unwrap();
         let rate = hqtst_rate(&Pair { wall }, &path, 8).unwrap();
         assert_eq!(rate.free_motions.count, count);
+        let told = rate.log_rate_path_error.is_some();
+        assert_eq!(rate.path_error_is_lower_limit, told, "{rate:?}");
         assert_eq!(rate.free_molecule, count == 5);
         assert_eq!(rate.free_motions.to_string(), text);
     }
@@ -2802,6 +2804,8 @@ fn a_rate_tells_how_far_a_soft_bend_puts_its_prefactor_off() {
             rate_there.log_rate_over_reactant
         );
         assert!(alone.log_rate_path_error.unwrap() < 0.2 * told, "{alone:?}");
+        assert!(alone.path_error_is_lower_limit);
+        assert!(!rate_there.path_error_is_lower_limit && !exact.path_error_is_lower_limit);
         assert_eq!(
             rate_there.evaluations,
             rate_there.curvature_evaluations

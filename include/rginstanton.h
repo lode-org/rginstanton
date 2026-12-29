@@ -449,6 +449,12 @@ const char *rginstanton_lineb_free_motion_names(void);
 #define RGINSTANTON_HAS_LINEB_LOG_RATE_PATH_ERROR 1
 double rginstanton_lineb_log_rate_path_error(void);
 
+/** 1 when that estimate is only a lower limit, and 0 otherwise. It then holds the
+ * action alone, because the change of the prefactor could not be told, as where
+ * the surface fails beside the path. */
+#define RGINSTANTON_HAS_LINEB_PATH_ERROR_IS_LOWER_LIMIT 1
+int32_t rginstanton_lineb_path_error_is_lower_limit(void);
+
 /** Evaluate the harmonic quantum TST rate on an already-converged path using
  * externally supplied Cartesian Hessians at a strictly increasing subset of
  * image indices `support_indices` (containing 0 and n_images - 1). `hessians`

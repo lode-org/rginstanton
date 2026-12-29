@@ -6,6 +6,7 @@ use std::ffi::{CString, c_char};
 thread_local! {
     static ENERGY_NOISE: Cell<f64> = const { Cell::new(f64::NAN) };
     static FREE_MOLECULE: Cell<bool> = const { Cell::new(false) };
+    static PATH_ERROR_IS_LOWER_LIMIT: Cell<bool> = const { Cell::new(false) };
     static FREE_MOTIONS: Cell<i32> = const { Cell::new(0) };
     static LOG_RATE_PATH_ERROR: Cell<f64> = const { Cell::new(f64::NAN) };
     static FREE_MOTION_NAMES: RefCell<CString> = RefCell::new(c_string(""));
@@ -41,6 +42,7 @@ pub(super) fn set_energy_noise(noise: Option<f64>) {
 pub(super) fn set_rate_checks(rate: Option<&HqtstRate>) {
     let path_error = rate.and_then(|rate| rate.log_rate_path_error);
     LOG_RATE_PATH_ERROR.set(path_error.unwrap_or(f64::NAN));
+    PATH_ERROR_IS_LOWER_LIMIT.set(rate.is_some_and(|rate| rate.path_error_is_lower_limit));
     FREE_MOLECULE.set(rate.is_some_and(|rate| rate.free_molecule));
     // Six at most.
     FREE_MOTIONS.set(rate.map_or(0, |rate| rate.free_motions.count as i32));
@@ -76,6 +78,13 @@ pub extern "C" fn rginstanton_lineb_free_motion_names() -> *const c_char {
 #[unsafe(no_mangle)]
 pub extern "C" fn rginstanton_lineb_log_rate_path_error() -> f64 {
     LOG_RATE_PATH_ERROR.get()
+}
+
+/// 1 when that estimate holds the action alone, because the change of the
+/// prefactor could not be told, and 0 otherwise.
+#[unsafe(no_mangle)]
+pub extern "C" fn rginstanton_lineb_path_error_is_lower_limit() -> i32 {
+    i32::from(PATH_ERROR_IS_LOWER_LIMIT.get())
 }
 
 /// Standard deviation of the noise in the energies that decided how finely the

@@ -160,6 +160,7 @@ struct LinebResultPy {
   std::optional<std::int64_t> modes;
   std::optional<double> energy_noise;
   std::optional<double> log_rate_path_error;
+  bool path_error_is_lower_limit = false;
   rginstanton_lineb_counts_t counts{};
 };
 
@@ -361,6 +362,7 @@ LinebResultPy lineb_solve_python(nb::callable fn, Matrix positions, Vector atom_
   const double energy_noise = rginstanton_lineb_energy_noise();
   const std::string free_motions = free_motion_warning();
   const double path_error = rginstanton_lineb_log_rate_path_error();
+  const bool lower_limit = rginstanton_lineb_path_error_is_lower_limit() != 0;
   if (ctx.has_error()) {
     try {
       rethrow_unless_rated(ctx, status);
@@ -406,6 +408,7 @@ LinebResultPy lineb_solve_python(nb::callable fn, Matrix positions, Vector atom_
   if (modes >= 0) out.modes = modes;
   if (!std::isnan(energy_noise)) out.energy_noise = energy_noise;
   if (!std::isnan(path_error)) out.log_rate_path_error = path_error;
+  out.path_error_is_lower_limit = lower_limit;
   warn(free_motions);
   warn(path_warning(path_error));
   return out;
@@ -484,6 +487,7 @@ LinebResultPy lineb_rate_from_hessians_python(
   const double energy_noise = rginstanton_lineb_energy_noise();
   const std::string free_motions = free_motion_warning();
   const double path_error = rginstanton_lineb_log_rate_path_error();
+  const bool lower_limit = rginstanton_lineb_path_error_is_lower_limit() != 0;
   rethrow_unless_rated(ctx, status);
   if (status != RGINSTANTON_OK) {
     if (!state.error.empty()) throw std::invalid_argument(state.error);
@@ -507,6 +511,7 @@ LinebResultPy lineb_rate_from_hessians_python(
   if (modes >= 0) out.modes = modes;
   if (!std::isnan(energy_noise)) out.energy_noise = energy_noise;
   if (!std::isnan(path_error)) out.log_rate_path_error = path_error;
+  out.path_error_is_lower_limit = lower_limit;
   warn(free_motions);
   warn(path_warning(path_error));
   return out;
@@ -584,6 +589,8 @@ NB_MODULE(_core, m) {
               "Standard deviation of the noise in the energies where it decided how finely half_period was measured, or None.")
       .def_ro("log_rate_path_error", &LinebResultPy::log_rate_path_error,
               "Estimate of how far log_rate_over_reactant is off because the band is not the orbit of its temperature. Above 0.5 it gives a RuntimeWarning. It holds the change of the action and of the prefactor when the ring takes one step to the orbit. A small value and no warning do not prove the rate right, because one step may not reach the orbit. None without a rate or where it can't be told.")
+      .def_ro("path_error_is_lower_limit", &LinebResultPy::path_error_is_lower_limit,
+              "Whether log_rate_path_error holds the action alone, because the change of the prefactor could not be told, as where the surface fails beside the path.")
       .def_ro("modes", &LinebResultPy::modes,
               "Fluctuation eigenvalues retained after gauge projection, or None without a rate.")
       .def_prop_ro("iterations", [](const LinebResultPy &report) { return report.iterations; },

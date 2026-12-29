@@ -156,12 +156,15 @@ pub struct HqtstRate {
     /// takes [`Self::path_error_evaluations`] geometries. Where soft vibrations
     /// are far from their place it is by far the larger part. Where the surface
     /// has no forces there, or the molecule has [`Self::free_motions`], only the
-    /// action counts.
+    /// action counts, and [`Self::path_error_is_lower_limit`] says so.
     ///
     /// A small value does not prove the rate right: one step may not reach the
     /// orbit. Nor does it cover the error of the Hessians or of the number of
     /// replicas.
     pub log_rate_path_error: Option<f64>,
+    /// Whether [`Self::log_rate_path_error`] is there but holds the action alone,
+    /// because the change of the prefactor could not be told.
+    pub path_error_is_lower_limit: bool,
     /// Log flux with the chosen gauge directions projected out. Free molecules
     /// require rigid-body factors and reactant normalization for an absolute rate.
     pub log_rate_over_reactant: f64,
@@ -847,8 +850,8 @@ fn held_response(
 struct Left {
     /// `f · x` of [`held_response`].
     response: f64,
-    /// The change of `ln k` by the prefactor, zero where it can't be told.
-    prefactor: f64,
+    /// The change of `ln k` by the prefactor, where it can be told.
+    prefactor: Option<f64>,
 }
 
 fn ring_left<S: PointSurface>(
@@ -867,7 +870,7 @@ fn ring_left<S: PointSurface>(
     };
     Ok(Some(Left {
         response,
-        prefactor: prefactor.unwrap_or(0.0),
+        prefactor,
     }))
 }
 
@@ -897,8 +900,11 @@ fn finish(
     let log_rate = log_rate(beads, period, path.hbar, log_abs_det, modes, bead_action)?;
     let beta_n = period / (path.hbar * beads.nrows() as f64);
     let spring = spring_constant(period, path.hbar, beads.nrows())?;
+    let action_alone = left.as_ref().is_some_and(|left| left.prefactor.is_none());
     let log_rate_path_error = left
-        .map(|left| (0.5 * beta_n * spring * left.response).abs() + left.prefactor.abs())
+        .map(|left| {
+            (0.5 * beta_n * spring * left.response).abs() + left.prefactor.unwrap_or(0.0).abs()
+        })
         .filter(|error| error.is_finite());
     Ok(HqtstRate {
         temperature: path::temperature(0.5 * period, path.hbar, path.boltzmann)?,
@@ -912,6 +918,7 @@ fn finish(
         free_molecule,
         free_motions,
         log_rate_path_error,
+        path_error_is_lower_limit: action_alone && log_rate_path_error.is_some(),
         log_rate_over_reactant: log_rate,
         rate_over_reactant: if log_rate > f64::MAX.ln() {
             f64::INFINITY
