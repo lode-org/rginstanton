@@ -387,6 +387,53 @@ def test_a_rate_says_when_the_surface_hides_the_error_of_its_prefactor() -> None
     assert not whole.path_error_is_lower_limit
 
 
+def test_a_rate_says_what_the_step_and_noise_of_its_hessians_do() -> None:
+    def surface(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        height = np.cosh(x[:, 0]) ** -2
+        bent = x[:, 1] ** 2 - 0.09
+        slope = [-2 * height * np.tanh(x[:, 0]), bent * x[:, 1] / 9, x[:, 2]]
+        return height + bent**2 / 36 + x[:, 2] ** 2 / 2, np.stack(slope, axis=1)
+
+    seed = np.zeros((21, 3))
+    seed[:, 0] = np.linspace(-1.02, 1.02, 21)
+    seed[:, 1] = 0.3
+    options = {"beads": 32, "hbar": 0.1, "batch_surface": True, "max_steps": 5000}
+
+    def solve(forces: object, **more: object) -> LinebResult:
+        return lineb_solve(forces, seed, np.ones(1), 0.4, 1e-4, 1e-4, **options, **more)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        right = solve(surface, interpolated_hessian=True)
+    assert right.log_rate_hessian_error < 1e-3
+    with pytest.warns(RuntimeWarning, match="the step puts the Hessians off: set a longer image_hessian_step"):
+        long = solve(surface, interpolated_hessian=True, image_hessian_step=0.8)
+    off = abs(long.log_rate_over_reactant - right.log_rate_over_reactant)
+    assert 0.4 < off < long.log_rate_hessian_error < 3 * off
+    assert long.log_rate_hessian_error <= long.log_rate_path_error
+    assert not long.path_error_is_lower_limit
+
+    draw = np.random.default_rng(1)
+
+    def noisy(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        energy, gradient = surface(x)
+        return energy, gradient + 1e-6 * draw.normal(size=x.shape)
+
+    with pytest.warns(RuntimeWarning, match="noise in the forces puts the Hessians off: set interpolated_hessian=True"):
+        assert solve(noisy).log_rate_hessian_error > 0.5
+    step = 1e-5 * np.eye(3)
+    raw = np.stack([(noisy(x + step)[1] - noisy(x - step)[1]) / 2e-5 for x in right.positions])
+
+    def rate(hessians: np.ndarray) -> LinebResult:
+        return lineb_rate_from_hessians(
+            surface, right.positions, np.ones(1), 0.4, 32, hessians, hbar=0.1, batch_surface=True
+        )
+
+    with pytest.warns(RuntimeWarning, match="the Hessians are far from symmetric"):
+        assert rate(raw).log_rate_hessian_error > 0.5
+    assert rate((raw + raw.transpose(0, 2, 1)) / 2).log_rate_hessian_error == 0
+
+
 def test_a_ring_relaxes_only_on_request_and_says_what_came_of_it() -> None:
     def surface(x: np.ndarray, *, edge: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
         if (x[:, 1] < edge).any():

@@ -139,6 +139,31 @@ struct Curvature {
 }
 
 impl<S: PointSurface> Ring<'_, S> {
+    /// The chain of `links`, which are those of the ring, and the diagonal blocks
+    /// of its inverse. `None` where the fluctuations do not resolve them.
+    pub(super) fn inverse<'l>(
+        &self,
+        links: &'l [GaussianSegment],
+    ) -> Option<(CyclicChain<'l>, Vec<Array2<f64>>)> {
+        let normals = columns(self.gauges)?;
+        let chain = CyclicChain::new(links, None, Some(normals.view())).ok()?;
+        let widths = chain.inverse_diagonal_blocks().ok()?;
+        Some((chain, widths))
+    }
+
+    /// Size of the change of `ln k` when every Hessian loses `excess`. `None`
+    /// where the fluctuations do not resolve it.
+    #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
+    pub(super) fn without(&self, chain: &CyclicChain<'_>, excess: &Array2<f64>) -> Option<f64> {
+        let hessians: Vec<_> = self.hessians.iter().map(|h| h - excess).collect();
+        let links = links(&hessians);
+        let normals = columns(self.gauges)?;
+        let there = CyclicChain::new(&links, None, Some(normals.view())).ok()?;
+        let (there, here) = (there.determinant(), chain.determinant());
+        let change = there.log_abs_det? - here.log_abs_det?;
+        Some(0.5 * change.abs()).filter(|change| change.is_finite())
+    }
+
     /// Size of the change of `ln k` without that of the action, when the ring
     /// relaxes, less the standard deviation that noise in the forces gives it.
     /// `gauges_at` gives the flat directions of the moved ring. `None` where the
@@ -146,20 +171,13 @@ impl<S: PointSurface> Ring<'_, S> {
     /// path.
     pub(super) fn change(
         &self,
+        (chain, widths): (&CyclicChain<'_>, &[Array2<f64>]),
         gauges_at: impl Fn(&Array2<f64>) -> Result<Vec<Array1<f64>>, SaddleError>,
     ) -> Result<Option<f64>, SaddleError> {
         let (count, dof) = self.beads.dim();
-        let own = links(&self.hessians);
-        let Some(normals) = columns(self.gauges) else {
-            return Ok(None);
-        };
-        let Ok(chain) = CyclicChain::new(&own, None, Some(normals.view())) else {
-            return Ok(None);
-        };
         let source = self.force.to_shape((count * dof, 1));
         let source = source.map_err(|e| SaddleError::Shape(e.to_string()))?;
-        let (Ok(moved), Ok(widths)) = (chain.solve(source.view()), chain.inverse_diagonal_blocks())
-        else {
+        let Ok(moved) = chain.solve(source.view()) else {
             return Ok(None);
         };
         let mut moved = -moved
@@ -175,7 +193,7 @@ impl<S: PointSurface> Ring<'_, S> {
         let share = (REACH * extent / far(&moved)).min(1.0);
         moved *= share;
 
-        let Some(soft) = self.soft_directions(&widths, &moved, share)? else {
+        let Some(soft) = self.soft_directions(widths, &moved, share)? else {
             return Ok(Some(0.0));
         };
         let Some(Curvature { hessians, noise }) = self.curvature_after(&moved, &soft)? else {

@@ -375,10 +375,15 @@ int main(void) {
     if (image_rate != RGINSTANTON_OK) return fail("interpolated image Hessians", image_rate);
     if (details.curvature_evaluations != 2 * N_IMAGES * DOF ||
         details.bead_evaluations != beads || details.image_hessian_step != image_step ||
-        result.rate_calls != details.curvature_evaluations + details.bead_evaluations ||
+        result.rate_calls !=
+            details.curvature_evaluations + details.bead_evaluations + 2 * DOF ||
         total_rows != orbit_counts.seed + orbit_counts.optimizer + orbit_counts.preparation +
                       orbit_counts.quadrature + orbit_counts.dynamics + orbit_counts.rate)
       return fail("per-phase interpolated Hessian accounting", RGINSTANTON_SOLVER);
+    const double from_hessians = rginstanton_lineb_log_rate_hessian_error();
+    if (!(from_hessians > 0.) || !(from_hessians < 1e-2) ||
+        !(rginstanton_lineb_log_rate_path_error() >= from_hessians))
+      return fail("error of a long Hessian step", RGINSTANTON_SOLVER);
     if (!observed) plain_result = result;
     else if (result.log_rate_over_reactant != plain_result.log_rate_over_reactant)
       return fail("observed interpolated rate differs", RGINSTANTON_SOLVER);
