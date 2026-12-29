@@ -60,7 +60,7 @@
 
 use ndarray::{Array1, Array2};
 
-use crate::arc_newton::{ArcDuration, constrained_step, index_one_kernel};
+use crate::arc_newton::{ArcDuration, ArcNewtonStep, constrained_step, index_one_kernel};
 use crate::arc_tail::{ArcQuadrature, ArcTailAction, ArcTailEvaluation};
 use crate::cyclic_chain::CyclicChain;
 use crate::error::SaddleError;
@@ -68,9 +68,9 @@ use crate::force_gradient::{ArcForceGradient, HessianDifferences};
 use crate::gaussian_segment::symmetrized;
 use crate::harmonic_reference::PotentialEvaluation;
 use crate::path_search::{
-    ActionError, PathConstraints, PathSearchCounts, PathSearchStatus, PathSurface, Stepper,
-    TrustRegion, agrees, check_difference, contracted, evaluate_points, hessians_at, largest_norm,
-    norm, separation,
+    ActionError, Bend, PathConstraints, PathSearchCounts, PathSearchStatus, PathSurface, SETTLED,
+    Settles, Stepper, TrustRegion, agrees, check_difference, contracted, evaluate_points, extent,
+    hessians_at, largest_norm, norm, separation,
 };
 
 /// Tolerances, step limits and variants of [`optimize_arc`].
@@ -261,6 +261,9 @@ pub struct ArcState {
     pub residuals: ArcResiduals,
     /// Work until this state was found.
     pub counts: PathSearchCounts,
+    /// The change of the Hessians beside a path that the noise of the forces may
+    /// have moved.
+    pub(crate) bend: Option<Bend>,
 }
 
 /// The last accepted loop of a search and the reason it is the last.
@@ -354,10 +357,22 @@ pub(crate) struct Search<'a, S: ?Sized> {
     /// Fractions of one step that are tried.
     pub(crate) trials: usize,
     pub(crate) counts: PathSearchCounts,
+    /// The search Hessians of the last step and their changes along the residual
+    /// gradients, which only the force-gradient correction needs.
+    hessians: Vec<Array2<f64>>,
+    third: Option<Vec<Array2<f64>>>,
+    /// Those before the last look, for a loop that is refused.
+    before: (Vec<Array2<f64>>, Option<Vec<Array2<f64>>>),
 }
 
 /// Find a stationary loop near `initial`, which has one node more than
 /// `action` has arc links, and whose arc takes `arc_duration`.
+///
+/// A search that has converged goes on until only the noise of the forces is
+/// left, as [`optimize_ring`](crate::optimize_ring) does. It then takes the
+/// search Hessians once more, beside the path where that noise moves it most,
+/// and [`ArcState::rate`] takes their change for its error. With exact forces and
+/// a tolerance such as the default it seldom needs any of this.
 ///
 /// `observe` sees the first state and every accepted one, for a checkpoint
 /// or a log. A search that ends early returns its last state with the
@@ -369,11 +384,15 @@ pub fn optimize_arc<S: PathSurface + ?Sized>(
     constraints: &PathConstraints,
     surface: &S,
     options: &ArcSearchOptions,
-    observe: impl FnMut(&ArcState),
+    mut observe: impl FnMut(&ArcState),
 ) -> Result<ArcSearch, SaddleError> {
     let start = (initial, arc_duration);
     let (mut search, first) = Search::begin(action, constraints, surface, *options, start)?;
-    let (mut state, status) = search.run(first, options.maximum_iterations, observe)?;
+    let (mut state, status) = search.run(first, options.maximum_iterations, &mut observe)?;
+    if status == PathSearchStatus::Converged {
+        let known = !search.hessians.is_empty();
+        state = search.settle_and_look(state, known, options.maximum_iterations, &mut observe)?;
+    }
     state.counts = search.counts;
     Ok(ArcSearch { state, status })
 }
@@ -418,6 +437,9 @@ impl<'a, S: PathSurface + ?Sized> Search<'a, S> {
             strict: !options.index_one,
             trials: options.maximum_backtracks,
             counts: PathSearchCounts::default(),
+            hessians: Vec::new(),
+            third: None,
+            before: Default::default(),
         };
         if options.reflection_even {
             search.require_reflection()?;
@@ -593,6 +615,7 @@ impl<'a, S: PathSurface + ?Sized> Search<'a, S> {
             evaluation,
             force_gradient,
             counts: self.counts,
+            bend: None,
         })
     }
 
@@ -601,9 +624,59 @@ impl<'a, S: PathSurface + ?Sized> Search<'a, S> {
         hessians_at(self.surface, points)
     }
 
-    /// The loop of `state` with the links of the search Hessians.
-    fn quadratic(&mut self, state: &ArcState) -> Result<ArcTailEvaluation, SaddleError> {
-        let hessians = self.search_hessians(&state.path)?;
+    /// Take the search Hessians along the path of `state`.
+    fn look(&mut self, state: &ArcState) -> Result<(), SaddleError> {
+        self.hessians = self.search_hessians(&state.path)?;
+        self.third = match &state.force_gradient {
+            Some(correction) => Some(self.third_derivatives(&state.path, correction)?),
+            None => None,
+        };
+        Ok(())
+    }
+
+    /// Go on from the converged `state` until only the noise of the forces is
+    /// left, and look at the Hessians beside the path that has it.
+    pub(crate) fn settle_and_look(
+        &mut self,
+        state: ArcState,
+        known: bool,
+        limit: usize,
+        mut observe: impl FnMut(&ArcState),
+    ) -> Result<ArcState, SaddleError> {
+        let (mut state, looked) = self.settle(state, known, limit, &mut observe)?;
+        if looked {
+            state.bend = self.look_beside(&state)?;
+        }
+        Ok(state)
+    }
+
+    /// How the Hessians change where the noise of the forces moves the loop most.
+    fn look_beside(&mut self, state: &ArcState) -> Result<Option<Bend>, SaddleError> {
+        let links = self.quadratic(state)?.fluctuation_segments;
+        let hessians = &self.hessians;
+        let way = state.way_of_noise(self.action, &links, hessians, self.third.as_deref())?;
+        let longest = largest_norm(&way);
+        if longest <= SETTLED * extent(&state.path) {
+            return Ok(None);
+        }
+        let share = (self.options.maximum_step / longest).min(1.0);
+        let way: Vec<_> = way.iter().map(|way| way * share).collect();
+        let path: Vec<_> = state
+            .path
+            .iter()
+            .zip(&way)
+            .map(|(q, way)| q + way)
+            .collect();
+        let beside = self.search_hessians(&path)?;
+        let turns = beside.iter().zip(&self.hessians).map(|(a, b)| a - b);
+        Ok(Some(Bend {
+            turns: turns.collect(),
+            way,
+        }))
+    }
+
+    /// The loop of `state` with the links of the search Hessians at hand.
+    fn quadratic(&self, state: &ArcState) -> Result<ArcTailEvaluation, SaddleError> {
         let (path, native, arc_duration) = (&state.path, &state.native, state.arc_duration);
         let mut evaluation = match &state.force_gradient {
             None => self.action.evaluate_with(
@@ -611,19 +684,16 @@ impl<'a, S: PathSurface + ?Sized> Search<'a, S> {
                 path,
                 native,
                 arc_duration,
-                Some(&hessians),
+                Some(&self.hessians),
             )?,
-            Some(correction) => {
-                let third = self.third_derivatives(path, correction)?;
-                self.action.evaluate_force_gradient(
-                    path,
-                    native,
-                    arc_duration,
-                    correction,
-                    Some(&hessians),
-                    Some(&third),
-                )?
-            }
+            Some(correction) => self.action.evaluate_force_gradient(
+                path,
+                native,
+                arc_duration,
+                correction,
+                Some(&self.hessians),
+                self.third.as_deref(),
+            )?,
         };
         self.correct(path, arc_duration, &mut evaluation);
         Ok(evaluation)
@@ -700,6 +770,39 @@ impl<'a, S: PathSurface + ?Sized> Search<'a, S> {
         ))
     }
 
+    /// The step from `state` with the links of `quadratic`, or none where the loop
+    /// has too many negative directions for one.
+    fn newton(
+        &self,
+        state: &ArcState,
+        quadratic: &ArcTailEvaluation,
+    ) -> Result<Option<ArcNewtonStep>, SaddleError> {
+        let options = self.options;
+        let links = &quadratic.fluctuation_segments;
+        let normals = self.constraints.normals().view();
+        let correction = self.constraints.defect(&state.path);
+        let solve = |chain: &CyclicChain<'_>| {
+            constrained_step(
+                chain,
+                &quadratic.gradient,
+                options.duration.row(quadratic),
+                normals,
+                correction.view(),
+            )
+        };
+        CyclicChain::new(links, None, Some(normals)).and_then(|chain| {
+            let negative = chain.determinant().inertia.negative;
+            match options.duration {
+                ArcDuration::Fixed if options.index_one && negative != 1 => {
+                    let kernel = index_one_kernel(links, normals)?;
+                    solve(&CyclicChain::new(&kernel.segments, None, Some(normals))?).map(Some)
+                }
+                ArcDuration::Fixed if negative > 1 && !options.index_one => Ok(None),
+                _ => solve(&chain).map(Some),
+            }
+        })
+    }
+
     /// Longest change of the arc duration in one step.
     fn duration_step(&self, arc_duration: f64) -> f64 {
         let shorter = arc_duration.min(self.action.period() - arc_duration);
@@ -720,6 +823,68 @@ impl<'a, S: PathSurface + ?Sized> Search<'a, S> {
     fn bounds_duration(&self, arc_duration: f64) -> bool {
         let roundoff = 64.0 * f64::EPSILON;
         (arc_duration - self.first_duration).abs() >= self.duration_radius * (1.0 - roundoff)
+    }
+}
+
+impl<S: PathSurface + ?Sized> Settles for Search<'_, S> {
+    type Step = ArcNewtonStep;
+
+    fn path(state: &ArcState) -> &[Array1<f64>] {
+        &state.path
+    }
+
+    fn displacement(step: &ArcNewtonStep) -> &[Array1<f64>] {
+        &step.displacement
+    }
+
+    fn residual(&self, state: &ArcState, reference: &ArcState) -> f64 {
+        self.merit(state, reference.arc_duration)
+    }
+
+    fn look_along(&mut self, state: &mut ArcState) -> Result<(), SaddleError> {
+        self.before = (std::mem::take(&mut self.hessians), self.third.take());
+        self.look(state)?;
+        state.counts = self.counts;
+        Ok(())
+    }
+
+    fn look_back(&mut self) {
+        (self.hessians, self.third) = std::mem::take(&mut self.before);
+    }
+
+    fn step_from(&self, state: &ArcState) -> Result<Option<ArcNewtonStep>, SaddleError> {
+        let quadratic = self.quadratic(state)?;
+        Ok(self.newton(state, &quadratic).ok().flatten())
+    }
+
+    fn admitted(&self, state: &ArcState, step: &ArcNewtonStep) -> f64 {
+        let longest = largest_norm(&step.displacement);
+        let mut scale = if longest > self.options.maximum_step {
+            self.options.maximum_step / longest
+        } else {
+            1.0
+        };
+        if step.duration != 0.0 {
+            scale = scale.min(self.duration_step(state.arc_duration) / step.duration.abs());
+        }
+        scale
+    }
+
+    fn trial(
+        &mut self,
+        state: &ArcState,
+        step: &ArcNewtonStep,
+        scale: f64,
+    ) -> Result<ArcState, SaddleError> {
+        let path = state
+            .path
+            .iter()
+            .zip(&step.displacement)
+            .map(|(point, displacement)| point + &(displacement * scale))
+            .collect();
+        let path = self.admit(path)?;
+        let arc_duration = self.admit_duration(state.arc_duration + scale * step.duration);
+        self.measure(path, arc_duration)
     }
 
     fn accept(&mut self, mut state: ArcState) -> ArcState {
@@ -746,30 +911,9 @@ impl<S: PathSurface + ?Sized> Stepper for Search<'_, S> {
         if self.region.bounds(&state.path) || self.bounds_duration(state.arc_duration) {
             return Ok(Err(PathSearchStatus::TrustBoundary));
         }
+        self.look(state)?;
         let quadratic = self.quadratic(state)?;
-        let links = &quadratic.fluctuation_segments;
-        let normals = self.constraints.normals().view();
-        let correction = self.constraints.defect(&state.path);
-        let solve = |chain: &CyclicChain<'_>| {
-            constrained_step(
-                chain,
-                &quadratic.gradient,
-                options.duration.row(&quadratic),
-                normals,
-                correction.view(),
-            )
-        };
-        let step = CyclicChain::new(links, None, Some(normals)).and_then(|chain| {
-            let negative = chain.determinant().inertia.negative;
-            match options.duration {
-                ArcDuration::Fixed if options.index_one && negative != 1 => {
-                    let kernel = index_one_kernel(links, normals)?;
-                    solve(&CyclicChain::new(&kernel.segments, None, Some(normals))?).map(Some)
-                }
-                ArcDuration::Fixed if negative > 1 && !options.index_one => Ok(None),
-                _ => solve(&chain).map(Some),
-            }
-        });
+        let step = self.newton(state, &quadratic);
         let step = match step {
             Ok(Some(step)) => step,
             Ok(None) => {
@@ -784,26 +928,10 @@ impl<S: PathSurface + ?Sized> Stepper for Search<'_, S> {
             }
             Err(error) => return Ok(Err(PathSearchStatus::Unresolved(error.to_string()))),
         };
-        let longest = largest_norm(&step.displacement);
-        let mut scale = if longest > options.maximum_step {
-            options.maximum_step / longest
-        } else {
-            1.0
-        };
-        if step.duration != 0.0 {
-            scale = scale.min(self.duration_step(state.arc_duration) / step.duration.abs());
-        }
+        let mut scale = self.admitted(state, &step);
         let current = self.merit(state, state.arc_duration);
         for _ in 0..self.trials {
-            let path = state
-                .path
-                .iter()
-                .zip(&step.displacement)
-                .map(|(point, displacement)| point + &(displacement * scale))
-                .collect();
-            let path = self.admit(path)?;
-            let arc_duration = self.admit_duration(state.arc_duration + scale * step.duration);
-            let next = self.measure(path, arc_duration)?;
+            let next = self.trial(state, &step, scale)?;
             if self.merit(&next, state.arc_duration) < current
                 || (!self.strict && Self::follows_model(state, &quadratic, &next)?)
             {

@@ -98,7 +98,7 @@ use crate::segment_chain::{Inertia, require_reduced_planck};
 const FORCED: f64 = 3.0;
 
 /// Standard deviations by the noise of the forces in the error of a rate.
-const DEVIATIONS: f64 = 3.0;
+pub(crate) const DEVIATIONS: f64 = 3.0;
 
 /// A point of the surface without a force, in mass-weighted coordinates.
 #[derive(Debug, Clone, PartialEq)]
@@ -390,7 +390,7 @@ impl MetastableWell {
         let orbit = self.continuous(ring, &about, native, hessians)?;
         let (weight, partition) = (orbit.weight()?, self.log_partition(ring.duration())?);
         let noise = orbit.noise()?;
-        let moved = orbit.error_of_noise(&chain, noise)?;
+        let moved = orbit.error_of_noise(&chain, noise, None)?;
         let rested = self
             .minimum
             .error_of_noise(&self.motion, ring.duration(), noise)?;

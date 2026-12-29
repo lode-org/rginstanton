@@ -54,8 +54,9 @@ use crate::cyclic_chain::CyclicChain;
 use crate::error::SaddleError;
 use crate::exact_eigh;
 use crate::gaussian_segment::{GaussianSegment, exact_segment, from_modes, symmetrized};
-use crate::path_search::{blocks, flat, norm};
+use crate::path_search::{Bend, SETTLED, blocks, extent, flat, norm};
 use crate::rigid_motion::{RigidMotion, Shape};
+use crate::ring_rate::DEVIATIONS;
 
 /// The largest estimated error of the logarithm of a rate.
 ///
@@ -73,6 +74,9 @@ const BRIDGES: usize = 2;
 /// Hessian that changes along the way. It keeps the change finite where the
 /// path stands still or is straight.
 const RIDGE: f64 = 1e-3;
+
+/// Rounds of the power iteration for the way in which noise moves a loop most.
+const ROUNDS: usize = 30;
 
 /// Orders of the differences along a ring that tell noise from its motion.
 const SMOOTH: usize = 4;
@@ -467,7 +471,11 @@ impl ContinuousLoop<'_> {
 
     /// The derivative of the logarithm of the determinant of `chain`, whose
     /// nodes are those of this ring, in the positions of the nodes.
-    fn determinant_slopes(&self, chain: &CyclicChain<'_>) -> Result<Array1<f64>, SaddleError> {
+    fn determinant_slopes(
+        &self,
+        chain: &CyclicChain<'_>,
+        shares: &[f64],
+    ) -> Result<Array1<f64>, SaddleError> {
         let d = self.nodes[0].position.len();
         let mut slopes = Array1::zeros(self.nodes.len() * d);
         for (j, width) in chain.inverse_diagonal_blocks()?.iter().enumerate() {
@@ -479,7 +487,7 @@ impl ContinuousLoop<'_> {
                 let mut shift = Array1::zeros(d);
                 shift[k] = 1.0;
                 let turn = bending.along(&shift, &own.hessian, self.turn_along(j, &shift));
-                slopes[j * d + k] = self.steps[j] * (width * &turn).sum();
+                slopes[j * d + k] = shares[j] * (width * &turn).sum();
             }
         }
         Ok(slopes)
@@ -491,6 +499,9 @@ impl ContinuousLoop<'_> {
     /// other errors on top.
     pub(crate) fn noise(&self) -> Result<f64, SaddleError> {
         let (n, d) = (self.nodes.len(), self.nodes[0].position.len());
+        if self.resting.is_some() {
+            return Ok(self.noise_of_arc());
+        }
         let mean = |squares: f64| (squares / (n * d) as f64).sqrt();
         let mut left: Vec<_> = self.nodes.iter().map(|at| at.gradient.clone()).collect();
         let mut noise = f64::INFINITY;
@@ -499,7 +510,7 @@ impl ContinuousLoop<'_> {
             left = (0..n).map(|j| &left[(j + 1) % n] - &left[j]).collect();
             // The sum of the squared binomial coefficients.
             grown *= (4 * order - 2) as f64 / order as f64;
-            if order >= SMOOTH {
+            if order >= SMOOTH.min(n - 1) {
                 let squares: f64 = left.iter().map(|v| v.dot(v)).sum();
                 noise = noise.min(mean(squares / grown));
             }
@@ -516,6 +527,66 @@ impl ContinuousLoop<'_> {
         Ok(noise.min(mean(squares)))
     }
 
+    /// The same for an arc, from the divided differences between its ends.
+    fn noise_of_arc(&self) -> f64 {
+        let (n, d) = (self.nodes.len(), self.nodes[0].position.len());
+        let mut times = vec![0.0; n];
+        for j in 1..n {
+            times[j] = times[j - 1] + self.steps[j - 1];
+        }
+        let left = |first: usize, order: usize| -> f64 {
+            let own = &times[first..=first + order];
+            let long = own[order] - own[0];
+            let shares = own.iter().enumerate().map(|(i, t)| {
+                let others = own.iter().enumerate().filter(|(k, _)| *k != i);
+                others.map(|(_, s)| long / (t - s)).product::<f64>()
+            });
+            let (mut sum, mut squares) = (Array1::<f64>::zeros(d), 0.0);
+            for (share, at) in shares.zip(&self.nodes[first..]) {
+                sum.scaled_add(share, &at.gradient);
+                squares += share * share;
+            }
+            sum.dot(&sum) / squares
+        };
+        (SMOOTH.min(n - 1)..=ROUGHEST.min(n - 1))
+            .map(|order| {
+                let squares: f64 = (0..n - order).map(|first| left(first, order)).sum();
+                (squares / ((n - order) * d) as f64).sqrt()
+            })
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// The time that each node stands for. A link that rests has the forces of
+    /// the well.
+    fn shares(&self) -> Vec<f64> {
+        let own = |j: usize| if self.rests(j) { 0.0 } else { self.steps[j] };
+        (0..self.nodes.len())
+            .map(|j| 0.5 * (own(j) + own(self.neighbours(j)[0])))
+            .collect()
+    }
+
+    /// Nodes `j` at the place of an earlier one `i` that have its error too, as
+    /// pairs. A loop that turns back meets every point twice, and most surfaces
+    /// give the same wrong forces there again.
+    fn revisits(&self, noise: f64) -> Vec<(usize, usize)> {
+        let path: Vec<_> = self.nodes.iter().map(|at| at.position.clone()).collect();
+        let near = SETTLED * extent(&path);
+        let alike = 0.1 * noise * (path[0].len() as f64).sqrt();
+        let same = |i: usize, j: usize| {
+            norm(&(&path[i] - &path[j])) <= near
+                && norm(&(&self.nodes[i].gradient - &self.nodes[j].gradient)) <= alike
+        };
+        let mut pairs: Vec<(usize, usize)> = Vec::new();
+        let mut first = Vec::new();
+        for j in 0..path.len() {
+            match first.iter().find(|i| same(**i, j)) {
+                Some(i) => pairs.push((j, *i)),
+                None => first.push(j),
+            }
+        }
+        pairs
+    }
+
     /// Standard deviation of the logarithm of the weight by the noise `noise` of
     /// the gradients. `chain` has the fluctuations of this ring.
     ///
@@ -526,13 +597,79 @@ impl ContinuousLoop<'_> {
         &self,
         chain: &CyclicChain<'_>,
         noise: f64,
+        bend: Option<&Bend>,
     ) -> Result<f64, SaddleError> {
-        let slopes = self.determinant_slopes(chain)? * 0.5;
+        let shares = self.shares();
+        let mut slopes = self.determinant_slopes(chain, &shares)? * 0.5;
+        if let Some(bend) = bend {
+            let d = self.nodes[0].position.len();
+            let widths = chain.inverse_diagonal_blocks()?;
+            let ridge = RIDGE * flat(&bend.way).pow2().sum() / shares.len() as f64;
+            for (j, way) in bend.way.iter().enumerate() {
+                let mut own = slopes.slice_mut(s![j * d..(j + 1) * d]);
+                let change = 0.5 * shares[j] * (&widths[j] * &bend.turns[j]).sum();
+                let missing = (change - own.dot(way)) / (way.dot(way) + ridge);
+                own.scaled_add(missing, way);
+            }
+        }
         let moved = chain.solve(slopes.view().insert_axis(Axis(1)))?.values;
+        let moved = blocks(&moved.column(0).to_owned(), shares.len());
+        let mut pulls: Vec<_> = moved
+            .iter()
+            .zip(&shares)
+            .map(|(moved, share)| moved * *share)
+            .collect();
+        for (j, i) in self.revisits(noise) {
+            let pull = std::mem::replace(&mut pulls[j], Array1::zeros(0));
+            pulls[i] += &pull;
+        }
+        let square: f64 = pulls.iter().map(|pull| pull.dot(pull)).sum();
         // The two halves of a mirrored ring have the same noise.
         let copies: f64 = if self.mirrored { 2.0 } else { 1.0 };
-        let size = norm(&moved.column(0).to_owned());
-        Ok(noise * self.steps[0] * size * copies.sqrt())
+        Ok(noise * (square * copies).sqrt())
+    }
+
+    /// The way by which a noise of `noise` in the gradients moves the loop most,
+    /// across the directions `along` of its motion, in three deviations.
+    pub(crate) fn way_of_noise(
+        &self,
+        chain: &CyclicChain<'_>,
+        noise: f64,
+        along: &[Array1<f64>],
+    ) -> Result<Vec<Array1<f64>>, SaddleError> {
+        let shares = self.shares();
+        let mut size = 0.0;
+        // Any start serves that no motion of the loop is orthogonal to.
+        let mut way = Array1::from_shape_fn(shares.len() * self.nodes[0].position.len(), |i| {
+            (1.0 + 2.0_f64.sqrt() * i as f64).cos()
+        });
+        for _ in 0..ROUNDS {
+            let mut own = blocks(&way, shares.len());
+            for (own, along) in own.iter_mut().zip(along) {
+                let square = along.dot(along);
+                if square > 0.0 {
+                    let part = own.dot(along) / square;
+                    own.scaled_add(-part, along);
+                }
+            }
+            way = flat(&own);
+            way /= norm(&way);
+            let moved = chain.solve(way.view().insert_axis(Axis(1)))?.values;
+            let mut moved = blocks(&moved.column(0).to_owned(), shares.len());
+            for (moved, share) in moved.iter_mut().zip(&shares) {
+                *moved *= *share;
+            }
+            size = norm(&flat(&moved));
+            for (moved, share) in moved.iter_mut().zip(&shares) {
+                *moved *= *share;
+            }
+            let next = chain
+                .solve(flat(&moved).view().insert_axis(Axis(1)))?
+                .values;
+            way = next.column(0).to_owned();
+        }
+        way *= DEVIATIONS * noise * size / norm(&way);
+        Ok(blocks(&way, shares.len()))
     }
 
     /// The loop of every second node. A link at rest keeps both of its ends.

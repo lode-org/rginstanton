@@ -75,8 +75,9 @@ use crate::gaussian_segment::GaussianSegment;
 use crate::harmonic_reference::PotentialEvaluation;
 use crate::orbit_check::is_no_orbit;
 use crate::path_search::{
-    ActionError, PathConstraints, PathSearchCounts, PathSearchStatus, PathSurface, Stepper,
-    TrustRegion, blocks, evaluate_points, flat, hessian_products, hessians_at, largest_norm, norm,
+    ActionError, PathConstraints, PathSearchCounts, PathSearchStatus, PathSurface, Settles,
+    Stepper, TrustRegion, blocks, evaluate_points, extent, flat, hessian_products, hessians_at,
+    largest_norm, norm,
 };
 use crate::ring::{RingAction, RingClosure, RingEvaluation};
 use crate::ring_rate::node_momenta;
@@ -104,17 +105,6 @@ const FADING_STEPS: usize = 20;
 /// [`RingSearchOptions::refine_above`] of these steps. The search Hessians may
 /// be those of a model and the reason why the search has stopped.
 const FADING_REFINEMENT: f64 = 0.5;
-
-/// A converged search goes on as long as a step leaves less than this part of
-/// the force or of the step after it. Noise in the forces ends that. A step cut
-/// to [`RingSearchOptions::maximum_step`] has to gain its share of the rest.
-const SETTLING: f64 = 0.9;
-
-/// Most of these steps, without those that were cut.
-const SETTLING_STEPS: usize = 8;
-
-/// Longest such step that is left out, over the extent of the path.
-const SETTLED: f64 = 1e-6;
 
 /// Extent of a path that has come to rest in one point, over that of the first
 /// path. More nodes rest there as well.
@@ -474,12 +464,7 @@ impl RingSearch {
     /// Go on from the converged path until only the noise of the forces is
     /// left. `hessians` are those of the last step to it, and none when the first
     /// path had converged.
-    ///
-    /// A force that the tolerance accepts leaves a soft vibration, such as the
-    /// bend of a nearly straight molecule, far from its minimum, and the rate
-    /// takes the Hessian there. The length of the next step tells that, and the
-    /// force does not.
-    fn settle<S: PathSurface + ?Sized>(
+    pub(crate) fn settle<S: PathSurface + ?Sized>(
         &mut self,
         constraints: &PathConstraints,
         hessians: Vec<Array2<f64>>,
@@ -494,43 +479,12 @@ impl RingSearch {
             constraints
         };
         let ring = self.ring.clone();
-        let (mut search, mut state) = Search::resume(&ring, constraints, surface, *options, self)?;
-        let least = SETTLED * extent(&state.path);
-        let far = |step: &Vec<Array1<f64>>| largest_norm(step) > least;
-        if !hessians.is_empty() {
+        let (mut search, state) = Search::resume(&ring, constraints, surface, *options, self)?;
+        let known = !hessians.is_empty();
+        if known {
             search.hessians = hessians;
-            if !search.step_from(&state)?.as_ref().is_some_and(far) {
-                return Ok(());
-            }
         }
-        search.look_along(&mut state)?;
-        let mut step = search.step_from(&state)?;
-        let mut whole = 0;
-        for _ in 0..options.maximum_iterations.max(SETTLING_STEPS) {
-            let Some(own) = step.filter(far) else { break };
-            let share = search.admitted(&own);
-            let mut next = search.trial(&state, &own, share)?;
-            search.look_along(&mut next)?;
-            let Some(further) = search.step_from(&next)? else {
-                break;
-            };
-            let left = [
-                norm(&flat(&further)) / norm(&flat(&own)),
-                search.merit(&next) / search.merit(&state),
-            ];
-            let left = left[0].min(left[1]);
-            if !(left < 1.0 && search.outcome(&next) == Some(PathSearchStatus::Converged)) {
-                break;
-            }
-            state = search.accept(next);
-            observe(&state);
-            self.state = state.clone();
-            whole += usize::from(share == 1.0);
-            if left > 1.0 - (1.0 - SETTLING) * share || whole == SETTLING_STEPS {
-                break;
-            }
-            step = Some(further);
-        }
+        (self.state, _) = search.settle(state, known, options.maximum_iterations, &mut observe)?;
         self.state.counts = search.counts;
         Ok(())
     }
@@ -566,13 +520,6 @@ impl RingSearch {
 pub(crate) fn has_reference_to_leave(ring: &RingAction) -> bool {
     !matches!(ring.closure(), RingClosure::Image { .. })
         && ring.reference().curvature().iter().any(|k| *k != 0.0)
-}
-
-/// Longest distance of a node from the first one.
-fn extent(path: &[Array1<f64>]) -> f64 {
-    path.iter()
-        .map(|node| norm(&(node - &path[0])))
-        .fold(0.0, f64::max)
 }
 
 /// The path of a reflected ring on another number of nodes. Such a path is
@@ -628,33 +575,6 @@ impl<'a, S: PathSurface + ?Sized> Search<'a, S> {
         search.counts = found.state.counts;
         let state = search.state(path.clone(), native.clone())?;
         Ok((search, state))
-    }
-
-    /// Take the search Hessians along the path of `state`.
-    pub(crate) fn look_along(&mut self, state: &mut RingState) -> Result<(), SaddleError> {
-        let points = self.action.points(&state.path)?;
-        self.hessians = hessians_at(self.surface, &points)?;
-        self.counts.search_hessians += points.len();
-        state.counts = self.counts;
-        Ok(())
-    }
-
-    /// The step from `state` to the zero of the gradient for the search Hessians
-    /// at hand, or none where the ring has a free direction.
-    fn step_from(&self, state: &RingState) -> Result<Option<Vec<Array1<f64>>>, SaddleError> {
-        let links = self.action.stored_links(&self.hessians)?;
-        let planes = self.constraints.planes();
-        let Ok(chain) = CyclicChain::new(&links, self.action.twist(), planes) else {
-            return Ok(None);
-        };
-        let step = constrained_step(
-            &chain,
-            &state.evaluation.gradient,
-            None,
-            self.constraints.normals().view(),
-            self.constraints.defect(&state.path).view(),
-        );
-        Ok(step.ok().map(|step| step.displacement))
     }
 
     /// Whether `state`, where this search has ended, is an orbit that can take
@@ -793,35 +713,6 @@ impl<'a, S: PathSurface + ?Sized> Search<'a, S> {
         norm(&flat(&self.constraints.tangent(&state.evaluation.gradient)))
     }
 
-    /// The state after `scale` times a step.
-    fn trial(
-        &mut self,
-        state: &RingState,
-        step: &[Array1<f64>],
-        scale: f64,
-    ) -> Result<RingState, SaddleError> {
-        let mut path: Vec<_> = state
-            .path
-            .iter()
-            .zip(step)
-            .map(|(point, displacement)| point + &(displacement * scale))
-            .collect();
-        self.constraints.enforce(&mut path);
-        let path = self.region.admit(path);
-        self.measure(path)
-    }
-
-    /// The fraction of a step that keeps every node within its limit.
-    fn admitted(&self, step: &[Array1<f64>]) -> f64 {
-        (self.options.maximum_step / largest_norm(step)).min(1.0)
-    }
-
-    fn accept(&mut self, mut state: RingState) -> RingState {
-        self.counts.steps += 1;
-        state.counts = self.counts;
-        state
-    }
-
     /// Length of a link in units of `1 / omega` of the fastest vibration along
     /// the path of the last step, zero before the first one.
     fn link_length(&self) -> Result<f64, SaddleError> {
@@ -956,6 +847,73 @@ impl<'a, S: PathSurface + ?Sized> Search<'a, S> {
     }
 }
 
+impl<S: PathSurface + ?Sized> Settles for Search<'_, S> {
+    type Step = Vec<Array1<f64>>;
+
+    fn path(state: &RingState) -> &[Array1<f64>] {
+        &state.path
+    }
+
+    fn displacement(step: &Self::Step) -> &[Array1<f64>] {
+        step
+    }
+
+    fn residual(&self, state: &RingState, _: &RingState) -> f64 {
+        self.merit(state)
+    }
+
+    fn look_along(&mut self, state: &mut RingState) -> Result<(), SaddleError> {
+        let points = self.action.points(&state.path)?;
+        self.hessians = hessians_at(self.surface, &points)?;
+        self.counts.search_hessians += points.len();
+        state.counts = self.counts;
+        Ok(())
+    }
+
+    fn step_from(&self, state: &RingState) -> Result<Option<Vec<Array1<f64>>>, SaddleError> {
+        let links = self.action.stored_links(&self.hessians)?;
+        let planes = self.constraints.planes();
+        let Ok(chain) = CyclicChain::new(&links, self.action.twist(), planes) else {
+            return Ok(None);
+        };
+        let step = constrained_step(
+            &chain,
+            &state.evaluation.gradient,
+            None,
+            self.constraints.normals().view(),
+            self.constraints.defect(&state.path).view(),
+        );
+        Ok(step.ok().map(|step| step.displacement))
+    }
+
+    fn trial(
+        &mut self,
+        state: &RingState,
+        step: &Self::Step,
+        scale: f64,
+    ) -> Result<RingState, SaddleError> {
+        let mut path: Vec<_> = state
+            .path
+            .iter()
+            .zip(step)
+            .map(|(point, displacement)| point + &(displacement * scale))
+            .collect();
+        self.constraints.enforce(&mut path);
+        let path = self.region.admit(path);
+        self.measure(path)
+    }
+
+    fn admitted(&self, _: &RingState, step: &Self::Step) -> f64 {
+        (self.options.maximum_step / largest_norm(step)).min(1.0)
+    }
+
+    fn accept(&mut self, mut state: RingState) -> RingState {
+        self.counts.steps += 1;
+        state.counts = self.counts;
+        state
+    }
+}
+
 impl<S: PathSurface + ?Sized> Stepper for Search<'_, S> {
     type State = RingState;
 
@@ -998,7 +956,7 @@ impl<S: PathSurface + ?Sized> Stepper for Search<'_, S> {
         let current = self.merit(state);
         if let Some(fraction) = options.refine_above {
             if fraction > 0.0 {
-                let next = self.trial(state, &step, self.admitted(&step))?;
+                let next = self.trial(state, &step, self.admitted(state, &step))?;
                 if self.merit(&next) <= fraction * current {
                     return Ok(Ok(self.accept(next)));
                 }
@@ -1012,7 +970,7 @@ impl<S: PathSurface + ?Sized> Stepper for Search<'_, S> {
                 }
             };
         }
-        let mut scale = self.admitted(&step);
+        let mut scale = self.admitted(state, &step);
         for _ in 0..self.trials {
             let next = self.trial(state, &step, scale)?;
             if self.merit(&next) < current {

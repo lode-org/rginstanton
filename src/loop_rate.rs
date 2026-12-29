@@ -46,11 +46,14 @@ use crate::arc_tail::{ArcQuadrature, ArcTailAction};
 use crate::continuous_rate::{ContinuousLoop, LoopNode};
 use crate::cyclic_chain::{CyclicChain, CyclicDeterminant, require_normals};
 use crate::error::SaddleError;
-use crate::gaussian_segment::{NormalModes, exact_segment, exceeds, frobenius, symmetrized};
+use crate::gaussian_segment::{
+    GaussianSegment, NormalModes, exact_segment, exceeds, frobenius, symmetrized,
+};
 use crate::harmonic_reference::PotentialEvaluation;
 use crate::orbit_check::{refuse_wrong_forces, require_corrected_orbit, require_orbit};
-use crate::path_search::blocks;
+use crate::path_search::{blocks, norm};
 use crate::rigid_motion::{RigidMotion, Shape};
+use crate::ring_rate::DEVIATIONS;
 use crate::segment_chain::Inertia;
 
 /// One loop of a family, at one value of the coordinates that are kept.
@@ -271,9 +274,15 @@ pub struct ArcRate {
     /// Logarithm of the rate, in the inverse units of the period, without
     /// the leading error of the mesh.
     pub log_rate: f64,
-    /// How far [`Self::log_rate`] may be off by the length of the links and
-    /// by the harmonic closing link. The first part falls with the square of
-    /// the time step where it is small.
+    /// How far [`Self::log_rate`] may be off by the length of the links, by the
+    /// harmonic closing link and by noise in the forces.
+    ///
+    /// The first part falls with the square of the time step where it is small.
+    /// The part of the noise is three standard deviations. The gradients along
+    /// the arc tell how large the noise is, and the Hessians how far it moves the
+    /// path. How a soft vibration changes along itself comes from the search,
+    /// which looks beside a path that noise may have moved. The minimum is taken
+    /// to be exact, and noise in the Hessians is not covered.
     pub log_rate_error: f64,
     /// The same rate from the action and the determinant of the links alone,
     /// with the mesh error of the quadrature. The fields below belong to it.
@@ -483,19 +492,41 @@ impl ArcState {
             fluctuations,
         }];
         let mesh_log_rate = log_family_rate(&well, &family, action.reduced_planck(), 1.0)?;
-        let weight = self.continuous(action, &hessians, third).weight()?;
+        let orbit = self.continuous(action, &hessians, third);
+        let weight = orbit.weight()?;
+        let moved = orbit.error_of_noise(&chain, orbit.noise()?, self.bend.as_ref())?;
         let well = NormalModes::new(action.well_curvature().view(), "curvature of the well")?;
         let partition = |w: &f64| -(2.0_f64.ln() + log_sinh_positive(0.5 * action.period() * w));
         let partition: f64 = well.frequencies.iter().map(partition).sum();
         Ok(ArcRate {
             log_rate: weight.logarithm - partition,
-            log_rate_error: weight.error,
+            log_rate_error: weight.error.hypot(DEVIATIONS * moved),
             mesh_log_rate,
             phase_speed,
             log_determinant_ratio: own - resting,
             inertia,
             energy_spread,
         })
+    }
+
+    /// Where the noise of the forces moves this loop most, with the links `links`
+    /// of `hessians`.
+    pub(crate) fn way_of_noise(
+        &self,
+        action: &ArcTailAction,
+        links: &[GaussianSegment],
+        hessians: &[Array2<f64>],
+        third: Option<&[Array2<f64>]>,
+    ) -> Result<Vec<Array1<f64>>, SaddleError> {
+        let mut velocity =
+            action.nodal_velocity(self.evaluation.quadrature, &self.path, self.arc_duration)?;
+        if self.force_gradient.is_some() {
+            action.correct_velocity(&mut velocity, hessians, self.arc_duration);
+        }
+        let normal = (&velocity / norm(&velocity)).insert_axis(Axis(1));
+        let chain = CyclicChain::new(links, None, Some(normal.view()))?;
+        let orbit = self.continuous(action, hessians, third);
+        orbit.way_of_noise(&chain, orbit.noise()?, &blocks(&velocity, self.path.len()))
     }
 
     /// The loop of the arc and of the link that closes it in the well.
