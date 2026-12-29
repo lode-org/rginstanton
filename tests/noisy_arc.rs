@@ -1,12 +1,14 @@
-//! Rates of arcs in a well with a soft bend, from forces with noise.
+//! Rates of arcs and rings in a well with a soft bend, from forces with noise.
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, array};
 use rginstanton::{
     ArcQuadrature, ArcRate, ArcSearch, ArcSearchOptions, ArcTailAction, LearnedPathOptions,
-    LearnedSurface, ModelledSurface, PathConstraints, PathSurface, PointSurface, SaddleError,
-    optimize_arc, optimize_learned_arc,
+    LearnedSurface, MetastableWell, ModelledSurface, PathConstraints, PathSurface, PointSurface,
+    ReferenceDiscretization, RigidMotion, RingAction, RingClosure, RingRate, RingSearch,
+    RingSearchOptions, SaddleError, StationaryPoint, optimize_arc, optimize_learned_arc,
+    optimize_ring,
 };
 
 const PERIOD: f64 = 16.0;
@@ -213,4 +215,96 @@ fn a_tight_tolerance_needs_no_further_step() {
     assert!((a.log_rate - b.log_rate).abs() < 1e-6);
     assert!((a.log_rate_error / b.log_rate_error - 1.0).abs() < 1e-3);
     assert!(loose.state.counts.evaluations <= tight.state.counts.evaluations);
+}
+
+/// The ring that a search finds from `off` beside the bottom of the bend.
+fn ring(surface: &Bend, off: f64, tolerance: f64) -> RingSearch {
+    let free = Array2::zeros((2, 2));
+    let kind = ReferenceDiscretization::default();
+    let action = RingAction::new(free.view(), kind, PERIOD, 44, RingClosure::Reflected).unwrap();
+    let path: Vec<_> = (0..44)
+        .map(|j| {
+            array![
+                (0.5 * action.step() * (j as f64 + 0.5)).cosh().powi(-2),
+                off
+            ]
+        })
+        .collect();
+    let options = RingSearchOptions::default().with_force_tolerance(tolerance);
+    let found = optimize_ring(&action, &path, None, surface, &options, |_| ()).unwrap();
+    assert!(found.converged(), "{:?}", found.status);
+    found
+}
+
+/// The rate through a ring, without and with the Hessians beside it.
+fn ring_rates(surface: &Bend, found: &RingSearch) -> [RingRate; 2] {
+    let position = array![0.0, 0.0];
+    let hessian = surface.exact(position.view()).2;
+    let minimum = StationaryPoint {
+        position,
+        energy: 0.0,
+        hessian,
+    };
+    let well = MetastableWell::new(minimum, RigidMotion::Held, 0.05).unwrap();
+    let (ring, path, native) = (&found.ring, &found.state.path, &found.state.native);
+    let hessians: Vec<_> = path.iter().map(|q| surface.exact(q.view()).2).collect();
+    let plain = well.ring_rate(ring, path, native, &hessians).unwrap();
+    let beside = |q: ArrayView2<'_, f64>| surface.search_hessians(q);
+    let wide = well.ring_rate_with_beside(ring, path, native, &hessians, beside);
+    [plain, wide.unwrap()]
+}
+
+/// The Hessians beside a ring tell what the noise does to a soft bend, and
+/// change the error of the rate alone.
+#[test]
+fn the_error_of_a_ring_rate_holds_a_soft_bend_that_is_held_in_place() {
+    const SEEDS: u64 = 16;
+    let noise = 1e-4;
+    let (mut before, mut after) = (0, 0);
+    for (case, (stiffness, angle)) in [(0.05, 0.01), (0.2, 0.01), (0.5, 0.02)].iter().enumerate() {
+        let still = Bend::new(*stiffness, *angle, 0.0, 0);
+        let [expected, _] = ring_rates(&still, &ring(&still, 0.0, 1e-9));
+        for seed in 1..=SEEDS {
+            let surface = Bend::new(*stiffness, *angle, noise, seed + SEEDS * case as u64);
+            let found = ring(&surface, 0.003 * (seed as f64).sin(), 20.0 * noise);
+            let [plain, wide] = ring_rates(&surface, &found);
+            let off = (plain.log_rate - expected.log_rate).abs();
+            before += usize::from(off > plain.log_rate_error);
+            after += usize::from(off > wide.log_rate_error);
+            assert!(wide.log_rate_error >= plain.log_rate_error);
+            let log_rate_error = plain.log_rate_error;
+            let mut same = wide;
+            same.log_rate_error = log_rate_error;
+            assert_eq!(same, plain);
+        }
+    }
+    assert!(before > 24, "{before}");
+    assert!(after <= 2, "{after}");
+}
+
+/// A set of Hessians that does not fit the ring is an error and no panic.
+#[test]
+fn hessians_beside_a_ring_have_to_fit_it() {
+    let surface = Bend::new(0.2, 0.01, 1e-4, 1);
+    let found = ring(&surface, 0.0, 2e-3);
+    let position = array![0.0, 0.0];
+    let hessian = surface.exact(position.view()).2;
+    let minimum = StationaryPoint {
+        position,
+        energy: 0.0,
+        hessian,
+    };
+    let well = MetastableWell::new(minimum, RigidMotion::Held, 0.05).unwrap();
+    let state = &found.state;
+    let hessians: Vec<_> = state
+        .path
+        .iter()
+        .map(|q| surface.exact(q.view()).2)
+        .collect();
+    for wrong in [vec![], vec![Array2::zeros((3, 3)); 44]] {
+        let beside = |_: ArrayView2<'_, f64>| Ok(wrong);
+        let rate =
+            well.ring_rate_with_beside(&found.ring, &state.path, &state.native, &hessians, beside);
+        assert!(matches!(rate, Err(SaddleError::Shape(_))), "{rate:?}");
+    }
 }

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `MetastableWell::ring_rate_with_beside` gives the rate of `ring_rate` with a `log_rate_error` that knows how a soft vibration changes along itself. It asks once for the Hessians beside the ring, where noise in the forces moves it most. On rings of systems held in place, with a soft bend and noise of 1e-5 to 3e-4 in every force, 156 of 354 rates missed the rate without noise by more than the error of `ring_rate`, and none misses this one. On 360 rings in curved valleys and on free molecules the errors hardly change. With exact forces the error can be up to four times that of `ring_rate` beside a bend of 0.003 rad, because the gradients on the ring can't exclude a small noise.
+
 ### Fixed
 
 - `ArcState::rate` gave rates that were off to one side, by more than their `log_rate_error`, when the forces had noise and a soft vibration decides the rate. The path was off its minimum at a force that the tolerance accepts, and the error covered the links alone.
@@ -17,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `MetastableWell::ring_rate` gave rates of bent molecules that were off to one side, by more than their `log_rate_error`, when the forces had noise. A soft bend is far from its minimum at a force that a tolerance above the noise accepts, and the rate took its Hessians there.
   - `optimize_ring` goes on after it has converged until only the noise of the forces is left, in at most eight steps with new Hessians, and more only where `maximum_step` cuts them short. A first path that has already converged takes one set of Hessians, where it took none. On 296 model wells with exact forces, tolerances of 1e-7, the default, and below changed no digit and no call. A tolerance of 1e-3 takes about a sixth more evaluations. With noise of 1e-4 the rings of the molecules below take 256 on average instead of 170.
   - The step in `ring_rate` that takes the nodes onto the orbit changes the Hessian as the rotations of a molecule ask. With exact forces that moves rates of molecules by less than a tenth of their error, and those of other systems not at all.
-  - `log_rate_error` has a part for the noise of the forces, on the ring and at the well. It can be above 1 for a molecule that is hardly bent, which says that the rate is unknown at this noise. Only the part of the links refuses a rate, because more links do not help against noise. For a system that is held in place this part can be too small where a very soft vibration decides the rate.
+  - `log_rate_error` has a part for the noise of the forces, on the ring and at the well. It can be above 1 for a molecule that is hardly bent, which says that the rate is unknown at this noise. Only the part of the links refuses a rate, because more links do not help against noise. For a system that is held in place this part can be too small where a very soft vibration decides the rate. `ring_rate_with_beside` closes that gap.
   - On rings of 30 bent molecules with noise of 1e-4 in every force, 133 of 212 rates missed the rate without noise by more than their error, and 2 of 217 do now. With an exact well the mean shift of `ln k` was -0.29 for bends below 0.1 rad and is -0.01, and the median error fell from 1.4e-2 to 2.0e-3. What is left comes mostly from the minimum of the well: relax it as far as the forces allow.
 
 ## [0.10.0] - 2026-12-28

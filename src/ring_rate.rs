@@ -77,7 +77,7 @@
 use std::f64::consts::PI;
 use std::slice::from_ref;
 
-use ndarray::{Array1, Array2, s};
+use ndarray::{Array1, Array2, ArrayView2, s};
 use rgsafemath_core::log_sinh_positive;
 
 use crate::continuous_rate::{ContinuousLoop, LoopNode};
@@ -87,7 +87,7 @@ use crate::gaussian_segment::{from_modes, symmetric_part, symmetrized};
 use crate::harmonic_reference::PotentialEvaluation;
 use crate::loop_rate::{FamilyLoop, log_family_rate};
 use crate::orbit_check::{refuse_wrong_forces, require_orbit};
-use crate::path_search::{norm, root_mean_square};
+use crate::path_search::{Bend, SETTLED, extent, largest_norm, norm, root_mean_square, stacked};
 use crate::rigid_motion::{RigidMotion, RigidOrbit, Shape};
 use crate::ring::{RingAction, RingClosure, RingEvaluation};
 use crate::ring_fluctuations::{HeldLoop, RingFluctuations};
@@ -99,6 +99,10 @@ const FORCED: f64 = 3.0;
 
 /// Standard deviations by the noise of the forces in the error of a rate.
 pub(crate) const DEVIATIONS: f64 = 3.0;
+
+/// Longest way from a ring to the Hessians beside it, over the extent of the
+/// ring.
+const BESIDE: f64 = 0.1;
 
 /// A point of the surface without a force, in mass-weighted coordinates.
 #[derive(Debug, Clone, PartialEq)]
@@ -236,7 +240,7 @@ pub struct RingRate {
     /// along itself is not known from one path, so for a bent molecule this
     /// part has the right size only. For a system that is held in place it
     /// leaves that change out, and is too small where a very soft vibration
-    /// decides the rate.
+    /// decides the rate. [`MetastableWell::ring_rate_with_beside`] measures it.
     ///
     /// It can be too small on a ring around a reference with a curvature along
     /// the motion, whose path lies far off the orbit. In a double well whose
@@ -267,6 +271,42 @@ pub struct RingRate {
     /// forces on the ring. When it does not, the surface or the reference of
     /// the links hold the molecule, or the coordinates are displacements.
     pub rigid_residual: f64,
+}
+
+/// How the Hessians change from `path` along `way`, which has every node of the
+/// whole ring, or nothing when that is no distance.
+fn bend_beside(
+    ring: &RingAction,
+    path: &[Array1<f64>],
+    orbit: &ContinuousLoop<'_>,
+    mut way: Vec<Array1<f64>>,
+    beside: impl FnOnce(ArrayView2<'_, f64>) -> Result<Vec<Array2<f64>>, SaddleError>,
+) -> Result<Option<Bend>, SaddleError> {
+    let (longest, extent) = (largest_norm(&way), extent(path));
+    if longest <= SETTLED * extent {
+        return Ok(None);
+    }
+    let share = (BESIDE * extent / longest).min(1.0);
+    way.iter_mut().for_each(|way| *way *= share);
+    let points: Vec<_> = path.iter().zip(&way).map(|(q, way)| q + way).collect();
+    let found = beside(stacked(&points).view())?;
+    let d = path[0].len();
+    if found.len() != points.len() || found.iter().any(|hessian| hessian.dim() != (d, d)) {
+        return Err(SaddleError::Shape(format!(
+            "{} points beside a ring need a Hessian of {d} coordinates each",
+            points.len()
+        )));
+    }
+    let found: Vec<_> = found
+        .iter()
+        .map(|hessian| symmetric_part(hessian.view(), "Hessian beside a ring"))
+        .collect::<Result<_, _>>()?;
+    let turns = orbit.nodes.iter().enumerate();
+    let turns = turns.map(|(i, at)| &found[ring.point_of(i)] - &at.hessian);
+    Ok(Some(Bend {
+        turns: turns.collect(),
+        way,
+    }))
 }
 
 /// A minimum of the surface that a system leaves by tunnelling or over a
@@ -356,6 +396,39 @@ impl MetastableWell {
         native: &[PotentialEvaluation],
         hessians: &[Array2<f64>],
     ) -> Result<RingRate, SaddleError> {
+        type Nothing = fn(ArrayView2<'_, f64>) -> Result<Vec<Array2<f64>>, SaddleError>;
+        self.rate_of(ring, path, native, hessians, None::<Nothing>)
+    }
+
+    /// [`Self::ring_rate`] with an error that knows how the soft vibrations
+    /// change along themselves.
+    ///
+    /// Noise in the forces moves the ring along its softest vibration, and the
+    /// Hessians on the ring do not tell how these change there. `beside` gives
+    /// the Hessians for each row of points next to the ring, one for each stored
+    /// node, from the same source as `hessians`: another one would add its own
+    /// error. It is called at most once, and not at all when the noise hardly
+    /// moves the ring. Only [`RingRate::log_rate_error`] differs from that of
+    /// [`Self::ring_rate`].
+    pub fn ring_rate_with_beside(
+        &self,
+        ring: &RingAction,
+        path: &[Array1<f64>],
+        native: &[PotentialEvaluation],
+        hessians: &[Array2<f64>],
+        beside: impl FnOnce(ArrayView2<'_, f64>) -> Result<Vec<Array2<f64>>, SaddleError>,
+    ) -> Result<RingRate, SaddleError> {
+        self.rate_of(ring, path, native, hessians, Some(beside))
+    }
+
+    fn rate_of(
+        &self,
+        ring: &RingAction,
+        path: &[Array1<f64>],
+        native: &[PotentialEvaluation],
+        hessians: &[Array2<f64>],
+        beside: Option<impl FnOnce(ArrayView2<'_, f64>) -> Result<Vec<Array2<f64>>, SaddleError>>,
+    ) -> Result<RingRate, SaddleError> {
         let about = RingFluctuations::new(ring, path, hessians, &self.motion)?;
         let moving = &about.held;
         let action = ring.evaluate(path, native)?.action;
@@ -390,7 +463,19 @@ impl MetastableWell {
         let orbit = self.continuous(ring, &about, native, hessians)?;
         let (weight, partition) = (orbit.weight()?, self.log_partition(ring.duration())?);
         let noise = orbit.noise()?;
-        let moved = orbit.error_of_noise(&chain, noise, None)?;
+        let bend = match beside {
+            None => None,
+            Some(beside) => {
+                let along = means(&momenta, about.nodes.len());
+                let way = orbit.way_of_noise(&chain, noise, &along)?;
+                bend_beside(ring, path, &orbit, way, beside)?
+            }
+        };
+        let mut moved = orbit.error_of_noise(&chain, noise, None)?;
+        if bend.is_some() {
+            // One way tells nothing about the others, so it takes nothing away.
+            moved = moved.max(orbit.error_of_noise(&chain, noise, bend.as_ref())?);
+        }
         let rested = self
             .minimum
             .error_of_noise(&self.motion, ring.duration(), noise)?;

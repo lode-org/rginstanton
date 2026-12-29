@@ -645,6 +645,11 @@ impl ContinuousLoop<'_> {
         });
         for _ in 0..ROUNDS {
             let mut own = blocks(&way, shares.len());
+            if self.mirrored {
+                own = (0..own.len())
+                    .map(|j| (&own[j] + &own[own.len() - 1 - j]) * 0.5)
+                    .collect();
+            }
             for (own, along) in own.iter_mut().zip(along) {
                 let square = along.dot(along);
                 if square > 0.0 {
@@ -668,7 +673,9 @@ impl ContinuousLoop<'_> {
                 .values;
             way = next.column(0).to_owned();
         }
-        way *= DEVIATIONS * noise * size / norm(&way);
+        // The two halves of a mirrored ring have the same noise.
+        let copies: f64 = if self.mirrored { 2.0 } else { 1.0 };
+        way *= DEVIATIONS * noise * copies.sqrt() * size / norm(&way);
         Ok(blocks(&way, shares.len()))
     }
 
