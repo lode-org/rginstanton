@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The rate of an LI-NEB band can come from the ring that is at rest beside the band. A band within its tolerance can leave a soft vibration, such as the turn of a methyl group, far from its place, and `ln k` is then off by 1 or more. The option takes the replicas on to the stationary ring of the same temperature and measures the Hessians there. It is off by default, and no rate without it changes.
+  - In Rust: `hqtst_rate_relaxed`, `hqtst_rate_relaxed_interpolated_hessian` and `hqtst_rate_relaxed_from_support_hessians`. `HqtstRate::relaxation` is a `RingRelaxation`, which holds the rate of the band or the reason why the ring did not relax, and `HqtstRate::relaxation_evaluations` counts the evaluations.
+  - In C: the option `RGINSTANTON_LINEB_RELAX_RING`, and the functions `rginstanton_lineb_ring_relaxed()` and `rginstanton_lineb_ring_kept_reason()`. The macro `RGINSTANTON_HAS_LINEB_RELAX_RING` tells whether they are there.
+  - In Python: `relax_ring=True` in `lineb_solve`, `lineb_rate_from_hessians` and `lineb_solve_from_ini`, and `ring_relaxed` and `ring_kept_reason` of the result. The warning about a large `log_rate_path_error` names the option.
+  - On 420 rates of model chains of three and four atoms with exact forces, 174 were off by more than 0.5, and all of them are within 0.04 with the option. It takes about twice the evaluations of the rate, and two to three times for CH3 + CH4 on GFN2-xTB.
+  - A ring that does not come to rest as a saddle with one direction down keeps the rate of its band, with its error, and Python warns. That is so with noise of 1e-4 in the forces at the default `image_hessian_step`, which is too short for it.
+
 ### Fixed
 
 - `MetastableWell::ring_rate` gave rates of bent molecules that were off to one side, by more than their `log_rate_error`, when the forces had noise. A soft bend is far from its minimum at a force that a tolerance above the noise accepts, and the rate took its Hessians there.
