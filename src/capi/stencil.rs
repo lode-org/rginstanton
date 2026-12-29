@@ -1,6 +1,6 @@
 use super::status_of;
 use crate::SaddleError;
-use crate::lineb::HqtstRate;
+use crate::lineb::{HqtstRate, RingRelaxation};
 use std::cell::{Cell, RefCell};
 use std::ffi::{CString, c_char};
 thread_local! {
@@ -9,6 +9,8 @@ thread_local! {
     static PATH_ERROR_IS_LOWER_LIMIT: Cell<bool> = const { Cell::new(false) };
     static FREE_MOTIONS: Cell<i32> = const { Cell::new(0) };
     static LOG_RATE_PATH_ERROR: Cell<f64> = const { Cell::new(f64::NAN) };
+    static RING_RELAXED: Cell<i32> = const { Cell::new(0) };
+    static RING_KEPT: RefCell<CString> = RefCell::new(c_string(""));
     static FREE_MOTION_NAMES: RefCell<CString> = RefCell::new(c_string(""));
     static LAST_ERROR: RefCell<CString> = RefCell::new(c_string(""));
 }
@@ -43,6 +45,13 @@ pub(super) fn set_rate_checks(rate: Option<&HqtstRate>) {
     let path_error = rate.and_then(|rate| rate.log_rate_path_error);
     LOG_RATE_PATH_ERROR.set(path_error.unwrap_or(f64::NAN));
     PATH_ERROR_IS_LOWER_LIMIT.set(rate.is_some_and(|rate| rate.path_error_is_lower_limit));
+    let (relaxed, kept) = match rate.and_then(|rate| rate.relaxation.as_ref()) {
+        None => (0, ""),
+        Some(RingRelaxation::Relaxed { .. }) => (1, ""),
+        Some(RingRelaxation::Kept(reason)) => (-1, reason.as_str()),
+    };
+    RING_RELAXED.set(relaxed);
+    RING_KEPT.set(c_string(kept));
     FREE_MOLECULE.set(rate.is_some_and(|rate| rate.free_molecule));
     // Six at most.
     FREE_MOTIONS.set(rate.map_or(0, |rate| rate.free_motions.count as i32));
@@ -85,6 +94,21 @@ pub extern "C" fn rginstanton_lineb_log_rate_path_error() -> f64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn rginstanton_lineb_path_error_is_lower_limit() -> i32 {
     i32::from(PATH_ERROR_IS_LOWER_LIMIT.get())
+}
+
+/// What the option `RGINSTANTON_LINEB_RELAX_RING` did in the last LI-NEB call of
+/// this thread: 1 when its rate is that of the relaxed ring, -1 when the ring did
+/// not relax and the rate is that of the band, and 0 without the option or a rate.
+#[unsafe(no_mangle)]
+pub extern "C" fn rginstanton_lineb_ring_relaxed() -> i32 {
+    RING_RELAXED.get()
+}
+
+/// Why the ring did not relax, or an empty text. Valid until the next LI-NEB call
+/// of this thread.
+#[unsafe(no_mangle)]
+pub extern "C" fn rginstanton_lineb_ring_kept_reason() -> *const c_char {
+    RING_KEPT.with(|slot| slot.borrow().as_ptr())
 }
 
 /// Standard deviation of the noise in the energies that decided how finely the

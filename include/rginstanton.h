@@ -180,6 +180,15 @@ rginstanton_status_t rginstanton_lineb_solve_with_kappa(const rginstanton_lineb_
  * Both singleton and batched requests carry their row count in n_images.
  * LI-NEB call counts always count geometry rows. */
 #define RGINSTANTON_LINEB_BATCH_SURFACE (1u << 5)
+/** Take the rate from the stationary ring next to the band, at the temperature
+ * of the band. The replicas move there from the band, and their Hessians are
+ * measured again. A band that has converged can leave a soft vibration, such as
+ * the turn of a methyl group, far from its place, and
+ * rginstanton_lineb_log_rate_path_error is large then. The rate takes two to
+ * three times as many evaluations, which rate_calls counts, and more where the
+ * caller gives the Hessians. The orbit is the relaxed ring. When the ring does not relax, all results are those of the band:
+ * read rginstanton_lineb_ring_relaxed() after the call. */
+#define RGINSTANTON_LINEB_RELAX_RING (1u << 6)
 
 /** Optimize with a choice of initial path, convergence test, and
  * integrator. Combine RGINSTANTON_LINEB_LINEAR_SEED,
@@ -455,13 +464,26 @@ double rginstanton_lineb_log_rate_path_error(void);
 #define RGINSTANTON_HAS_LINEB_PATH_ERROR_IS_LOWER_LIMIT 1
 int32_t rginstanton_lineb_path_error_is_lower_limit(void);
 
+/** What RGINSTANTON_LINEB_RELAX_RING did in the last LI-NEB call of this thread:
+ * 1 when the rate is that of the relaxed ring, -1 when the ring did not relax and
+ * the rate and its error are those of the band, and 0 without the option or
+ * without a rate. */
+#define RGINSTANTON_HAS_LINEB_RELAX_RING 1
+int32_t rginstanton_lineb_ring_relaxed(void);
+/** Why the ring did not relax, or an empty text. Valid until the next LI-NEB
+ * call of this thread. */
+const char *rginstanton_lineb_ring_kept_reason(void);
+
 /** Evaluate the harmonic quantum TST rate on an already-converged path using
  * externally supplied Cartesian Hessians at a strictly increasing subset of
  * image indices `support_indices` (containing 0 and n_images - 1). `hessians`
  * holds `n_supports * dof * dof` row-major doubles (`dof = 3 * n_atoms`). Each
  * Hessian has the axes of its image in `positions`. The images of a molecule
  * need not be aligned with each other. Nothing here checks that the path has
- * converged: read rginstanton_lineb_log_rate_path_error() after the call. */
+ * converged: read rginstanton_lineb_log_rate_path_error() after the call. options
+ * takes RGINSTANTON_LINEB_INTERPOLATED_FORCE_CLOCK, RGINSTANTON_LINEB_BATCH_SURFACE
+ * and RGINSTANTON_LINEB_RELAX_RING. The last one takes the Hessians of the relaxed
+ * ring from differences of the forces of surface. */
 rginstanton_status_t rginstanton_lineb_rate_from_hessians(const rginstanton_lineb_config_t *cfg,
                                        int64_t n_images, int64_t n_atoms,
                                        const double *positions,

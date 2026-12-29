@@ -12,10 +12,13 @@ use super::{
     RginstantonSurfaceFn,
 };
 use crate::error::SaddleError;
-use crate::lineb::hqtst_rate_interpolated_hessian_observed;
 use crate::lineb::{
     LinebConfig, LinebSession, LinebStatus, Masses, check_interpolated_ring, check_ring,
     hqtst_rate, hqtst_rate_with_orbit,
+};
+use crate::lineb::{
+    hqtst_rate_interpolated_hessian_observed, hqtst_rate_relaxed,
+    hqtst_rate_relaxed_from_support_hessians, hqtst_rate_relaxed_interpolated_hessian,
 };
 use crate::{BandSurface, PointSurface};
 
@@ -1067,6 +1070,9 @@ pub unsafe extern "C" fn rginstanton_lineb_solve_configured_optimizer(
     }
 }
 
+/// The bit of `options` that asks for the rate of the relaxed ring.
+const RELAX_RING: u32 = 64;
+
 #[allow(clippy::too_many_arguments)]
 unsafe fn solve_inner(
     cfg: *const RginstantonLinebConfig,
@@ -1207,7 +1213,8 @@ unsafe fn solve_inner(
             | PROJECTED_VERLET
             | INTERPOLATED_FORCE_CLOCK
             | INTERPOLATED_HESSIAN
-            | BATCH_SURFACE)
+            | BATCH_SURFACE
+            | RELAX_RING)
         != 0
     {
         set_last_error("unknown LI-NEB solver option");
@@ -1515,7 +1522,13 @@ unsafe fn solve_inner(
         out.rate_calls = 0;
         return RGINSTANTON_OK;
     }
-    let rate = if interpolate {
+    let relax = options & RELAX_RING != 0;
+    let rate = if relax && interpolate {
+        hqtst_rate_relaxed_interpolated_hessian(&cs, &path, beads_usize, image_hessian_step)
+            .map(|(rate, observed)| (rate, Some(observed)))
+    } else if relax {
+        hqtst_rate_relaxed(&cs, &path, beads_usize).map(|(rate, observed)| (rate, Some(observed)))
+    } else if interpolate {
         hqtst_rate_interpolated_hessian_observed(
             &cs,
             &path,
@@ -1633,7 +1646,7 @@ pub unsafe extern "C" fn rginstanton_lineb_rate_from_hessians(
     }
     const INTERPOLATED_FORCE_CLOCK: u32 = 8;
     const BATCH_SURFACE: u32 = 32;
-    if options & !(INTERPOLATED_FORCE_CLOCK | BATCH_SURFACE) != 0 {
+    if options & !(INTERPOLATED_FORCE_CLOCK | BATCH_SURFACE | RELAX_RING) != 0 {
         return reject(
             RGINSTANTON_INVALID_PARAMETER,
             "unsupported option flag for rginstanton_lineb_rate_from_hessians",
@@ -1759,7 +1772,13 @@ pub unsafe extern "C" fn rginstanton_lineb_rate_from_hessians(
     out.measure_calls = as_i64(path.calls.measure);
     out.dynamics_calls = as_i64(path.calls.dynamics);
 
-    match crate::lineb::hqtst_rate_from_support_hessians(&cs, &path, n_beads, &sup_idx, &blocks) {
+    let rate = if options & RELAX_RING != 0 {
+        hqtst_rate_relaxed_from_support_hessians(&cs, &path, n_beads, &sup_idx, &blocks, None)
+            .map(|(rate, _)| rate)
+    } else {
+        crate::lineb::hqtst_rate_from_support_hessians(&cs, &path, n_beads, &sup_idx, &blocks)
+    };
+    match rate {
         Ok(rate) => {
             set_rate_checks(Some(&rate));
             out.log_rate_over_reactant = rate.log_rate_over_reactant;
