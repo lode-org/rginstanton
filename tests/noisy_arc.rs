@@ -5,10 +5,10 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, array};
 use rginstanton::{
     ArcQuadrature, ArcRate, ArcSearch, ArcSearchOptions, ArcTailAction, LearnedPathOptions,
-    LearnedSurface, MetastableWell, ModelledSurface, PathConstraints, PathSurface, PointSurface,
-    ReferenceDiscretization, RigidMotion, RingAction, RingClosure, RingRate, RingSearch,
-    RingSearchOptions, SaddleError, StationaryPoint, optimize_arc, optimize_learned_arc,
-    optimize_ring,
+    LearnedSurface, MassMetric, MetastableWell, ModelledSurface, PathConstraints, PathSurface,
+    PointSurface, PotentialEvaluation, ReferenceDiscretization, RigidMotion, RingAction,
+    RingClosure, RingRate, RingSearch, RingSearchOptions, SaddleError, StationaryPoint,
+    optimize_arc, optimize_learned_arc, optimize_ring,
 };
 
 const PERIOD: f64 = 16.0;
@@ -260,7 +260,7 @@ fn ring_rates(surface: &Bend, found: &RingSearch) -> [RingRate; 2] {
 fn the_error_of_a_ring_rate_holds_a_soft_bend_that_is_held_in_place() {
     const SEEDS: u64 = 16;
     let noise = 1e-4;
-    let (mut before, mut after) = (0, 0);
+    let (mut before, mut after, mut marked) = (0, 0, 0);
     for (case, (stiffness, angle)) in [(0.05, 0.01), (0.2, 0.01), (0.5, 0.02)].iter().enumerate() {
         let still = Bend::new(*stiffness, *angle, 0.0, 0);
         let [expected, _] = ring_rates(&still, &ring(&still, 0.0, 1e-9));
@@ -269,17 +269,101 @@ fn the_error_of_a_ring_rate_holds_a_soft_bend_that_is_held_in_place() {
             let found = ring(&surface, 0.003 * (seed as f64).sin(), 20.0 * noise);
             let [plain, wide] = ring_rates(&surface, &found);
             let off = (plain.log_rate - expected.log_rate).abs();
-            before += usize::from(off > plain.log_rate_error);
+            let missed = off > plain.log_rate_error;
+            before += usize::from(missed);
+            marked += usize::from(missed && plain.error_is_lower_limit);
             after += usize::from(off > wide.log_rate_error);
             assert!(wide.log_rate_error >= plain.log_rate_error);
-            let log_rate_error = plain.log_rate_error;
+            assert!(!wide.error_is_lower_limit);
             let mut same = wide;
-            same.log_rate_error = log_rate_error;
+            same.log_rate_error = plain.log_rate_error;
+            same.error_is_lower_limit = plain.error_is_lower_limit;
             assert_eq!(same, plain);
         }
     }
     assert!(before > 24, "{before}");
     assert!(after <= 2, "{after}");
+    assert!(marked + 1 >= before, "{marked} of {before}");
+}
+
+/// A vibration that stays as it is, and a ring without noise, need no mark.
+#[test]
+fn the_error_of_a_ring_rate_is_no_lower_limit_without_need() {
+    for (angle, noise, seeds) in [(50.0, 1e-4, 8), (50.0, 3e-4, 8), (0.05, 0.0, 1)] {
+        for stiffness in [0.05, 0.2, 2.0] {
+            for seed in 1..=seeds {
+                let surface = Bend::new(stiffness, angle, noise, seed);
+                let found = ring(&surface, 0.0, f64::max(20.0 * noise, 1e-9));
+                let [plain, _] = ring_rates(&surface, &found);
+                assert!(!plain.error_is_lower_limit, "{stiffness} {angle} {plain:?}");
+            }
+        }
+    }
+}
+
+/// Two free atoms whose distance vector feels the surface of a held system, and
+/// a spring across the plane, have its mark and its error, wherever they are.
+#[test]
+fn free_atoms_have_the_error_and_the_mark_of_a_held_system() {
+    let apart = |r: ArrayView1<'_, f64>, centre: f64| {
+        let r = [r[0], r[1], 0.0].map(|r| r / 2.0_f64.sqrt());
+        Array1::from_shape_fn(6, |i| centre + if i < 3 { -r[i] } else { r[i - 3] })
+    };
+    let stiff = |own: Array2<f64>| {
+        Array2::from_shape_fn((6, 6), |(i, j)| {
+            let sign = if (i < 3) == (j < 3) { 0.5 } else { -0.5 };
+            sign * match (i % 3, j % 3) {
+                (2, 2) => 1.0,
+                (2, _) | (_, 2) => 0.0,
+                (i, j) => own[[i, j]],
+            }
+        })
+    };
+    let metric = MassMetric::atoms(array![1.0, 1.0].view(), 6).unwrap();
+    for (angle, marked) in [(0.01, true), (50.0, false)] {
+        for seed in 1..=6 {
+            let surface = Bend::new(0.2, angle, 1e-4, seed);
+            let found = ring(&surface, 0.0, 2e-3);
+            let [held, wide] = ring_rates(&surface, &found);
+            let still = array![0.0, 0.0];
+            let minimum = StationaryPoint {
+                position: apart(still.view(), 0.0),
+                energy: 0.0,
+                hessian: stiff(surface.exact(still.view()).2),
+            };
+            let motion = RigidMotion::Translation(metric.clone());
+            let well = MetastableWell::new(minimum, motion, 0.05).unwrap();
+            let free = Array2::zeros((6, 6));
+            let kind = ReferenceDiscretization::default();
+            let action =
+                RingAction::new(free.view(), kind, PERIOD, 44, RingClosure::Reflected).unwrap();
+            let state = &found.state;
+            let path: Vec<_> = state.path.iter().map(|q| apart(q.view(), 0.7)).collect();
+            let native: Vec<_> = state
+                .native
+                .iter()
+                .map(|at| PotentialEvaluation {
+                    energy: at.energy,
+                    gradient: apart(at.gradient.view(), 0.0),
+                })
+                .collect();
+            let hessians = state.path.iter().map(|q| stiff(surface.exact(q.view()).2));
+            let hessians: Vec<_> = hessians.collect();
+            let rate = well.ring_rate(&action, &path, &native, &hessians).unwrap();
+            assert_eq!(held.error_is_lower_limit, marked, "{seed}");
+            assert_eq!(rate.error_is_lower_limit, marked, "{seed}");
+            let beside = |q: ArrayView2<'_, f64>| {
+                let r = |q: ArrayView1<'_, f64>| array![q[3] - q[0], q[4] - q[1]] / 2.0_f64.sqrt();
+                Ok(q.outer_iter()
+                    .map(|q| stiff(surface.exact(r(q).view()).2))
+                    .collect())
+            };
+            let own = well.ring_rate_with_beside(&action, &path, &native, &hessians, beside);
+            // The same noise is smaller in each of six coordinates than in two.
+            let ratio = own.unwrap().log_rate_error / wide.log_rate_error;
+            assert!((0.5..1.1).contains(&ratio), "{seed} {ratio}");
+        }
+    }
 }
 
 /// A set of Hessians that does not fit the ring is an error and no panic.

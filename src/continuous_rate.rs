@@ -75,6 +75,10 @@ const BRIDGES: usize = 2;
 /// path stands still or is straight.
 const RIDGE: f64 = 1e-3;
 
+/// The part of a loop within this share of its longest distance from the minimum
+/// tells how the Hessian changes there.
+const NEAR: f64 = 0.1;
+
 /// Rounds of the power iteration for the way in which noise moves a loop most.
 const ROUNDS: usize = 30;
 
@@ -639,6 +643,23 @@ impl ContinuousLoop<'_> {
     ) -> Result<Vec<Array1<f64>>, SaddleError> {
         let shares = self.shares();
         let mut size = 0.0;
+        // A node that moves or turns as a whole keeps its curvatures, and a slow
+        // motion of that kind is softer than many vibrations.
+        let free: Vec<_> = self
+            .nodes
+            .iter()
+            .map(|at| {
+                let at = std::slice::from_ref(&at.position);
+                Ok(self.motion.orbit_as(at, self.shape)?.directions)
+            })
+            .collect::<Result<_, SaddleError>>()?;
+        let hold = |own: &mut [Array1<f64>]| {
+            for (own, free) in own.iter_mut().zip(&free) {
+                if free.ncols() > 0 {
+                    *own -= &free.dot(&free.t().dot(own));
+                }
+            }
+        };
         // Any start serves that no motion of the loop is orthogonal to.
         let mut way = Array1::from_shape_fn(shares.len() * self.nodes[0].position.len(), |i| {
             (1.0 + 2.0_f64.sqrt() * i as f64).cos()
@@ -657,6 +678,7 @@ impl ContinuousLoop<'_> {
                     own.scaled_add(-part, along);
                 }
             }
+            hold(&mut own);
             way = flat(&own);
             way /= norm(&way);
             let moved = chain.solve(way.view().insert_axis(Axis(1)))?.values;
@@ -676,7 +698,66 @@ impl ContinuousLoop<'_> {
         // The two halves of a mirrored ring have the same noise.
         let copies: f64 = if self.mirrored { 2.0 } else { 1.0 };
         way *= DEVIATIONS * noise * copies.sqrt() * size / norm(&way);
-        Ok(blocks(&way, shares.len()))
+        let mut way = blocks(&way, shares.len());
+        hold(&mut way);
+        Ok(way)
+    }
+
+    /// The change of the logarithm of the weight on the way `way` by which noise
+    /// moves the loop, when the Hessians change along it as they do about the
+    /// minimum `well` with the Hessian `rest`. Nothing, when the loop does not
+    /// tell that.
+    ///
+    /// Near the minimum the nodes lie off it by the motion, which grows from
+    /// node to node, and by the noise, which moves them all alike. A fit to both
+    /// tells how the Hessian changes along each.
+    pub(crate) fn change_along(
+        &self,
+        chain: &CyclicChain<'_>,
+        way: &[Array1<f64>],
+        well: &Array1<f64>,
+        rest: &Array2<f64>,
+    ) -> Result<Option<f64>, SaddleError> {
+        let free = self
+            .motion
+            .orbit_as(std::slice::from_ref(well), self.shape)?;
+        let free = free.directions;
+        let off = self.nodes.iter().map(|at| &at.position - well);
+        let off: Vec<_> = off
+            .map(|off| &off - &free.dot(&free.t().dot(&off)))
+            .collect();
+        let far: Vec<_> = off.iter().map(norm).collect();
+        let nearest = (0..far.len()).fold(0, |i, j| if far[j] < far[i] { j } else { i });
+        let reach = (NEAR * far.iter().copied().fold(0.0, f64::max)).max(2.0 * far[nearest]);
+        let near: Vec<usize> = (0..far.len())
+            .filter(|&j| far[j] > 0.0 && far[j] <= reach)
+            .collect();
+        let across = &way[nearest] / norm(&way[nearest]);
+        let along = near
+            .iter()
+            .map(|&j| &off[j] - &(&across * off[j].dot(&across)));
+        let along = along.fold(Array1::zeros(well.len()), |a: Array1<f64>, b| {
+            if norm(&b) > norm(&a) { b } else { a }
+        });
+        let along = &along / norm(&along);
+        let (mut xx, mut xy, mut yy) = (0.0, 0.0, 0.0);
+        let mut turns = [Array2::zeros(rest.dim()), Array2::zeros(rest.dim())];
+        for &j in &near {
+            let (x, y) = (off[j].dot(&along) / far[j], off[j].dot(&across) / far[j]);
+            let turn = (&self.nodes[j].hessian - rest) / far[j];
+            (xx, xy, yy) = (xx + x * x, xy + x * y, yy + y * y);
+            turns[0].scaled_add(x, &turn);
+            turns[1].scaled_add(y, &turn);
+        }
+        let determinant = xx * yy - xy * xy;
+        if determinant.is_nan() || determinant <= 1e-6 * xx * yy {
+            return Ok(None);
+        }
+        let turn = (&turns[1] * xx - &turns[0] * xy) / determinant;
+        let widths = chain.inverse_diagonal_blocks()?;
+        let change = way.iter().zip(&widths).zip(self.shares());
+        let change = change.map(|((way, width), share)| share * norm(way) * (width * &turn).sum());
+        Ok(Some(0.5 * change.sum::<f64>().abs()))
     }
 
     /// The loop of every second node. A link at rest keeps both of its ends.
