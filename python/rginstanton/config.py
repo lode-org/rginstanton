@@ -331,11 +331,6 @@ def _validate_options(options):
         options["quickmin_adapt"] = adapt
     if options.get("adjacent_alignment") and not options.get("molecular", False):
         raise ValueError("adjacent_alignment requires molecular=True")
-    if (
-        options.get("image_hessian_step") is not None
-        and not options.get("interpolated_hessian", False)
-    ):
-        raise ValueError("image_hessian_step requires interpolated_hessian")
 
 
 def _drop_unset(options):

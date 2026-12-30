@@ -388,6 +388,26 @@ int main(void) {
     else if (result.log_rate_over_reactant != plain_result.log_rate_over_reactant)
       return fail("observed interpolated rate differs", RGINSTANTON_SOLVER);
   }
+  for (int images = 0; images < 2; ++images) {
+    double log_rates[2];
+    for (int given = 0; given < 2; ++given) {
+      int64_t total_rows = 0;
+      const rginstanton_status_t status = rginstanton_lineb_solve_counted_rate(
+          &cfg, N_IMAGES, N_ATOMS, pos, masses, 0, 0.25, 200, beads,
+          surface, &total_rows, out_pos, &result, &kappa,
+          RGINSTANTON_LINEB_LINEAR_SEED |
+              (images ? RGINSTANTON_LINEB_INTERPOLATED_HESSIAN : 0),
+          &orbit_counts, &negative_modes, &modes, NULL, NULL,
+          given ? &image_step : NULL, &details);
+      if (status != RGINSTANTON_OK) return fail("step of the Hessians", status);
+      const int hessians = (images ? N_IMAGES : beads / 2 + 1) + !given;
+      if (details.curvature_evaluations != 2 * DOF * hessians)
+        return fail("Hessians of the default and of a given step", RGINSTANTON_SOLVER);
+      log_rates[given] = result.log_rate_over_reactant;
+    }
+    if (log_rates[0] == log_rates[1] || !(fabs(log_rates[0] - log_rates[1]) < 1e-2))
+      return fail("rates of the default and of a given step", RGINSTANTON_SOLVER);
+  }
   const double lost_step = 1e-16;
   int64_t lost_rows = 0;
   const rginstanton_status_t lost = rginstanton_lineb_solve_counted_rate(

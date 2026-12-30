@@ -101,9 +101,11 @@ pub use optimize::{
     LinebCalls, LinebConfig, LinebPath, LinebReport, LinebSession, LinebStatus, LinebTurning,
     MAX_QUADRATURE_PAIRS,
 };
+#[cfg(feature = "capi")]
+pub(crate) use rate::rate_at_replicas;
 pub use rate::{
     HqtstRate, LinebRateOrbit, MAX_BEADS, RingRelaxation, hqtst_rate, hqtst_rate_relaxed,
-    hqtst_rate_with_orbit,
+    hqtst_rate_with_orbit, hqtst_rate_with_step,
 };
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
 pub use rate::{

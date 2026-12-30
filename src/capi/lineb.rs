@@ -14,11 +14,11 @@ use super::{
 use crate::error::SaddleError;
 use crate::lineb::{
     LinebConfig, LinebSession, LinebStatus, Masses, check_interpolated_ring, check_ring,
-    hqtst_rate, hqtst_rate_with_orbit,
+    rate_at_replicas,
 };
 use crate::lineb::{
-    hqtst_rate_interpolated_hessian_observed, hqtst_rate_relaxed,
-    hqtst_rate_relaxed_from_support_hessians, hqtst_rate_relaxed_interpolated_hessian,
+    hqtst_rate_interpolated_hessian_observed, hqtst_rate_relaxed_from_support_hessians,
+    hqtst_rate_relaxed_interpolated_hessian,
 };
 use crate::{BandSurface, PointSurface};
 
@@ -1201,10 +1201,8 @@ unsafe fn solve_inner(
     const INTERPOLATED_HESSIAN: u32 = 16;
     const BATCH_SURFACE: u32 = 32;
     let interpolate = options & INTERPOLATED_HESSIAN != 0;
-    if image_hessian_step.is_some_and(|v| !interpolate || !v.is_finite() || v <= 0.) {
-        set_last_error(
-            "image Hessian step requires interpolated Hessians and a positive finite displacement",
-        );
+    if image_hessian_step.is_some_and(|v| !v.is_finite() || v <= 0.) {
+        set_last_error("the image Hessian step must be a positive finite displacement");
         return RGINSTANTON_INVALID_PARAMETER;
     }
     if options
@@ -1526,8 +1524,6 @@ unsafe fn solve_inner(
     let rate = if relax && interpolate {
         hqtst_rate_relaxed_interpolated_hessian(&cs, &path, beads_usize, image_hessian_step)
             .map(|(rate, observed)| (rate, Some(observed)))
-    } else if relax {
-        hqtst_rate_relaxed(&cs, &path, beads_usize).map(|(rate, observed)| (rate, Some(observed)))
     } else if interpolate {
         hqtst_rate_interpolated_hessian_observed(
             &cs,
@@ -1536,11 +1532,9 @@ unsafe fn solve_inner(
             image_hessian_step,
             orbit.is_some(),
         )
-    } else if orbit.is_some() {
-        hqtst_rate_with_orbit(&cs, &path, beads_usize)
-            .map(|(rate, observed)| (rate, Some(observed)))
     } else {
-        hqtst_rate(&cs, &path, beads_usize).map(|rate| (rate, None))
+        let step = image_hessian_step;
+        rate_at_replicas(&cs, &path, beads_usize, step, orbit.is_some(), relax)
     };
     match rate {
         Ok((rate, observed)) => {

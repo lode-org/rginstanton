@@ -298,7 +298,9 @@ rginstanton_status_t rginstanton_lineb_solve_counted_turning(const rginstanton_l
                                        rginstanton_lineb_orbit_t *orbit, rginstanton_lineb_turning_t *turning);
 
 /** Geometry counts within the rate, and the Cartesian finite-difference
- * displacement used at the path images (NaN for direct or path-only solves). */
+ * displacement used at the path images (NaN for direct or path-only solves).
+ * curvature_evaluations has those of the Hessian that corrects the default
+ * displacement. */
 typedef struct {
     rginstanton_version_t version;
     uint64_t flags;
@@ -307,9 +309,13 @@ typedef struct {
     double image_hessian_step;
 } rginstanton_lineb_rate_diagnostics_t;
 
+#define RGINSTANTON_HAS_LINEB_REPLICA_HESSIAN_STEP 1
 /** Counted solve with selectable image-Hessian interpolation. A null step
- * uses the cube root of machine epsilon times the Cartesian length of the
- * path. A step below 1e-11 times the largest Cartesian coordinate of an image
+ * uses 3e-3 of the Cartesian length of the path and takes the error of this step
+ * out, as the Hessian in the middle of the path over twice the step shows it.
+ * That takes two gradients for each coordinate. A given step is used as it is,
+ * for the Hessians of the images and for those of the replicas. The latter need
+ * RGINSTANTON_HAS_LINEB_REPLICA_HESSIAN_STEP. A step below 1e-11 times the largest Cartesian coordinate of an image
  * returns RGINSTANTON_INVALID_PARAMETER. Optional diagnostic and orbit output
  * buffers add no energy or gradient requests. */
 rginstanton_status_t rginstanton_lineb_solve_counted_rate(const rginstanton_lineb_config_t *cfg,
@@ -463,16 +469,18 @@ double rginstanton_lineb_log_rate_path_error(void);
 /** The part of that estimate that comes from the Hessians: noise in the forces,
  * and a step of the differences that is too long. More steps of the band do not
  * help against it. The noise is twice its standard deviation, from how far the
- * Hessians are from symmetric. For an image_hessian_step above 1e-4 of the length
- * of the path, the Hessian of the middle image is measured once more over twice
- * the step, which rate_calls counts. Of Hessians that the caller gives only the
+ * Hessians are from symmetric. The error of the default step is taken out of the
+ * rate, and the size of this change counts here where it is above the noise. For a
+ * given image_hessian_step above 1e-4 of the length of the path, the Hessian in
+ * the middle of the path is measured once more over twice the step, which
+ * rate_calls counts. Of Hessians that the caller gives only the
  * noise can be told, and not that either when they are already symmetric. NaN
  * where it can't be told. */
 #define RGINSTANTON_HAS_LINEB_LOG_RATE_HESSIAN_ERROR 1
 double rginstanton_lineb_log_rate_hessian_error(void);
 
 /** 1 when that estimate is only a lower limit, and 0 otherwise. It then leaves
- * out the change of the prefactor or the error of a long image_hessian_step,
+ * out the change of the prefactor or the error of the image_hessian_step,
  * because the surface fails beside the path or the fluctuations do not resolve
  * them. */
 #define RGINSTANTON_HAS_LINEB_PATH_ERROR_IS_LOWER_LIMIT 1
