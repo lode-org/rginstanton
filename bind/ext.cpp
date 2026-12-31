@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#include "arrays.hpp"
 #include <rginstanton.h>
 #include <rgbind/rgbind.hpp>
 #include <nanobind/nanobind.h>
@@ -21,39 +22,6 @@
 
 namespace nb = nanobind;
 namespace {
-using Matrix = nb::ndarray<const double, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
-using Vector = nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
-template <typename Array>
-Array callback_array(nb::handle value, const char *name, std::initializer_list<std::size_t> shape) {
-  Array array;
-  if (!nb::try_cast(value, array, false)) {
-    nb::ndarray<nb::ro, nb::device::cpu> source;
-    const std::string label = std::string("surface callback ") + name;
-    if (!nb::try_cast(value, source, false))
-      throw std::invalid_argument(label + " must be a CPU array");
-    using Code = nb::dlpack::dtype_code;
-    const auto dtype = source.dtype();
-    const auto code = static_cast<Code>(dtype.code);
-    if (dtype.lanes != 1 || (code != Code::Int && code != Code::UInt && code != Code::Float &&
-                             code != Code::Bfloat))
-      throw std::invalid_argument(label + " must have a real numeric dtype");
-    if (source.ndim() != shape.size())
-      throw std::invalid_argument(label + " needs " + std::to_string(shape.size()) +
-                                  " dimensions, received " + std::to_string(source.ndim()));
-    if (!nb::try_cast(value, array))
-      throw std::invalid_argument(label + " cannot be converted to contiguous CPU float64");
-  }
-  std::size_t axis = 0;
-  for (const auto extent : shape) {
-    if (array.shape(axis) != extent)
-      throw std::invalid_argument(std::string("surface callback ") + name + " axis " +
-                                  std::to_string(axis) + " needs length " + std::to_string(extent) +
-                                  ", received " + std::to_string(array.shape(axis)));
-    ++axis;
-  }
-  return array;
-}
-
 void copy_callback_result(nb::object result, std::size_t rows, std::size_t dof, double *e, double *g) {
   if (!nb::isinstance<nb::tuple>(result)) {
     throw std::invalid_argument("surface callback must return (energy, gradient)");
@@ -114,17 +82,6 @@ extern "C" rginstanton_status_t python_surface(void *user, rginstanton_surface_r
     state->error = err.what();
     return RGINSTANTON_SURFACE_FAILED;
   }
-}
-nb::ndarray<nb::numpy, double> copy_matrix(const std::vector<double> &values, std::size_t rows,
-                                           std::size_t cols) {
-  const std::size_t n = rows * cols == 0 ? 1 : rows * cols;
-  auto *raw = new double[n];
-  if (!values.empty() && rows * cols != 0) {
-    std::memcpy(raw, values.data(), rows * cols * sizeof(double));
-  }
-  nb::capsule owner(raw, [](void *ptr) noexcept { delete[] static_cast<double *>(ptr); });
-  const std::size_t shape[2] = {rows, cols};
-  return nb::ndarray<nb::numpy, double>(raw, 2, shape, owner);
 }
 struct LinebOrbitPy {
   std::size_t beads = 0;
@@ -514,7 +471,10 @@ LinebResultPy lineb_rate_from_hessians_python(
 
 } // namespace
 
+void bind_vibration(nb::module_ &m);
+
 NB_MODULE(_core, m) {
+  bind_vibration(m);
   nb::class_<LinebOrbitPy>(m, "LinebOrbit")
       .def_prop_ro("positions", [](const LinebOrbitPy &o) { return copy_matrix(o.positions, o.beads, o.dof); },
                    nb::rv_policy::move, "Measured Cartesian positions over one imaginary-time period.")
