@@ -147,7 +147,6 @@ impl RigidMotion {
             metric,
             coordinates: body,
         } = Body::new(metric, path)?;
-        let atoms = body.len() / 3;
         let mut generators: Vec<Array1<f64>> = (0..3)
             .map(|axis| {
                 Array1::from_shape_fn(
@@ -161,7 +160,7 @@ impl RigidMotion {
         let mut log_volume = 0.0;
         let mut log_volume_gradient = Array1::zeros(body.len());
         if turns {
-            let (centred, rounding) = centred(&body, &metric, atoms)?;
+            let (centred, rounding) = centred_nodes(&body, &metric)?;
             let mut rotations = rotations(&centred, rounding)?;
             if shape == Shape::Line && rotations.len() == 3 {
                 // The first one has the smallest moment of inertia.
@@ -171,8 +170,8 @@ impl RigidMotion {
             // the points of a sphere.
             log_volume += match rotations.len() {
                 0 => 0.0,
-                2 => (4.0 * PI).ln(),
-                _ => (8.0 * PI * PI).ln(),
+                2 => rgsafemath_core::ln_certified(4.0 * PI),
+                _ => rgsafemath_core::ln_certified(8.0 * PI * PI),
             };
             // The rest is `sum_a ln |t_a|` with `t_a = e_a x q`, about the
             // principal axes `e_a`, whose own turn has no first order.
@@ -317,8 +316,7 @@ impl RigidMotion {
             return Ok(Shape::Bent);
         };
         let body = Body::new(metric, path)?;
-        let atoms = body.coordinates.len() / 3;
-        let (centred, rounding) = centred(&body.coordinates, &body.metric, atoms)?;
+        let (centred, rounding) = centred_nodes(&body.coordinates, &body.metric)?;
         let rotations = rotations(&centred, rounding)?;
         let [[axis, turn], _, _] = rotations.as_slice() else {
             return Ok(Shape::Line);
@@ -351,8 +349,11 @@ impl RigidMotion {
 
 /// All nodes of a path as one body.
 struct Body {
-    /// Square roots of the masses of all coordinates.
+    /// Square roots of one node, repeated once for every node.
+    ///
+    /// The translation generators read this vector.
     repeated: Array1<f64>,
+    /// Masses of one node. Later nodes read the same masses.
     metric: MassMetric,
     coordinates: Array1<f64>,
 }
@@ -360,7 +361,7 @@ struct Body {
 impl Body {
     fn new(metric: &MassMetric, path: &[Array1<f64>]) -> Result<Self, SaddleError> {
         let d = metric.len();
-        if d % 3 != 0 || path.is_empty() || path.iter().any(|q| q.len() != d) {
+        if !d.is_multiple_of(3) || path.is_empty() || path.iter().any(|q| q.len() != d) {
             return Err(SaddleError::Shape(format!(
                 "a body of {d} masses needs three coordinates per atom in every node"
             )));
@@ -370,11 +371,10 @@ impl Body {
         }
         let roots = metric.sqrt_vector();
         let repeated: Array1<f64> = path.iter().flat_map(|_| roots.iter().copied()).collect();
-        let metric = MassMetric::from_square_roots(repeated.view())?;
-        check_atom_masses(&metric, path.len() * d / 3)?;
+        check_atom_masses(metric, d / 3)?;
         Ok(Self {
             repeated,
-            metric,
+            metric: metric.clone(),
             coordinates: path.iter().flatten().copied().collect(),
         })
     }
@@ -390,6 +390,19 @@ fn centred(
     let centre = centre_of_mass(body.view(), metric, atoms)?;
     let rounding = 64.0 * f64::EPSILON * body.dot(body).sqrt();
     Ok((center(body.view(), metric, centre), rounding))
+}
+
+/// The same centring as [`centred`], walking one node of `metric` at a time.
+fn centred_nodes(
+    coordinates: &Array1<f64>,
+    metric: &MassMetric,
+) -> Result<(Array1<f64>, f64), SaddleError> {
+    let centre = centre_of_nodes(coordinates.view(), metric)?;
+    let rounding = 64.0 * f64::EPSILON * coordinates.dot(coordinates).sqrt();
+    Ok((
+        center_of_nodes(coordinates.view(), metric, centre),
+        rounding,
+    ))
 }
 
 /// `axis x p` for the three coordinates `p` of every atom. With `q = sqrt(m) x`
@@ -527,19 +540,17 @@ pub(crate) fn check_atom_masses(metric: &MassMetric, atoms: usize) -> Result<(),
     Ok(())
 }
 
-pub(crate) fn centre_of_mass(
-    q: ArrayView1<f64>,
-    metric: &MassMetric,
-    atoms: usize,
+/// `sum (root * q) / sum (root * root)`, one atom at a time, in the given order.
+fn centre_from_roots(
+    atoms: impl IntoIterator<Item = (f64, [f64; 3])>,
 ) -> Result<[f64; 3], SaddleError> {
     let mut mass = 0.0;
     let mut moment = [0.0; 3];
-    for atom in 0..atoms {
-        let root = metric.sqrt_at(3 * atom);
-        let m = root * root;
-        mass += m;
+    for (root, place) in atoms {
+        let weight = root * root;
+        mass += weight;
         for axis in 0..3 {
-            moment[axis] += root * q[3 * atom + axis];
+            moment[axis] += root * place[axis];
         }
     }
     if mass <= 0.0 || mass.is_nan() {
@@ -550,18 +561,70 @@ pub(crate) fn centre_of_mass(
     Ok([moment[0] / mass, moment[1] / mass, moment[2] / mass])
 }
 
-/// `sqrt(m) (x - com)`, which is `q - sqrt(m) com`.
-pub(crate) fn center(q: ArrayView1<f64>, metric: &MassMetric, com: [f64; 3]) -> Array1<f64> {
+fn place_at(q: ArrayView1<f64>, atom: usize) -> [f64; 3] {
+    [q[3 * atom], q[3 * atom + 1], q[3 * atom + 2]]
+}
+
+/// `q - root * com`, one coordinate at a time.
+fn center_by_roots(
+    q: ArrayView1<f64>,
+    roots: impl IntoIterator<Item = f64>,
+    com: [f64; 3],
+) -> Array1<f64> {
     let mut out = q.to_owned();
-    for i in 0..q.len() {
-        out[i] -= metric.sqrt_at(i) * com[i % 3];
+    for (index, root) in roots.into_iter().enumerate() {
+        out[index] -= root * com[index % 3];
     }
     out
+}
+
+pub(crate) fn centre_of_mass(
+    q: ArrayView1<f64>,
+    metric: &MassMetric,
+    atoms: usize,
+) -> Result<[f64; 3], SaddleError> {
+    centre_from_roots((0..atoms).map(|atom| (metric.sqrt_at(3 * atom), place_at(q, atom))))
+}
+
+/// Centre of every node, reading `sqrt_at(i)` inside the metric of one node.
+fn centre_of_nodes(
+    coordinates: ArrayView1<f64>,
+    metric: &MassMetric,
+) -> Result<[f64; 3], SaddleError> {
+    let width = metric.len();
+    let mut atoms = Vec::new();
+    for node in coordinates.exact_chunks(width) {
+        for atom in 0..width / 3 {
+            atoms.push((metric.sqrt_at(3 * atom), place_at(node, atom)));
+        }
+    }
+    centre_from_roots(atoms)
+}
+
+/// `sqrt(m) (x - com)`, which is `q - sqrt(m) com`.
+pub(crate) fn center(q: ArrayView1<f64>, metric: &MassMetric, com: [f64; 3]) -> Array1<f64> {
+    center_by_roots(q, (0..q.len()).map(|index| metric.sqrt_at(index)), com)
+}
+
+fn center_of_nodes(
+    coordinates: ArrayView1<f64>,
+    metric: &MassMetric,
+    com: [f64; 3],
+) -> Array1<f64> {
+    let width = metric.len();
+    let mut roots = Vec::with_capacity(coordinates.len());
+    for _node in coordinates.exact_chunks(width) {
+        for index in 0..width {
+            roots.push(metric.sqrt_at(index));
+        }
+    }
+    center_by_roots(coordinates, roots, com)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mass_metric::{MetricCovector, MetricPoint, MetricTangent};
     use ndarray::array;
 
     const MASSES: [f64; 3] = [1.0, 16.0, 2.5];
@@ -877,5 +940,121 @@ mod tests {
         let flat = MassMetric::unit(2).unwrap();
         let motion = RigidMotion::Molecule(flat);
         assert!(motion.orbit(&[array![0.0, 1.0]]).is_err());
+    }
+
+    #[test]
+    fn the_mass_metric_types_are_rgsaddles() {
+        assert_eq!(
+            std::any::TypeId::of::<MassMetric>(),
+            std::any::TypeId::of::<rgsaddle::MassMetric>()
+        );
+        let components = array![1.0, 2.0, 3.0];
+        let point = MetricPoint::new(components.view());
+        let _: rgsaddle::MetricPoint<'_> = point;
+        let tangent = MetricTangent::new(components.view());
+        let _: rgsaddle::MetricTangent<'_> = tangent;
+        let covector = MetricCovector::new(components.view());
+        let _: rgsaddle::MetricCovector<'_> = covector;
+    }
+
+    /// An index past a unit metric is refused.
+    #[test]
+    fn a_unit_metric_refuses_an_index_past_its_length() {
+        let metric = MassMetric::unit(3).unwrap();
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| metric.sqrt_at(3)));
+        let Err(payload) = caught else {
+            panic!("sqrt_at past a unit metric returned 1");
+        };
+        let text = payload
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| payload.downcast_ref::<&str>().copied())
+            .unwrap_or("");
+        assert!(text.contains("mass metric index out of range"), "{text}");
+    }
+
+    /// Two nodes, masses 1 and 4, at a hand-computed centre.
+    #[test]
+    fn several_nodes_of_unequal_mass_share_one_metric() {
+        let metric = MassMetric::atoms(array![1.0, 4.0].view(), 6).unwrap();
+        let masses: [f64; 4] = [1.0, 4.0, 1.0, 4.0];
+        let places = [
+            [0.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [2.0, 1.0, 0.0],
+        ];
+        let mut q = Array1::zeros(12);
+        for (atom, (mass, place)) in masses.iter().zip(places).enumerate() {
+            let root = mass.sqrt();
+            for axis in 0..3 {
+                q[3 * atom + axis] = root * place[axis];
+            }
+        }
+        let mut moment = [0.0; 3];
+        for (mass, place) in masses.iter().zip(places) {
+            for axis in 0..3 {
+                moment[axis] += mass * place[axis];
+            }
+        }
+        let total: f64 = masses.iter().sum();
+        let expected = [moment[0] / total, moment[1] / total, moment[2] / total];
+        let (centred, _) = centred_nodes(&q, &metric).unwrap();
+        for (atom, (mass, place)) in masses.iter().zip(places).enumerate() {
+            let root = mass.sqrt();
+            for axis in 0..3 {
+                assert_eq!(
+                    centred[3 * atom + axis],
+                    root * (place[axis] - expected[axis]),
+                    "atom {atom} axis {axis}"
+                );
+            }
+        }
+        let path = [
+            Array1::from_shape_fn(6, |index| q[index]),
+            Array1::from_shape_fn(6, |index| q[6 + index]),
+        ];
+        let translated = RigidMotion::Translation(metric.clone())
+            .orbit(&path)
+            .unwrap();
+        assert_eq!(translated.directions.dim(), (12, 3));
+        let length = total.sqrt();
+        assert!((translated.log_volume - 1.5 * total.ln()).abs() < 1e-15);
+        for (atom, mass) in masses.iter().enumerate() {
+            assert_eq!(translated.directions[(3 * atom, 0)], mass.sqrt() / length);
+        }
+        let turned = RigidMotion::Molecule(metric).orbit(&path).unwrap();
+        assert_eq!(turned.directions.dim(), (12, 6));
+    }
+
+    /// A unit metric of one bent node covers both nodes.
+    #[test]
+    fn several_nodes_of_unit_mass_share_one_metric() {
+        let metric = MassMetric::unit(9).unwrap();
+        assert!(metric.is_identity());
+        let path = bent();
+        let q: Array1<f64> = path.iter().flat_map(|node| node.iter().copied()).collect();
+        let atoms = q.len() / 3;
+        let mut moment = [0.0; 3];
+        for (index, value) in q.iter().enumerate() {
+            moment[index % 3] += value;
+        }
+        let expected = [
+            moment[0] / atoms as f64,
+            moment[1] / atoms as f64,
+            moment[2] / atoms as f64,
+        ];
+        let (centred, _) = centred_nodes(&q, &metric).unwrap();
+        for (index, value) in q.iter().enumerate() {
+            assert_eq!(centred[index], value - expected[index % 3]);
+        }
+        let translated = RigidMotion::Translation(metric.clone())
+            .orbit(&path)
+            .unwrap();
+        assert_eq!(translated.directions.dim(), (q.len(), 3));
+        let per_axis = atoms as f64;
+        assert!((translated.log_volume - 1.5 * per_axis.ln()).abs() < 1e-15);
+        let turned = RigidMotion::Molecule(metric).orbit(&path).unwrap();
+        assert_eq!(turned.directions.ncols(), 6);
     }
 }

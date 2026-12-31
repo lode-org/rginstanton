@@ -270,9 +270,9 @@ impl TurnPanel {
         let bent = if turned < 1e-8 {
             1.0
         } else if bend > 0.0 {
-            turned.atanh() / turned
+            rgsafemath_core::atanh_certified(turned) / turned
         } else {
-            turned.atan() / turned
+            rgsafemath_core::atan_certified(turned) / turned
         };
         let speed = (turn.speed + 4.0 * middle.speed + inner.speed) / 6.0;
         let miss = (middle.gap - at_middle).abs();
