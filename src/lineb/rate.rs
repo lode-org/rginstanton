@@ -701,7 +701,7 @@ fn relaxed<S: PointSurface>(
     }
     let modes = beads * dof - gauges.len();
     let spectrum = FluctuationSpectrum {
-        log_abs_det: log_abs_det + modes as f64 * kappa.ln(),
+        log_abs_det: log_abs_det + modes as f64 * rgsafemath_core::ln_certified(kappa),
         negative_modes,
     };
     let mut force = whole(&half.gradients, beads);
