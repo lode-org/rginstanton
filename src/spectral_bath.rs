@@ -364,7 +364,7 @@ pub fn wolynes_factor(
     memory.check()?;
     let (_, logarithm) =
         reactive_and_log_factor(&memory_of(memory), barrier, temperature, hbar, boltzmann)?;
-    let factor = logarithm.exp();
+    let factor = rgsafemath_core::exp_certified(logarithm);
     if factor.is_finite() {
         Ok(factor)
     } else {
@@ -403,8 +403,8 @@ where
     let (reactive, logarithm) =
         reactive_and_log_factor(&kernel, barrier, temperature, hbar, boltzmann)?;
     let beta = 1.0 / (boltzmann * temperature);
-    let rate = (barrier.well_frequency / (2.0 * std::f64::consts::PI)).ln()
-        + (reactive / barrier.barrier_frequency).ln()
+    let rate = rgsafemath_core::ln_certified(barrier.well_frequency / (2.0 * std::f64::consts::PI))
+        + rgsafemath_core::ln_certified(reactive / barrier.barrier_frequency)
         + logarithm
         - beta * barrier.barrier_height;
     if rate.is_finite() {
@@ -439,7 +439,7 @@ pub fn harmonic_well_ratio(
     let logarithm = matsubara_sum(fundamental_frequency(temperature, hbar, boltzmann), |nu| {
         Ok(-ln1p_certified(memory.kernel(nu)? / (nu * nu + stiffness)))
     })?;
-    Ok(logarithm.exp())
+    Ok(rgsafemath_core::exp_certified(logarithm))
 }
 
 /// Gauss-Legendre discretization of a Drude bath on the half line.

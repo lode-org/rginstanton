@@ -110,7 +110,7 @@ impl RestrictedDeterminant {
             ));
         }
         let ratio = 0.5 * (reference.log_abs_d() - self.log_abs_d)
-            - 0.5 * (2.0 * std::f64::consts::PI * reduced_planck).ln()
+            - 0.5 * rgsafemath_core::ln_certified(2.0 * std::f64::consts::PI * reduced_planck)
             - action / reduced_planck;
         if !ratio.is_finite() {
             return Err(SaddleError::NonFinite("restricted density ratio"));
@@ -242,7 +242,7 @@ impl SegmentChain {
                 } else {
                     inertia.positive += 1;
                 }
-                log_abs_det_k_terms.push(value.abs().ln());
+                log_abs_det_k_terms.push(rgsafemath_core::ln_certified(value.abs()));
             }
             pivots.push(Pivot {
                 eigenvectors,
@@ -467,7 +467,7 @@ impl SegmentChain {
         }
         *slot -= 1;
         Ok(RestrictedDeterminant {
-            log_abs_d: self.log_abs_d() + quadratic.abs().ln(),
+            log_abs_d: self.log_abs_d() + rgsafemath_core::ln_certified(quadratic.abs()),
             sign: self.determinant_sign() * if quadratic < 0.0 { -1 } else { 1 },
             inertia,
             inverse_quadratic: quadratic,
@@ -486,10 +486,10 @@ impl SegmentChain {
                 "an indefinite fixed-end Gaussian requires a contour prescription".into(),
             ));
         }
-        Ok(
-            -0.5 * self.dimension as f64 * (2.0 * std::f64::consts::PI * reduced_planck).ln()
-                - 0.5 * self.log_abs_d(),
-        )
+        Ok(-0.5
+            * self.dimension as f64
+            * rgsafemath_core::ln_certified(2.0 * std::f64::consts::PI * reduced_planck)
+            - 0.5 * self.log_abs_d())
     }
 }
 

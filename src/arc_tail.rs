@@ -106,7 +106,7 @@ fn primitive_link(h: f64, left: Array2<f64>) -> GaussianSegment {
     GaussianSegment {
         a: &free + &left,
         l: free.clone(),
-        log_det_l: -(d as f64) * h.ln(),
+        log_det_l: -(d as f64) * rgsafemath_core::ln_certified(h),
         duration: h,
         minimum_caustic_distance: f64::INFINITY,
         right_a: Some(free),
@@ -302,7 +302,8 @@ impl ArcTailAction {
             fluctuation_segments: Vec::new(),
             fluctuation_hessian_physical: native_hessians.is_some(),
         };
-        let log_scale = (2.0 * std::f64::consts::PI * self.reduced_planck).ln();
+        let log_scale =
+            rgsafemath_core::ln_certified(2.0 * std::f64::consts::PI * self.reduced_planck);
         let harmonic = |point: &Array1<f64>| -> PotentialEvaluation {
             let gradient = self.well.dot(point);
             PotentialEvaluation {
@@ -410,7 +411,8 @@ impl ArcTailAction {
         let n = self.weights.len() + 1;
         let d = self.well.nrows();
         let weights = self.nodal_weights(arc_duration);
-        let log_scale = (2.0 * std::f64::consts::PI * self.reduced_planck).ln();
+        let log_scale =
+            rgsafemath_core::ln_certified(2.0 * std::f64::consts::PI * self.reduced_planck);
         let mut out = ArcTailEvaluation {
             quadrature: ArcQuadrature::Positive,
             action: 0.0,
@@ -435,7 +437,8 @@ impl ArcTailAction {
             let cross = &pull / arc_duration;
             out.duration_cross_gradient[j] += &cross;
             out.duration_cross_gradient[j + 1] -= &cross;
-            out.log_kernel_normalization += 0.5 * d as f64 * (-h.ln() - log_scale);
+            out.log_kernel_normalization +=
+                0.5 * d as f64 * (-rgsafemath_core::ln_certified(h) - log_scale);
             if let Some(hessians) = &hessians {
                 out.fluctuation_segments
                     .push(primitive_link(h, &hessians[j] * weights[j]));
@@ -459,8 +462,8 @@ impl ArcTailAction {
         for k in 0..d {
             let w = self.modes.frequencies[k];
             let x = w * tail;
-            let e = (-x).exp();
-            let one = -(-x).exp_m1();
+            let e = rgsafemath_core::exp_certified(-x);
+            let one = -rgsafemath_core::expm1_certified(-x);
             // Half-argument hyperbolics of the tail phase.
             let th = one / (1.0 + e);
             let ct = (1.0 + e) / one;
