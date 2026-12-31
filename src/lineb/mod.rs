@@ -83,7 +83,9 @@ mod free;
 mod mass;
 mod optimize;
 mod path;
+mod prefactor;
 mod rate;
+mod relax;
 mod ward;
 
 #[cfg(test)]
@@ -99,12 +101,16 @@ pub use optimize::{
     LinebCalls, LinebConfig, LinebPath, LinebReport, LinebSession, LinebStatus, LinebTurning,
     MAX_QUADRATURE_PAIRS,
 };
-pub use rate::{HqtstRate, LinebRateOrbit, MAX_BEADS, hqtst_rate, hqtst_rate_with_orbit};
+pub use rate::{
+    HqtstRate, LinebRateOrbit, MAX_BEADS, RingRelaxation, hqtst_rate, hqtst_rate_relaxed,
+    hqtst_rate_with_orbit,
+};
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
 pub use rate::{
     cartesian_image_hessian, hqtst_rate_from_image_hessians, hqtst_rate_from_support_hessians,
     hqtst_rate_interpolated_hessian, hqtst_rate_interpolated_hessian_observed,
     hqtst_rate_interpolated_hessian_supports, hqtst_rate_interpolated_hessian_with_step,
+    hqtst_rate_relaxed_from_support_hessians, hqtst_rate_relaxed_interpolated_hessian,
     hqtst_rate_ward_interpolated_hessian_supports,
 };
 #[cfg(feature = "capi")]
