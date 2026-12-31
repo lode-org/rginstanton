@@ -129,7 +129,8 @@ pub struct HqtstRate {
     pub bead_action: f64,
     /// `Σ ln|λ|` over the kept eigenvalues of the ring-polymer Hessian.
     pub log_abs_det: f64,
-    /// Number of strictly negative eigenvalues on the gauge-deflated space.
+    /// Number of strictly negative eigenvalues on the gauge-deflated space. It is
+    /// one, because a rate with another number is an error.
     pub negative_modes: usize,
     /// Cartesian displacement of the image-Hessian central difference, in the input length units.
     /// `None` for Hessians at the replicas and for those that the caller gives.
@@ -488,10 +489,12 @@ fn hqtst_rate_observed<S: PointSurface>(
     if step.ours && differences {
         measured.correct(middle, 2, wide(&counted));
     }
+    measured.look_for_noise(&path.masses)?;
     let blocks = &measured.hessians;
-    let (gauges, shape) = gauge_modes(&replicas.weighted, &path.masses, kappa, |bead, v| {
-        blocks[bead.min(beads - bead)].dot(v) + 2.0 * kappa * v
-    })?;
+    let block =
+        |bead: usize, v: &ArrayView1<f64>| blocks[bead.min(beads - bead)].dot(v) + 2.0 * kappa * v;
+    let noise = &measured.uneven;
+    let (gauges, shape) = gauge_modes(&replicas.weighted, &path.masses, kappa, block, noise)?;
     let spectrum = deflated_log_abs_det(beads * dof, &gauges, kappa, |vector| {
         let mut out = Array1::zeros(vector.len());
         for bead in 0..beads {
@@ -540,7 +543,7 @@ fn hqtst_rate_observed<S: PointSurface>(
         gauges: &gauges,
         force: &force,
     };
-    let own = blocks[middle].clone();
+    let own = (blocks[middle].clone(), noise.matrices[middle].clone());
     let (mut uneven, found) = (measured.uneven, measured.step);
     uneven.scale(1.0 / kappa);
     let long = !step.ours && differences && step.is_long(path);
@@ -550,6 +553,7 @@ fn hqtst_rate_observed<S: PointSurface>(
     };
     let second = SecondStep::new(&check);
     let left = ring_left(response, &ring, shape, &free.0, (&uneven, &second))?;
+    let wrong = no_saddle(&spectrum, left.as_ref(), &free, &path.masses);
     let rate = finish(
         path,
         &replicas,
@@ -565,7 +569,7 @@ fn hqtst_rate_observed<S: PointSurface>(
         },
     )?;
     if !relax {
-        return Ok((rate, None));
+        return with_one_down((rate, None), wrong);
     }
     let start = Start {
         places: &replicas.weighted,
@@ -575,7 +579,7 @@ fn hqtst_rate_observed<S: PointSurface>(
         kappa,
         shape,
     };
-    relax_rate(surface, path, start, (rate, &second), |surface, places| {
+    let found = relax_rate(surface, path, start, (rate, &second), |surface, places| {
         let at = |bead: usize, step: f64| {
             let cartesian = path.masses.to_cartesian(places.row(bead))?;
             weighted_products(surface, &path.masses, cartesian.view(), step)
@@ -591,7 +595,8 @@ fn hqtst_rate_observed<S: PointSurface>(
             measured.correct(middle, 2, wide);
         }
         Ok(measured)
-    })
+    })?;
+    with_one_down(found, wrong)
 }
 
 /// The ring that [`relax_rate`] starts from.
@@ -693,6 +698,9 @@ struct Uneven {
     source: Vec<usize>,
     /// The same of the Hessian over twice the step that corrects all of them.
     wide: Option<Wide>,
+    /// `matrices`, or as large ones where a Hessian was made symmetric and its
+    /// noise shows in a shift of the whole molecule alone.
+    seen: Vec<Array2<f64>>,
 }
 
 struct Wide {
@@ -753,13 +761,47 @@ impl Measured {
         };
         let part = part_of_the_step(order);
         let excess = (wide - &self.hessians[middle]) * part;
+        let long = grows(&uneven, &self.uneven.matrices[middle]);
         self.hessians.iter_mut().for_each(|h| *h -= &excess);
         self.uneven.wide = Some(Wide {
             uneven,
             middle,
             part,
         });
-        self.step = StepCheck::TakenOut(excess);
+        self.step = StepCheck::TakenOut(excess, long);
+    }
+
+    /// Finds the noise of Hessians that were made symmetric. A molecule feels no
+    /// force when all of its atoms move by one vector, so the force that a Hessian
+    /// gives then is noise.
+    fn look_for_noise(&mut self, masses: &Masses) -> Result<(), SaddleError> {
+        let Some(atoms) = masses.atoms else {
+            return Ok(());
+        };
+        let roots = masses.metric().sqrt_vector();
+        for (hessian, seen) in self.hessians.iter().zip(&mut self.uneven.seen) {
+            let mut square = 0.0;
+            for axis in 0..3 {
+                let shift =
+                    Array1::from_shape_fn(
+                        roots.len(),
+                        |i| {
+                            if i % 3 == axis { roots[i] } else { 0.0 }
+                        },
+                    );
+                square += (hessian.dot(&shift) * &roots).pow2().sum();
+            }
+            let each = (square / (3 * atoms * roots.len()) as f64).sqrt();
+            let shown = Array2::from_shape_fn(hessian.dim(), |(i, j)| {
+                let sign = f64::from(u8::from(i > j)) - f64::from(u8::from(i < j));
+                sign * each / (roots[i] * roots[j])
+            });
+            // Noise that both show has about one size in the two.
+            if shown.pow2().sum() > 4.0 * seen.pow2().sum() {
+                *seen = shown;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -767,6 +809,7 @@ impl Uneven {
     fn at_each(matrices: Vec<Array2<f64>>) -> Self {
         let source = (0..matrices.len()).collect();
         Self {
+            seen: matrices.clone(),
             matrices,
             source,
             wide: None,
@@ -787,13 +830,33 @@ impl Uneven {
 
     fn scale(&mut self, by: f64) {
         let wide = self.wide.iter_mut().map(|wide| &mut wide.uneven);
-        let all = self.matrices.iter_mut().chain(wide);
+        let all = self.matrices.iter_mut().chain(&mut self.seen).chain(wide);
         all.for_each(|matrix| *matrix *= by);
     }
 
     /// Standard deviation of `ln k` by the noise in the Hessians. `widths` are the
     /// diagonal blocks of the inverse operator of all replicas.
     fn noise(&self, widths: &[Array2<f64>]) -> f64 {
+        self.noise_of(&self.matrices, widths)
+    }
+
+    /// The same with the noise that a shift of the whole molecule shows.
+    fn noise_seen(&self, widths: &[Array2<f64>]) -> f64 {
+        self.noise_of(&self.seen, widths)
+    }
+
+    /// Standard deviation of the stiffness against `v`, a direction of all replicas.
+    fn noise_along(&self, v: &Array1<f64>, count: usize) -> f64 {
+        let dof = v.len() / count;
+        let square = |own: ArrayView1<f64>| {
+            let column = own.insert_axis(Axis(1));
+            column.dot(&column.t())
+        };
+        let own = v.exact_chunks(dof).into_iter().map(square);
+        2.0 * self.noise_seen(&own.collect::<Vec<_>>())
+    }
+
+    fn noise_of(&self, matrices: &[Array2<f64>], widths: &[Array2<f64>]) -> f64 {
         let count = widths.len();
         let source = |bead: usize| match self.source.get(bead) {
             Some(source) if self.source.len() == count => *source,
@@ -823,7 +886,7 @@ impl Uneven {
         if let Some((wide, width)) = &shared {
             carried += square(&wide.uneven, width);
         }
-        for (i, uneven) in self.matrices.iter().enumerate() {
+        for (i, uneven) in matrices.iter().enumerate() {
             let mut width = Array2::<f64>::zeros((dof, dof));
             for bead in (0..count).filter(|bead| source(*bead) == i) {
                 width += &widths[bead];
@@ -846,29 +909,39 @@ const OUR_STEP: f64 = 3e-3;
 /// difference grows with its square and is far below any other one here.
 const LONG_STEP: f64 = 1e-4;
 
-/// What a second Hessian says about the step of all of them.
+/// Whether the step leaves a Hessian uneven and not noise in the forces, which
+/// twice the step halves.
+fn grows(wide: &Array2<f64>, own: &Array2<f64>) -> bool {
+    wide.pow2().sum() > own.pow2().sum()
+}
+
+/// What a second Hessian says about the step of all of them, and whether it is so
+/// long that they are less symmetric over twice of it.
 enum StepCheck {
     /// It is short, there are no differences, or the caller gave the Hessians.
     NotNeeded,
     /// How much too large it makes a Hessian.
-    Excess(Array2<f64>),
+    Excess(Array2<f64>, bool),
     /// How much too large it made them before this was taken out.
-    TakenOut(Array2<f64>),
+    TakenOut(Array2<f64>, bool),
     /// The surface has no forces that far away.
     Unknown,
 }
 
 impl StepCheck {
-    /// For Hessians that keep the error of their step, in units of `kappa`. `own`
+    /// For Hessians that keep the error of their step, in units of `kappa`. The first
     /// is the one over the step at the place of `wide`.
     fn left_in(
-        own: &Array2<f64>,
+        (own, uneven): &Halves,
         wide: Result<Halves, SaddleError>,
         order: i32,
         kappa: f64,
     ) -> Self {
         match wide {
-            Ok((wide, _)) => Self::Excess((wide - own) * (part_of_the_step(order) / kappa)),
+            Ok((wide, over_twice)) => Self::Excess(
+                (wide - own) * (part_of_the_step(order) / kappa),
+                grows(&over_twice, uneven),
+            ),
             Err(_) => Self::Unknown,
         }
     }
@@ -876,8 +949,8 @@ impl StepCheck {
     fn over(&self, kappa: f64) -> Self {
         match self {
             Self::NotNeeded => Self::NotNeeded,
-            Self::Excess(excess) => Self::Excess(excess / kappa),
-            Self::TakenOut(excess) => Self::TakenOut(excess / kappa),
+            Self::Excess(excess, long) => Self::Excess(excess / kappa, *long),
+            Self::TakenOut(excess, long) => Self::TakenOut(excess / kappa, *long),
             Self::Unknown => Self::Unknown,
         }
     }
@@ -1497,7 +1570,10 @@ fn interpolated_rate<S: PointSurface>(
         .collect::<Result<Vec<_>, _>>()?;
     let mut measured = Measured::of(halves);
     let middle = supports.indices.len() / 2;
-    let own = measured.hessians[middle].clone();
+    let own = (
+        measured.hessians[middle].clone(),
+        measured.uneven.matrices[middle].clone(),
+    );
     let wide = |surface: &crate::lineb::Counted<'_, S>| measure(surface, middle, 2.0 * step.length);
     if step.ours {
         measured.correct(middle, order, wide(&counted));
@@ -1540,11 +1616,14 @@ fn interpolated_rate_on_supports<S: PointSurface>(
         .iter()
         .map(|&idx| curve.knots()[idx])
         .collect();
+    let mut measured = images.measured;
+    measured.look_for_noise(&path.masses)?;
     let Measured {
         hessians,
         uneven,
         step: found,
-    } = images.measured;
+    } = measured;
+    let mut uneven = uneven.nearest(&support_knots, &replicas.parameter);
     let blocks = interpolated_blocks(&hessians, &support_knots, &replicas.parameter, dof, kappa)?;
     let mut coordinates = Array2::zeros(replicas.weighted.dim());
     for (mut point, row) in coordinates.outer_iter_mut().zip(replicas.weighted.rows()) {
@@ -1560,9 +1639,8 @@ fn interpolated_rate_on_supports<S: PointSurface>(
         gradients.row_mut(i).assign(&gradient);
         energies.push(energy);
     }
-    let (gauges, shape) = gauge_modes(&replicas.weighted, &path.masses, kappa, |bead, v| {
-        blocks[bead].dot(v)
-    })?;
+    let block = |bead: usize, v: &ArrayView1<f64>| blocks[bead].dot(v);
+    let (gauges, shape) = gauge_modes(&replicas.weighted, &path.masses, kappa, block, &uneven)?;
     let modes = beads * dof - gauges.len();
     let force = replica_force(path, &replicas, kappa, |bead| gradients.row(bead))?;
     let (spectrum, response) = ring_spectrum(&blocks, kappa, gauges.clone(), &force)?;
@@ -1597,7 +1675,6 @@ fn interpolated_rate_on_supports<S: PointSurface>(
         gauges: &gauges,
         force: &force,
     };
-    let mut uneven = uneven.nearest(&support_knots, &replicas.parameter);
     uneven.scale(1.0 / kappa);
     let check = |surface: &crate::lineb::Counted<'_, S>| match &found {
         StepCheck::NotNeeded => (images.second)(surface, kappa),
@@ -1605,6 +1682,7 @@ fn interpolated_rate_on_supports<S: PointSurface>(
     };
     let second = SecondStep::new(&check);
     let left = ring_left(response, &ring, shape, &free.0, (&uneven, &second))?;
+    let wrong = no_saddle(&spectrum, left.as_ref(), &free, &path.masses);
     let mut rate = finish(
         path,
         &replicas,
@@ -1635,10 +1713,13 @@ fn interpolated_rate_on_supports<S: PointSurface>(
         let found = relax_rate(surface, path, start, (rate, &second), |surface, places| {
             hessians_along(surface, &path.masses, places, step, support_knots.len())
         })?;
+        let found = with_one_down(found, wrong)?;
         if found.1.is_some() {
             return Ok(found);
         }
         rate = found.0;
+    } else {
+        rate = with_one_down((rate, None), wrong)?.0;
     }
     let orbit = return_orbit
         .then(|| orbit_residual(path, rate.period, coordinates, gradients))
@@ -1703,8 +1784,12 @@ struct Left {
     prefactor: Option<f64>,
     /// Twice the standard deviation of `ln k` by the noise in the Hessians.
     noise: Option<f64>,
+    /// The same with noise that only a shift of the molecule shows.
+    noise_seen: Option<f64>,
     /// What the error of their step can still change `ln k` by, where it can be told.
     step: Option<f64>,
+    /// Whether the Hessians are uneven by their step and not by noise.
+    long_step: bool,
 }
 
 impl Left {
@@ -1731,7 +1816,9 @@ fn ring_left<S: PointSurface>(
         response,
         prefactor: None,
         noise: None,
+        noise_seen: None,
         step: None,
+        long_step: false,
     };
     // Vibrations without a frequency take the ring anywhere.
     if free.count > 0 {
@@ -1744,10 +1831,15 @@ fn ring_left<S: PointSurface>(
     let gauges_at = |beads: &Array2<f64>| flat_directions(beads, ring.masses, shape);
     left.prefactor = ring.change((&chain, &widths), gauges_at)?;
     left.noise = Some(2.0 * uneven.noise(&widths)).filter(|noise| noise.is_finite());
+    left.noise_seen = Some(2.0 * uneven.noise_seen(&widths)).filter(|noise| noise.is_finite());
     left.step = match second.on(ring.surface) {
         StepCheck::NotNeeded => Some(0.0),
-        StepCheck::Excess(excess) => ring.without(&chain, excess),
-        StepCheck::TakenOut(excess) => {
+        StepCheck::Excess(excess, long) => {
+            left.long_step = *long;
+            ring.without(&chain, excess)
+        }
+        StepCheck::TakenOut(excess, long) => {
+            left.long_step = *long;
             // The middle speaks for all other places, so what it changes counts
             // as unknown. The noise has its part in that already.
             let taken = ring.without(&chain, &-excess);
@@ -1756,6 +1848,81 @@ fn ring_left<S: PointSurface>(
         StepCheck::Unknown => None,
     };
     Ok(Some(left))
+}
+
+/// Noise in the Hessians that gives `ln k` this error, as in [`Left::noise`], can
+/// turn a direction down that is not. Its stiffness is then at most three standard
+/// deviations away from zero, and one is worth half of their ratio in `ln k`.
+const TURNING_NOISE: f64 = 1.0 / 3.0;
+
+/// What is wrong with a ring that has no saddle with one direction down.
+fn no_saddle(
+    spectrum: &FluctuationSpectrum,
+    left: Option<&Left>,
+    (free, free_molecule): &(FreeMotions, bool),
+    masses: &Masses,
+) -> Option<String> {
+    let has = match spectrum.negative_modes {
+        1 => return None,
+        0 => "no negative mode".to_owned(),
+        count => format!("{count} negative modes"),
+    };
+    let has = format!("the orbit has {has}, and a rate needs exactly one");
+    let noise = left.and_then(|left| left.noise_seen);
+    Some(if *free_molecule {
+        format!(
+            "{has}. The energy doesn't change when the molecule moves or turns, so these motions count as vibrations: set molecular=True (molecular 2 in C, Masses::molecule in Rust)"
+        )
+    } else if free.count > 0 {
+        let motions = match free.to_string() {
+            names if names.is_empty() => format!(
+                "along at least {} of the 6 motions of the whole molecule",
+                free.count
+            ),
+            names => format!("when the molecule {names}"),
+        };
+        format!(
+            "{has}. The energy doesn't change {motions}, so these motions count as vibrations. The surface holds other motions, so molecular=True is no way out"
+        )
+    } else {
+        // The surface may not tell whether a motion is free.
+        let free =
+            "nothing holds the atoms in some direction, as in a molecule without molecular=True";
+        let free = match masses.atoms {
+            Some(_) => String::new(),
+            None => format!(". It can also be that {free}"),
+        };
+        let uneven = noise.is_some_and(|noise| noise > TURNING_NOISE);
+        let far = left.and_then(|left| left.step);
+        let long = if uneven {
+            left.is_some_and(|left| left.long_step)
+        } else {
+            far.is_some_and(|step| step > TURNING_NOISE)
+        };
+        let cause = if long {
+            "The step of the Hessians is long enough to put them off by that: take a shorter one"
+        } else if uneven {
+            "Noise in the forces is large enough in the Hessians for that: take them over a longer step, or from forces with less noise"
+        } else {
+            "The path has not converged, crosses a saddle of a higher order, has too few Hessians or replicas, or has Hessians over too long a step"
+        };
+        format!("{has}. {cause}{free}")
+    })
+}
+
+/// `found`, or an error where it is a ring with the fault `wrong`. A ring that
+/// relaxed has one direction down.
+fn with_one_down(
+    found: (HqtstRate, Option<LinebRateOrbit>),
+    wrong: Option<String>,
+) -> Result<(HqtstRate, Option<LinebRateOrbit>), SaddleError> {
+    match (wrong, &found.0.relaxation) {
+        (None, _) | (_, Some(RingRelaxation::Relaxed { .. })) => Ok(found),
+        (Some(wrong), None) => Err(SaddleError::Invalid(wrong)),
+        (Some(wrong), Some(RingRelaxation::Kept(reason))) => Err(SaddleError::Invalid(format!(
+            "{wrong}. The ring did not relax, because {reason}"
+        ))),
+    }
 }
 
 struct RateWork {
@@ -1976,6 +2143,7 @@ fn gauge_modes(
     masses: &Masses,
     kappa: f64,
     block: impl Fn(usize, &ArrayView1<f64>) -> Array1<f64>,
+    noise: &Uneven,
 ) -> Result<(Vec<Array1<f64>>, Shape), SaddleError> {
     let mut shape = Shape::Bent;
     if masses.atoms.is_some() {
@@ -1992,7 +2160,8 @@ fn gauge_modes(
             out
         };
         let motion = RigidMotion::Molecule(masses.metric().clone());
-        shape = motion.shape(&ring, stiffness, "the band")?;
+        let noise = |v: &Array1<f64>| noise.noise_along(v, count);
+        shape = motion.shape(&ring, stiffness, noise, "the band")?;
     }
     Ok((flat_directions(beads, masses, shape)?, shape))
 }

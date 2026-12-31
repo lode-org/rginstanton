@@ -1047,9 +1047,31 @@ fn placed_coordinates() -> Masses {
     Masses::coordinates(each.view()).unwrap()
 }
 
+/// How an error names these free motions.
+fn told_free(shifts: &[[f64; 3]], turns: &[[f64; 3]]) -> String {
+    let names = |verb: &str, rows: &[[f64; 3]]| match rows.len() {
+        0 => None,
+        3 => Some(format!("{verb} any axis")),
+        _ => {
+            let rows = rows
+                .iter()
+                .map(|[x, y, z]| format!("({x:.2}, {y:.2}, {z:.2})"));
+            Some(format!("{verb} {}", rows.collect::<Vec<_>>().join(" and ")))
+        }
+    };
+    let free: Vec<_> = [names("moves along", shifts), names("turns about", turns)]
+        .into_iter()
+        .flatten()
+        .collect();
+    match shifts.len() + turns.len() {
+        6 => "when the molecule moves or turns, so".into(),
+        _ => format!("when the molecule {}, so", free.join(" and ")),
+    }
+}
+
 /// Without [`Masses::molecule`] the rigid motions that nothing holds count as
-/// vibrations without a frequency. The rate names them, also with noise in the
-/// forces, and asks the surface only about a molecule without alignment.
+/// vibrations without a frequency. The rate names them, or the error of one with
+/// more than one direction down does, also with noise in the forces. It asks the surface only about a molecule without alignment.
 #[test]
 fn the_rate_names_the_free_motions_of_a_molecule_without_alignment() {
     let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
@@ -1065,20 +1087,30 @@ fn the_rate_names_the_free_motions_of_a_molecule_without_alignment() {
     ] {
         let path = placed_path(outside, masses.clone());
         let all = shifts.len() + turns.len() == 6;
-        for (beads, noise) in [(16, 0.0), (17, 0.0), (16, 1e-6), (16, 1e-5)] {
+        for (beads, noise) in [(32, 0.0), (33, 0.0), (32, 1e-6), (32, 1e-5)] {
             let case = format!("{outside:?}, {beads} beads, noise {noise}");
             let surface = Measured::new(outside, noise);
-            let rate = hqtst_rate(&surface, &path, beads).unwrap();
-            assert_eq!(rate.evaluations, surface.calls.into_inner(), "{case}");
-            let mut rates = vec![rate];
+            let mut rates = vec![(hqtst_rate(&surface, &path, beads), surface)];
             #[cfg(feature = "lineb-interpolated-hessian")]
             {
                 let surface = Measured::new(outside, noise);
-                let rate = hqtst_rate_interpolated_hessian(&surface, &path, beads).unwrap();
-                assert_eq!(rate.evaluations, surface.calls.into_inner(), "{case}");
-                rates.push(rate);
+                let rate = hqtst_rate_interpolated_hessian(&surface, &path, beads);
+                rates.push((rate, surface));
             }
-            for rate in rates {
+            for (rate, surface) in rates {
+                let rate = match rate {
+                    Ok(rate) => rate,
+                    Err(error) => {
+                        let error = error.to_string();
+                        assert!(
+                            shifts.len() + turns.len() > 0
+                                && error.contains(&told_free(&shifts, &turns)),
+                            "{case}: {error}"
+                        );
+                        continue;
+                    }
+                };
+                assert_eq!(rate.evaluations, surface.calls.into_inner(), "{case}");
                 let (free, asked) = (&rate.free_motions, rate.motion_evaluations);
                 assert_eq!(rate.free_molecule, all, "{case}: {free:?}");
                 assert_eq!(free.count, shifts.len() + turns.len(), "{case}: {free:?}");
@@ -1101,20 +1133,25 @@ fn the_rate_names_the_free_motions_of_a_molecule_without_alignment() {
 }
 
 /// The copies of the molecule may lie where a surface has no values. The rate
-/// does not need them.
+/// does not need them, and its error names a free molecule as one cause of many.
 #[test]
 fn a_rate_does_not_fail_with_a_moved_copy() {
     let path = placed_path(Outside::Nothing, placed_coordinates());
     let whole = Measured::new(Outside::Nothing, 0.0);
     let mut table = Measured::new(Outside::Nothing, 0.0);
     table.edge = 0.1;
-    let (whole, table) = (
-        hqtst_rate(&whole, &path, 16).unwrap(),
-        hqtst_rate(&table, &path, 16).unwrap(),
+    let stops = |surface: &Measured| hqtst_rate(surface, &path, 16).unwrap_err().to_string();
+    let (whole, table) = (stops(&whole), stops(&table));
+    assert!(
+        whole.contains("when the molecule moves or turns"),
+        "{whole}"
     );
-    assert!(whole.free_molecule && !table.free_molecule);
-    assert_eq!(table.free_motions, Default::default());
-    assert_eq!(whole.log_rate_over_reactant, table.log_rate_over_reactant);
+    assert!(
+        table.contains("as in a molecule without molecular=True"),
+        "{table}"
+    );
+    let modes = |text: &str| text.split(". ").next().unwrap().to_owned();
+    assert_eq!(modes(&whole), modes(&table));
 }
 
 /// A linear molecule has no turn about its axis.
@@ -1164,7 +1201,14 @@ fn a_linear_molecule_has_five_free_motions() {
         let report = session.run(&Pair { wall }, 5000).unwrap();
         assert_eq!(report.status, LinebStatus::Converged);
         let path = session.path(&Pair { wall }).unwrap();
-        let rate = hqtst_rate(&Pair { wall }, &path, 8).unwrap();
+        let rate = match hqtst_rate(&Pair { wall }, &path, 8) {
+            Ok(rate) => rate,
+            Err(error) => {
+                let named = if count == 5 { "moves or turns" } else { text };
+                assert!(error.to_string().contains(named), "{error}");
+                continue;
+            }
+        };
         assert_eq!(rate.free_motions.count, count);
         let told = rate.log_rate_path_error.is_some();
         assert_eq!(rate.path_error_is_lower_limit, told, "{rate:?}");
@@ -2991,19 +3035,14 @@ impl PointSurface for OwnProducts {
 #[test]
 fn the_default_step_of_the_hessians_stands_noise_in_the_forces() {
     let band = bent_band(SoftBend::REST);
-    let rate = |surface: &NoisyBend, images: bool, step: Option<f64>| {
+    let rate = |surface: &NoisyBend, images: bool, step: Option<f64>| -> Result<_, SaddleError> {
         if images {
-            let rate =
-                hqtst_rate_interpolated_hessian_observed(surface, &band, 32, step, false).unwrap();
-            return rate.0;
+            let rate = hqtst_rate_interpolated_hessian_observed(surface, &band, 32, step, false)?;
+            return Ok(rate.0);
         }
         match step {
-            Some(step) => {
-                hqtst_rate_with_step(surface, &band, 32, step, false)
-                    .unwrap()
-                    .0
-            }
-            None => hqtst_rate(surface, &band, 32).unwrap(),
+            Some(step) => hqtst_rate_with_step(surface, &band, 32, step, false).map(|rate| rate.0),
+            None => hqtst_rate(surface, &band, 32),
         }
     };
     let coordinates = band.cartesian.ncols();
@@ -3013,9 +3052,9 @@ fn the_default_step_of_the_hessians_stands_noise_in_the_forces() {
         .sum();
     let quiet = NoisyBend::new(0.0, f64::INFINITY, 1);
     for (images, places) in [(true, band.cartesian.nrows()), (false, 17)] {
-        let exact = rate(&quiet, images, Some(1e-5));
-        let ours = rate(&quiet, images, None);
-        let given = rate(&quiet, images, Some(3e-3 * length));
+        let exact = rate(&quiet, images, Some(1e-5)).unwrap();
+        let ours = rate(&quiet, images, None).unwrap();
+        let given = rate(&quiet, images, Some(3e-3 * length)).unwrap();
         let off =
             |rate: &HqtstRate| (rate.log_rate_over_reactant - exact.log_rate_over_reactant).abs();
         assert!(off(&ours) < 0.4 * off(&given), "{ours:?}");
@@ -3025,13 +3064,23 @@ fn the_default_step_of_the_hessians_stands_noise_in_the_forces() {
         assert_eq!(exact.path_error_evaluations, ours.path_error_evaluations);
 
         let draws = 20;
-        let (mut long, mut short) = (0.0_f64, 0.0_f64);
+        let (mut long, mut short, mut stopped) = (0.0_f64, 0.0_f64, 0);
         for draw in 1..=draws {
             let noisy = NoisyBend::new(1e-6, f64::INFINITY, draw);
-            long = long.max(off(&rate(&noisy, images, None)));
-            short += off(&rate(&noisy, images, Some(1e-5))) / draws as f64;
+            long = long.max(off(&rate(&noisy, images, None).unwrap()));
+            match rate(&noisy, images, Some(1e-5)) {
+                Ok(rate) => short += off(&rate) / draws as f64,
+                Err(error) => {
+                    let error = error.to_string();
+                    assert!(error.contains("Noise in the forces is large"), "{error}");
+                    stopped += 1;
+                }
+            }
         }
-        assert!(long < 0.01 && short > 0.1, "{long} and {short}");
+        assert!(
+            long < 0.01 && short > 0.1 && stopped < draws,
+            "{long}, {short} and {stopped} without a rate"
+        );
 
         // The forces end between the first and the second step.
         let highest = band
@@ -3043,7 +3092,8 @@ fn the_default_step_of_the_hessians_stands_noise_in_the_forces() {
             &NoisyBend::new(0.0, highest + 4.5e-3 * length, 1),
             images,
             None,
-        );
+        )
+        .unwrap();
         assert_eq!(blind.log_rate_over_reactant, given.log_rate_over_reactant);
         assert!(blind.path_error_is_lower_limit && !ours.path_error_is_lower_limit);
     }
