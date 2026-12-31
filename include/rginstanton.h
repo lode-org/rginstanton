@@ -180,6 +180,15 @@ rginstanton_status_t rginstanton_lineb_solve_with_kappa(const rginstanton_lineb_
  * Both singleton and batched requests carry their row count in n_images.
  * LI-NEB call counts always count geometry rows. */
 #define RGINSTANTON_LINEB_BATCH_SURFACE (1u << 5)
+/** Take the rate from the stationary ring next to the band, at the temperature
+ * of the band. The replicas move there from the band, and their Hessians are
+ * measured again. A band that has converged can leave a soft vibration, such as
+ * the turn of a methyl group, far from its place, and
+ * rginstanton_lineb_log_rate_path_error is large then. The rate takes two to
+ * three times as many evaluations, which rate_calls counts, and more where the
+ * caller gives the Hessians. The orbit is the relaxed ring. When the ring does not relax, all results are those of the band:
+ * read rginstanton_lineb_ring_relaxed() after the call. */
+#define RGINSTANTON_LINEB_RELAX_RING (1u << 6)
 
 /** Optimize with a choice of initial path, convergence test, and
  * integrator. Combine RGINSTANTON_LINEB_LINEAR_SEED,
@@ -439,15 +448,31 @@ const char *rginstanton_lineb_free_motion_names(void);
 
 /** Estimate of how far log_rate_over_reactant of the last LI-NEB call of this
  * thread is off because the band is not the orbit of its temperature, as a band
- * that has not converged on this surface. The forces left on the replicas give
- * the change of the action, without a further evaluation. Above about 0.5 the
+ * that has not converged on this surface. It holds the change of the action and
+ * of the prefactor when the ring takes one step to the orbit. Above about 0.5 the
  * band needs more steps, or more beads if it has converged. NaN without a rate,
- * or where the fluctuations do not resolve the estimate.
- * A small value does not prove the rate right. The estimate leaves out the
- * prefactor, which changes too: a band of a bent molecule was off by 1.5 with an
- * estimate of 0.2. */
+ * or where the fluctuations do not resolve the estimate. The prefactor can take
+ * geometries beside the path, which rate_calls counts.
+ * A small value does not prove the rate right, because one step may not reach the
+ * orbit. */
 #define RGINSTANTON_HAS_LINEB_LOG_RATE_PATH_ERROR 1
 double rginstanton_lineb_log_rate_path_error(void);
+
+/** 1 when that estimate is only a lower limit, and 0 otherwise. It then holds the
+ * action alone, because the change of the prefactor could not be told, as where
+ * the surface fails beside the path. */
+#define RGINSTANTON_HAS_LINEB_PATH_ERROR_IS_LOWER_LIMIT 1
+int32_t rginstanton_lineb_path_error_is_lower_limit(void);
+
+/** What RGINSTANTON_LINEB_RELAX_RING did in the last LI-NEB call of this thread:
+ * 1 when the rate is that of the relaxed ring, -1 when the ring did not relax and
+ * the rate and its error are those of the band, and 0 without the option or
+ * without a rate. */
+#define RGINSTANTON_HAS_LINEB_RELAX_RING 1
+int32_t rginstanton_lineb_ring_relaxed(void);
+/** Why the ring did not relax, or an empty text. Valid until the next LI-NEB
+ * call of this thread. */
+const char *rginstanton_lineb_ring_kept_reason(void);
 
 /** Evaluate the harmonic quantum TST rate on an already-converged path using
  * externally supplied Cartesian Hessians at a strictly increasing subset of
@@ -455,7 +480,10 @@ double rginstanton_lineb_log_rate_path_error(void);
  * holds `n_supports * dof * dof` row-major doubles (`dof = 3 * n_atoms`). Each
  * Hessian has the axes of its image in `positions`. The images of a molecule
  * need not be aligned with each other. Nothing here checks that the path has
- * converged: read rginstanton_lineb_log_rate_path_error() after the call. */
+ * converged: read rginstanton_lineb_log_rate_path_error() after the call. options
+ * takes RGINSTANTON_LINEB_INTERPOLATED_FORCE_CLOCK, RGINSTANTON_LINEB_BATCH_SURFACE
+ * and RGINSTANTON_LINEB_RELAX_RING. The last one takes the Hessians of the relaxed
+ * ring from differences of the forces of surface. */
 rginstanton_status_t rginstanton_lineb_rate_from_hessians(const rginstanton_lineb_config_t *cfg,
                                        int64_t n_images, int64_t n_atoms,
                                        const double *positions,

@@ -486,7 +486,8 @@ int main(void) {
         &cfg, N_IMAGES, N_ATOMS, pos, masses, 0, 0.25, 2000, relaxed ? 32 : 0,
         surface, NULL, out_pos, &result);
     const double error = rginstanton_lineb_log_rate_path_error();
-    if (path != RGINSTANTON_OK || (relaxed ? !(error < 0.1) : !isnan(error))) {
+    if (path != RGINSTANTON_OK || (relaxed ? !(error < 0.1) : !isnan(error)) ||
+        rginstanton_lineb_path_error_is_lower_limit()) {
       fprintf(stderr, "path error %g with a rate %d\n", error, relaxed);
       return 1;
     }
@@ -508,6 +509,23 @@ int main(void) {
   if (bowed != RGINSTANTON_OK || !(rginstanton_lineb_log_rate_path_error() > 10. * path_error)) {
     fprintf(stderr, "bowed band: %s, path error %g after %g, %s\n", rginstanton_status_name(bowed),
             rginstanton_lineb_log_rate_path_error(), path_error, rginstanton_last_error());
+    return 1;
+  }
+  const double bowed_rate = result.log_rate_over_reactant;
+  const int64_t bowed_calls = result.rate_calls;
+  if (rginstanton_lineb_ring_relaxed() != 0 || *rginstanton_lineb_ring_kept_reason())
+    return fail("ring relaxed without the option", bowed);
+  const rginstanton_status_t eased = rginstanton_lineb_rate_from_hessians(
+      &cfg, N_IMAGES, N_ATOMS, wide, masses, 0, 0.25, 32, N_IMAGES, every, curvature,
+      surface, NULL, RGINSTANTON_LINEB_RELAX_RING, &result, NULL, NULL);
+  if (eased != RGINSTANTON_OK || rginstanton_lineb_ring_relaxed() != 1 ||
+      *rginstanton_lineb_ring_kept_reason() ||
+      !(rginstanton_lineb_log_rate_path_error() < 0.1) ||
+      result.log_rate_over_reactant == bowed_rate || result.rate_calls <= bowed_calls) {
+    fprintf(stderr, "relaxed ring: %s, %d, path error %g, %s, %s\n",
+            rginstanton_status_name(eased), rginstanton_lineb_ring_relaxed(),
+            rginstanton_lineb_log_rate_path_error(), rginstanton_lineb_ring_kept_reason(),
+            rginstanton_last_error());
     return 1;
   }
 
