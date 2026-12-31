@@ -635,9 +635,7 @@ impl ContinuousLoop<'_> {
             pulls[i] += &pull;
         }
         let square: f64 = pulls.iter().map(|pull| pull.dot(pull)).sum();
-        // The two halves of a mirrored ring have the same noise.
-        let copies: f64 = if self.mirrored { 2.0 } else { 1.0 };
-        Ok(noise * (square * copies).sqrt())
+        Ok(noise * square.sqrt())
     }
 
     /// The way by which a noise of `noise` in the gradients moves the loop most,
