@@ -39,29 +39,84 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
 use ndarray::ArrayView2;
-use ndarray::{Array1, Array2, ArrayView1, s};
+use ndarray::{Array1, Array2, ArrayView1, Axis, s};
 
 use super::action::l2;
+use super::free::{FreeMotions, Replicas, free_motions};
 use super::mass::Masses;
 use super::optimize::LinebPath;
 use super::path;
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
 use super::path::Curve;
+use crate::checked;
+use crate::cyclic_chain::CyclicChain;
 #[cfg(all(
     any(test, feature = "lineb-interpolated-hessian"),
     not(feature = "faer")
 ))]
 use crate::eigensolve::exact_eigh;
 use crate::error::SaddleError;
+use crate::gaussian_segment::GaussianSegment;
 use crate::linalg::numerical_hvp;
 use crate::minmode::PointSurface;
+use crate::path_search::check_difference;
 use crate::rigid_motion::RigidMotion;
 use crate::sparse_hessian::lanczos_spectrum;
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
 use crate::spline::Spline;
 
+/// Largest number of replicas in a rate. The error of `ln k` goes as `1/P²`, so
+/// a larger ring gains nothing.
+pub const MAX_BEADS: usize = 1 << 16;
+
+/// Refuse a ring that has no replicas to tell apart, or too many.
+pub(crate) fn check_beads(beads: usize) -> Result<(), SaddleError> {
+    if (2..=MAX_BEADS).contains(&beads) {
+        return Ok(());
+    }
+    Err(SaddleError::Invalid(format!(
+        "a rate needs from 2 to {MAX_BEADS} beads, received {beads}"
+    )))
+}
+
+/// Refuse a ring of `dof` coordinates per bead whose Lanczos basis, `(P dof)²`
+/// numbers, cannot be held.
+pub(crate) fn check_ring(beads: usize, dof: usize) -> Result<(), SaddleError> {
+    check_beads(beads)?;
+    let order = beads.saturating_mul(dof);
+    check_memory(beads, order, order)
+}
+
+/// Refuse a ring of `dof` coordinates per bead whose interpolated blocks and
+/// their copy in units of the spring, `2 P dof²` numbers, cannot be held.
+#[cfg(any(test, feature = "lineb-interpolated-hessian"))]
+pub(crate) fn check_interpolated_ring(beads: usize, dof: usize) -> Result<(), SaddleError> {
+    check_beads(beads)?;
+    check_memory(beads, beads.saturating_mul(dof).saturating_mul(2), dof)
+}
+
+/// Ask the allocator for `rows * columns` numbers and give them back. A failed
+/// allocation inside a solver ends the process.
+fn check_memory(beads: usize, rows: usize, columns: usize) -> Result<(), SaddleError> {
+    let fits = rows.checked_mul(columns).is_some_and(|count| {
+        let mut room = Vec::<f64>::new();
+        let reserved = room.try_reserve_exact(count).is_ok();
+        // Without a use of it the compiler may leave the allocation out.
+        std::hint::black_box(&room);
+        reserved
+    });
+    if fits {
+        return Ok(());
+    }
+    Err(SaddleError::Invalid(format!(
+        "the fluctuations of {beads} beads need {:.0} GB of memory, more than there is. Use fewer beads",
+        rows as f64 * columns as f64 * 8e-9
+    )))
+}
+
 /// Ring-polymer instanton rate at the temperature of a tunneling path.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct HqtstRate {
     /// `ℏ / (k_B τ)` of the replica period.
     pub temperature: f64,
@@ -79,6 +134,28 @@ pub struct HqtstRate {
     pub image_hessian_displacement: Option<f64>,
     /// How many eigenvalues that sum keeps.
     pub modes: usize,
+    /// True when the energy does not change as the molecule moves or turns, and
+    /// the masses are those of [`Masses::coordinates`]. The rigid motions are
+    /// then counted as vibrations without a frequency, and the rate is wrong.
+    /// Use [`Masses::molecule`].
+    pub free_molecule: bool,
+    /// The motions of the whole molecule that do not change the energy, with
+    /// the masses of [`Masses::coordinates`]. The rate counts each of them as a
+    /// vibration without a frequency. Some are free on a smooth wall or in a
+    /// uniform field, and [`Masses::molecule`] is not for these surfaces.
+    pub free_motions: FreeMotions,
+    /// Estimate of how far [`Self::log_rate_over_reactant`] is off because the
+    /// path is not the orbit of its temperature, as a band that has not
+    /// converged. The forces left on the replicas give the change of the
+    /// action, over `ℏ`, to the second order. Above about 0.5 the band needs
+    /// more steps, or more replicas if it has converged. `None` where the
+    /// fluctuations do not resolve it.
+    ///
+    /// A small value does not prove the rate right. The estimate leaves out the
+    /// prefactor, which changes too: a band of a bent molecule was off by 1.5
+    /// with an estimate of 0.2. Nor does it cover the error of the Hessians or
+    /// of the number of replicas.
+    pub log_rate_path_error: Option<f64>,
     /// Log flux with the chosen gauge directions projected out. Free molecules
     /// require rigid-body factors and reactant normalization for an absolute rate.
     pub log_rate_over_reactant: f64,
@@ -91,6 +168,8 @@ pub struct HqtstRate {
     pub curvature_evaluations: usize,
     /// Geometries evaluated for the replica energies and gradients.
     pub bead_evaluations: usize,
+    /// Geometries evaluated to tell which motions of the molecule are free.
+    pub motion_evaluations: usize,
     /// Surface evaluations used to build the factor.
     pub evaluations: usize,
 }
@@ -107,6 +186,7 @@ pub fn hqtst_rate<S: PointSurface>(
 
 /// Equal-time Cartesian configurations and energy gradients sampled for the rate.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct LinebRateOrbit {
     /// Rows cover one full period at the coordinates used by the rate evaluator.
     pub positions: Array2<f64>,
@@ -189,6 +269,7 @@ fn hqtst_rate_observed<S: PointSurface>(
     beads: usize,
     mut observe: impl FnMut(usize, ArrayView1<'_, f64>, ArrayView1<'_, f64>),
 ) -> Result<HqtstRate, SaddleError> {
+    check_ring(beads, path.weighted.ncols())?;
     let calls = AtomicUsize::new(0);
     let counted = crate::lineb::Counted {
         surface,
@@ -201,30 +282,32 @@ fn hqtst_rate_observed<S: PointSurface>(
     let distinct = beads / 2 + 1;
     let mut energies = vec![0.0; beads];
     let mut blocks = Vec::with_capacity(distinct);
+    let mut positions = Array2::zeros((distinct, dof));
+    let mut gradients = Array2::zeros((distinct, dof));
     for bead in 0..distinct {
         let cartesian = path.masses.to_cartesian(replicas.weighted.row(bead))?;
         let (energy, gradient) = counted.eval(cartesian.view())?;
-        if gradient.len() != dof {
-            return Err(SaddleError::Shape(
-                "replica gradient dimensions differ".into(),
-            ));
-        }
         if !energy.is_finite() || gradient.iter().any(|component| !component.is_finite()) {
             return Err(SaddleError::NonFinite("ring-polymer replica"));
         }
         observe(bead, cartesian.view(), gradient.view());
         energies[bead] = energy;
         energies[(beads - bead) % beads] = energy;
-        blocks.push(weighted_block(
+        let block = weighted_block(
             &counted,
             &path.masses,
             cartesian.view(),
             gradient.view(),
             step,
-        )?);
+        )?;
+        positions.row_mut(bead).assign(&cartesian);
+        gradients.row_mut(bead).assign(&gradient);
+        blocks.push(block);
     }
-    let gauges = gauge_modes(&replicas.weighted, &path.masses)?;
-    let spectrum = deflated_log_abs_det(beads * dof, &gauges, |vector| {
+    let gauges = gauge_modes(&replicas.weighted, &path.masses, kappa, |bead, v| {
+        blocks[bead.min(beads - bead)].dot(v) + 2.0 * kappa * v
+    })?;
+    let spectrum = deflated_log_abs_det(beads * dof, &gauges, kappa, |vector| {
         let mut out = Array1::zeros(vector.len());
         for bead in 0..beads {
             let previous = if bead == 0 { beads - 1 } else { bead - 1 };
@@ -241,16 +324,35 @@ fn hqtst_rate_observed<S: PointSurface>(
         }
         out
     })?;
+    let force = replica_force(path, &replicas, kappa, |bead| {
+        gradients.row(bead.min(beads - bead))
+    })?;
+    let block = |bead: usize| {
+        let mut block = &blocks[bead.min(beads - bead)] / kappa;
+        block.diag_mut().mapv_inplace(|value| value + 2.0);
+        block
+    };
+    let response = held_response(block, &gauges, &force);
+    let modes = beads * dof - gauges.len();
+    let curvature = calls.load(Ordering::Relaxed) - distinct;
+    let free = Replicas {
+        positions: positions.view(),
+        gradients: gradients.view(),
+        energies: &energies[..distinct],
+        level: path.energy,
+    };
+    let free = free_motions(&counted, &path.masses, &free)?;
     finish(
         path,
-        &replicas.weighted,
+        &replicas,
         &energies,
-        replicas.period,
-        spectrum,
+        (spectrum, response, modes),
         None,
+        free,
         RateWork {
-            curvature: calls.load(Ordering::Relaxed) - distinct,
+            curvature,
             beads: distinct,
+            motions: calls.load(Ordering::Relaxed) - distinct - curvature,
         },
     )
 }
@@ -263,7 +365,7 @@ pub fn hqtst_rate_interpolated_hessian<S: PointSurface>(
     path: &LinebPath<impl Sized>,
     beads: usize,
 ) -> Result<HqtstRate, SaddleError> {
-    let step = coordinate_scale(path.weighted.iter().copied())?;
+    let step = difference_step(path)?;
     hqtst_rate_interpolated_hessian_with_step(surface, path, beads, step)
 }
 
@@ -291,9 +393,10 @@ pub fn hqtst_rate_interpolated_hessian_observed<S: PointSurface>(
     step: Option<f64>,
     return_orbit: bool,
 ) -> Result<(HqtstRate, Option<LinebRateOrbit>), SaddleError> {
+    check_interpolated_ring(beads, path.weighted.ncols())?;
     let step = match step {
         Some(step) => step,
-        None => coordinate_scale(path.weighted.iter().copied())?,
+        None => difference_step(path)?,
     };
     if !step.is_finite() || step <= 0.0 {
         return Err(SaddleError::Invalid(
@@ -336,6 +439,7 @@ pub fn hqtst_rate_from_image_hessians<S: PointSurface>(
 /// Interpolate independently measured Cartesian energy Hessians evaluated at a
 /// strictly increasing subset `support_indices` of the ordered LI-NEB images
 /// (containing both endpoints `0` and `n_images - 1`) onto all ring beads.
+/// Each block has the axes of its row in `path.cartesian`.
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
 pub fn hqtst_rate_from_support_hessians<S: PointSurface>(
     surface: &S,
@@ -344,6 +448,7 @@ pub fn hqtst_rate_from_support_hessians<S: PointSurface>(
     support_indices: &[usize],
     cartesian_hessians: &[Array2<f64>],
 ) -> Result<HqtstRate, SaddleError> {
+    check_interpolated_ring(beads, path.weighted.ncols())?;
     validate_support_indices(support_indices, path.weighted.nrows())?;
     if cartesian_hessians.len() != support_indices.len() {
         return Err(SaddleError::Shape(
@@ -379,10 +484,11 @@ pub fn hqtst_rate_interpolated_hessian_supports<S: PointSurface>(
     step: Option<f64>,
     return_orbit: bool,
 ) -> Result<(HqtstRate, Option<LinebRateOrbit>), SaddleError> {
+    check_interpolated_ring(beads, path.weighted.ncols())?;
     validate_support_indices(support_indices, path.weighted.nrows())?;
     let step = match step {
         Some(step) => step,
-        None => coordinate_scale(path.weighted.iter().copied())?,
+        None => difference_step(path)?,
     };
     if !step.is_finite() || step <= 0.0 {
         return Err(SaddleError::Invalid(
@@ -435,10 +541,11 @@ pub fn hqtst_rate_ward_interpolated_hessian_supports<S: PointSurface>(
     stencil: super::ward::WardStencil,
     return_orbit: bool,
 ) -> Result<(HqtstRate, Option<LinebRateOrbit>), SaddleError> {
+    check_interpolated_ring(beads, path.weighted.ncols())?;
     validate_support_indices(support_indices, path.weighted.nrows())?;
     let step = match step {
         Some(step) => step,
-        None => coordinate_scale(path.weighted.iter().copied())?,
+        None => difference_step(path)?,
     };
     if !step.is_finite() || step <= 0.0 {
         return Err(SaddleError::Invalid(
@@ -467,19 +574,13 @@ pub fn hqtst_rate_ward_interpolated_hessian_supports<S: PointSurface>(
     }
 
     let use_ward_molecule = path.masses.atoms.is_some() && dof >= 6;
-    let fetched_grads: Option<Vec<Array1<f64>>> = if use_ward_molecule
-        && support_gradients.is_none()
-    {
-        let samples = counted.eval_batch(support_coords.view())?;
-        if samples.len() != support_indices.len() || samples.iter().any(|(_, g)| g.len() != dof) {
-            return Err(SaddleError::Shape(
-                "support gradient batch dimensions differ from geometries".into(),
-            ));
-        }
-        Some(samples.into_iter().map(|(_, g)| g).collect())
-    } else {
-        None
-    };
+    let fetched_grads: Option<Vec<Array1<f64>>> =
+        if use_ward_molecule && support_gradients.is_none() {
+            let samples = counted.eval_batch(support_coords.view())?;
+            Some(samples.into_iter().map(|(_, g)| g).collect())
+        } else {
+            None
+        };
 
     let mut hessians = Vec::with_capacity(support_indices.len());
     for slot in 0..support_indices.len() {
@@ -535,7 +636,10 @@ pub fn hqtst_rate_ward_interpolated_hessian_supports<S: PointSurface>(
 }
 
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
-fn validate_support_indices(support_indices: &[usize], n_images: usize) -> Result<(), SaddleError> {
+pub(crate) fn validate_support_indices(
+    support_indices: &[usize],
+    n_images: usize,
+) -> Result<(), SaddleError> {
     if support_indices.len() < 2
         || support_indices[0] != 0
         || support_indices
@@ -587,87 +691,142 @@ fn interpolated_rate_on_supports<S: PointSurface>(
 ) -> Result<(HqtstRate, Option<LinebRateOrbit>), SaddleError> {
     let replicas = path::replicas(path.weighted.view(), &path.time_table, beads)?;
     let kappa = spring_constant(replicas.period, path.hbar, beads)?;
+    let dof = replicas.weighted.ncols();
     let curve =
         Curve::with_end_tangents(path.weighted.view(), path.time_table.end_tangents.as_ref())?;
     let support_knots: Vec<f64> = support_indices
         .iter()
         .map(|&idx| curve.knots()[idx])
         .collect();
-    let blocks = interpolated_blocks(
-        hessians,
-        &support_knots,
-        &replicas.parameter,
-        replicas.weighted.ncols(),
-        kappa,
-    )?;
-    let gauges = gauge_modes(&replicas.weighted, &path.masses)?;
-    let spectrum = ring_spectrum(&blocks, kappa, gauges)?;
+    let blocks = interpolated_blocks(hessians, &support_knots, &replicas.parameter, dof, kappa)?;
     let mut coordinates = Array2::zeros(replicas.weighted.dim());
     for (mut point, row) in coordinates.outer_iter_mut().zip(replicas.weighted.rows()) {
         point.assign(&path.masses.to_cartesian(row)?);
     }
-    let observations = surface.eval_batch(coordinates.view())?;
-    if observations.len() != beads {
-        return Err(SaddleError::Shape(
-            "ring surface returned a different number of replicas".into(),
-        ));
-    }
+    let observations = checked::eval_batch(surface, coordinates.view())?;
     let mut energies = Vec::with_capacity(beads);
-    let mut gradients = return_orbit.then(|| Array2::zeros(coordinates.dim()));
+    let mut gradients = Array2::zeros(coordinates.dim());
     for (i, (energy, gradient)) in observations.into_iter().enumerate() {
-        if gradient.len() != coordinates.ncols() {
-            return Err(SaddleError::Shape(
-                "ring surface gradient length differs from the geometry".into(),
-            ));
-        }
         if !energy.is_finite() || gradient.iter().any(|component| !component.is_finite()) {
             return Err(SaddleError::NonFinite("ring-polymer replica"));
         }
-        if let Some(rows) = gradients.as_mut() {
-            rows.row_mut(i).assign(&gradient);
-        }
+        gradients.row_mut(i).assign(&gradient);
         energies.push(energy);
     }
+    let gauges = gauge_modes(&replicas.weighted, &path.masses, kappa, |bead, v| {
+        blocks[bead].dot(v)
+    })?;
+    let modes = beads * dof - gauges.len();
+    let force = replica_force(path, &replicas, kappa, |bead| gradients.row(bead))?;
+    let (spectrum, response) = ring_spectrum(&blocks, kappa, gauges, &force)?;
+    let calls = AtomicUsize::new(0);
+    let counted = crate::lineb::Counted {
+        surface,
+        calls: &calls,
+    };
+    let distinct = beads / 2 + 1;
+    let free = Replicas {
+        positions: coordinates.slice(s![..distinct, ..]),
+        gradients: gradients.slice(s![..distinct, ..]),
+        energies: &energies[..distinct],
+        level: path.energy,
+    };
+    let free = free_motions(&counted, &path.masses, &free)?;
     let rate = finish(
         path,
-        &replicas.weighted,
+        &replicas,
         &energies,
-        replicas.period,
-        spectrum,
+        (spectrum, response, modes),
         step,
+        free,
         RateWork {
             curvature: setup_evaluations,
             beads,
+            motions: calls.load(Ordering::Relaxed),
         },
     )?;
-    let orbit = gradients
-        .map(|rows| orbit_residual(path, rate.period, coordinates, rows))
+    let orbit = return_orbit
+        .then(|| orbit_residual(path, rate.period, coordinates, gradients))
         .transpose()?;
     Ok((rate, orbit))
+}
+
+/// The force that is left on the replicas, in units of the spring.
+fn replica_force<'a>(
+    path: &LinebPath<impl Sized>,
+    replicas: &path::Replicas,
+    kappa: f64,
+    gradient: impl Fn(usize) -> ArrayView1<'a, f64>,
+) -> Result<Array2<f64>, SaddleError> {
+    let beads = &replicas.weighted;
+    let count = beads.nrows();
+    let mut force = Array2::zeros(beads.dim());
+    for (bead, mut row) in force.outer_iter_mut().enumerate() {
+        let here = beads.row(bead);
+        let before = &here - &beads.row((bead + count - 1) % count);
+        let after = &here - &beads.row((bead + 1) % count);
+        let pull = path.masses.weighted_force(gradient(bead))?;
+        row.assign(&(before + after - pull / kappa));
+    }
+    Ok(force)
+}
+
+/// `f · x` of the displacement `x` that takes the force `f` away and holds the
+/// gauges. `block` is the diagonal block of a replica, in units of the spring.
+/// `None` where the fluctuations do not resolve `x`.
+fn held_response(
+    block: impl Fn(usize) -> Array2<f64>,
+    gauges: &[Array1<f64>],
+    force: &Array2<f64>,
+) -> Option<f64> {
+    let (count, dof) = force.dim();
+    let ends: Vec<_> = (0..count).map(|bead| block(bead) / 2.0).collect();
+    let links: Vec<_> = (0..count)
+        .map(|bead| GaussianSegment {
+            a: ends[bead].clone(),
+            l: Array2::eye(dof),
+            log_det_l: 0.0,
+            duration: 1.0,
+            minimum_caustic_distance: f64::INFINITY,
+            right_a: Some(ends[(bead + 1) % count].clone()),
+        })
+        .collect();
+    let gauges: Vec<_> = gauges.iter().map(|gauge| gauge.view()).collect();
+    let gauges = ndarray::stack(Axis(1), &gauges).ok()?;
+    let force = force.to_shape((count * dof, 1)).ok()?;
+    let chain = CyclicChain::new(&links, None, Some(gauges.view())).ok()?;
+    let moved = chain.solve(force.view()).ok()?.values;
+    Some((&moved * &force).sum())
 }
 
 struct RateWork {
     curvature: usize,
     beads: usize,
+    motions: usize,
 }
 
 fn finish(
     path: &LinebPath<impl Sized>,
-    beads: &Array2<f64>,
+    replicas: &path::Replicas,
     energies: &[f64],
-    period: f64,
-    spectrum: FluctuationSpectrum,
+    (spectrum, response, modes): (FluctuationSpectrum, Option<f64>, usize),
     image_hessian_displacement: Option<f64>,
+    (free_motions, free_molecule): (FreeMotions, bool),
     work: RateWork,
 ) -> Result<HqtstRate, SaddleError> {
+    let (beads, period) = (&replicas.weighted, replicas.period);
     let FluctuationSpectrum {
         log_abs_det,
         negative_modes,
     } = spectrum;
     let bead_action = bead_action(beads, energies, period, path.hbar)?;
     let line_action = (2.0 * path.action + path.energy * period) / path.hbar;
-    let modes = beads.len() - gauge_modes(beads, &path.masses)?.len();
     let log_rate = log_rate(beads, period, path.hbar, log_abs_det, modes, bead_action)?;
+    let beta_n = period / (path.hbar * beads.nrows() as f64);
+    let spring = spring_constant(period, path.hbar, beads.nrows())?;
+    let log_rate_path_error = response
+        .map(|response| (0.5 * beta_n * spring * response).abs())
+        .filter(|error| error.is_finite());
     Ok(HqtstRate {
         temperature: path::temperature(0.5 * period, path.hbar, path.boltzmann)?,
         period,
@@ -677,13 +836,17 @@ fn finish(
         negative_modes,
         image_hessian_displacement,
         modes,
+        free_molecule,
+        free_motions,
+        log_rate_path_error,
         log_rate_over_reactant: log_rate,
-        rate_over_reactant: if log_rate > f64::MAX.ln() {
+        rate_over_reactant: if log_rate > rgsafemath_core::ln_certified(f64::MAX) {
             f64::INFINITY
         } else {
-            log_rate.exp()
+            rgsafemath_core::exp_certified(log_rate)
         },
-        evaluations: work.curvature + work.beads,
+        evaluations: work.curvature + work.beads + work.motions,
+        motion_evaluations: work.motions,
         bead_evaluations: work.beads,
         curvature_evaluations: work.curvature,
     })
@@ -753,10 +916,13 @@ fn log_rate(
         ));
     }
     let beta_hbar = beta_n * hbar;
-    let log_rate = -0.5 * (2.0 * std::f64::consts::PI * beta_n * hbar * hbar).ln() - beta_hbar.ln()
-        + 0.5 * length_sq.ln()
+    let log_beta_hbar = rgsafemath_core::ln_certified(beta_hbar);
+    let log_rate = -0.5
+        * rgsafemath_core::ln_certified(2.0 * std::f64::consts::PI * beta_n * hbar * hbar)
+        - log_beta_hbar
+        + 0.5 * rgsafemath_core::ln_certified(length_sq)
         - 0.5 * log_abs_det
-        - modes as f64 * beta_hbar.ln()
+        - modes as f64 * log_beta_hbar
         - bead_action;
     if !log_rate.is_finite() {
         return Err(SaddleError::NonFinite("instanton rate"));
@@ -777,16 +943,14 @@ fn weighted_block<S: PointSurface>(
     let mut block = Array2::zeros((dof, dof));
     for column in 0..dof {
         let mut direction = Array1::zeros(dof);
-        direction[column] = masses.inv_sqrt_at(column);
-        let product = match surface.hessian_vector(cartesian, direction.view())? {
+        direction[column] = masses.inv_sqrt_at(column)?;
+        let product = match checked::hessian_vector(surface, cartesian, direction.view())? {
             Some(product) => product,
-            None => numerical_hvp(surface, cartesian, gradient, direction.view(), step, true)?,
+            None => {
+                check_difference(cartesian.iter(), step, 1)?;
+                numerical_hvp(surface, cartesian, gradient, direction.view(), step, true)?
+            }
         };
-        if product.len() != dof {
-            return Err(SaddleError::Shape(
-                "a Hessian-vector product must match the coordinate length".into(),
-            ));
-        }
         if product.iter().any(|component| !component.is_finite()) {
             return Err(SaddleError::NonFinite("Hessian-vector product"));
         }
@@ -818,32 +982,36 @@ fn difference_step(path: &LinebPath<impl Sized>) -> Result<f64, SaddleError> {
                 .into(),
         ));
     }
-    Ok(length * f64::EPSILON.cbrt())
+    Ok(length * rgsafemath_core::cbrt_certified(f64::EPSILON))
 }
 
-/// `√ε` times the largest absolute coordinate, the finite-difference
-/// Hessian step of the oracle.
-#[cfg(any(test, feature = "lineb-interpolated-hessian"))]
-fn coordinate_scale(values: impl IntoIterator<Item = f64>) -> Result<f64, SaddleError> {
-    let mut scale = 0.0_f64;
-    for value in values {
-        scale = scale.max(value.abs());
-    }
-    if scale <= 0.0 || scale.is_nan() {
-        return Err(SaddleError::Invalid(
-            "the tunneling coordinates are all zero, so a Hessian difference has no length".into(),
-        ));
-    }
-    Ok(scale * f64::EPSILON.sqrt())
-}
-
-fn gauge_modes(beads: &Array2<f64>, masses: &Masses) -> Result<Vec<Array1<f64>>, SaddleError> {
+/// The directions in which the action of the ring is flat. `block` applies the
+/// second derivatives by one replica, with those of its two springs.
+fn gauge_modes(
+    beads: &Array2<f64>,
+    masses: &Masses,
+    kappa: f64,
+    block: impl Fn(usize, &ArrayView1<f64>) -> Array1<f64>,
+) -> Result<Vec<Array1<f64>>, SaddleError> {
     let mut modes = Vec::new();
     modes.push(velocity_mode(beads)?);
     if masses.atoms.is_some() {
         // The whole ring moves rigidly.
         let ring: Vec<_> = beads.rows().into_iter().map(|q| q.to_owned()).collect();
-        let orbit = RigidMotion::Molecule(masses.metric().clone()).orbit(&ring)?;
+        let (count, dof) = beads.dim();
+        let stiffness = |v: &Array1<f64>| {
+            let node = |bead: usize| v.slice(s![bead * dof..(bead + 1) * dof]);
+            let mut out = Array1::zeros(v.len());
+            for bead in 0..count {
+                let near = &node((bead + count - 1) % count) + &node((bead + 1) % count);
+                out.slice_mut(s![bead * dof..(bead + 1) * dof])
+                    .assign(&(block(bead, &node(bead)) - near * kappa));
+            }
+            out
+        };
+        let motion = RigidMotion::Molecule(masses.metric().clone());
+        let shape = motion.shape(&ring, stiffness, "the band")?;
+        let orbit = motion.orbit_as(&ring, shape)?;
         modes.extend(orbit.directions.columns().into_iter().map(|q| q.to_owned()));
     }
     Ok(orthonormalize(modes))
@@ -917,7 +1085,7 @@ fn summarize_spectrum<'a>(
                 "a kept ring-polymer eigenvalue vanishes or is nonfinite".into(),
             ));
         }
-        log_abs_det += value.abs().ln();
+        log_abs_det += rgsafemath_core::ln_certified(value.abs());
         negative_modes += usize::from(value < 0.);
     }
     if !log_abs_det.is_finite() {
@@ -933,10 +1101,12 @@ fn summarize_spectrum<'a>(
 ///
 /// The spectrum is that of `Π A Π + G Gᵀ`, `Π = I − G Gᵀ`: the operator
 /// on the complement, plus a unit eigenvalue on each gauge mode, which
-/// adds nothing to the sum.
+/// adds nothing to the sum. `A` is measured in units of `scale`, so that this
+/// one is neither lost next to its eigenvalues nor hides them.
 fn deflated_log_abs_det(
     length: usize,
     gauges: &[Array1<f64>],
+    scale: f64,
     apply: impl Fn(ArrayView1<f64>) -> Array1<f64>,
 ) -> Result<FluctuationSpectrum, SaddleError> {
     if gauges.len() >= length {
@@ -948,7 +1118,7 @@ fn deflated_log_abs_det(
         |vector: ArrayView1<f64>| {
             let mut kept = vector.to_owned();
             project(&mut kept, gauges);
-            let mut out = apply(kept.view());
+            let mut out = apply(kept.view()) / scale;
             project(&mut out, gauges);
             for gauge in gauges {
                 out.scaled_add(gauge.dot(&vector), gauge);
@@ -957,7 +1127,9 @@ fn deflated_log_abs_det(
         },
         length,
     )?;
-    summarize_spectrum(values.iter())
+    let mut spectrum = summarize_spectrum(values.iter())?;
+    spectrum.log_abs_det += (length - gauges.len()) as f64 * rgsafemath_core::ln_certified(scale);
+    Ok(spectrum)
 }
 
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
@@ -986,23 +1158,17 @@ pub fn cartesian_image_hessian<S: PointSurface>(
     cartesian: ArrayView1<f64>,
     step: f64,
 ) -> Result<Array2<f64>, SaddleError> {
-    if !step.is_finite() || step <= 0.0 || cartesian.is_empty() {
-        return Err(SaddleError::Invalid(
-            "a nonempty image and positive finite displacement are required".into(),
-        ));
+    if cartesian.is_empty() {
+        return Err(SaddleError::Invalid("a nonempty image is required".into()));
     }
+    check_difference(cartesian.iter(), step, 1)?;
     let dof = cartesian.len();
     let mut displacements = Array2::from_shape_fn((2 * dof, dof), |(_, j)| cartesian[j]);
     for column in 0..dof {
         displacements[(2 * column, column)] += step;
         displacements[(2 * column + 1, column)] -= step;
     }
-    let samples = surface.eval_batch(displacements.view())?;
-    if samples.len() != 2 * dof || samples.iter().any(|(_, g)| g.len() != dof) {
-        return Err(SaddleError::Shape(
-            "image Hessian gradient batch dimensions differ from the displacements".into(),
-        ));
-    }
+    let samples = checked::eval_batch(surface, displacements.view())?;
     let mut hessian = Array2::zeros((dof, dof));
     for (column, pair) in samples.as_chunks::<2>().0.iter().enumerate() {
         for row in 0..dof {
@@ -1092,11 +1258,24 @@ fn ring_spectrum(
     blocks: &[Array2<f64>],
     kappa: f64,
     gauges: Vec<Array1<f64>>,
-) -> Result<FluctuationSpectrum, SaddleError> {
-    if let Some(spectrum) = bordered_ring(blocks, kappa, &gauges)? {
-        return Ok(spectrum);
-    }
-    projected_log_abs_det(dense_ring(blocks, kappa), gauges)
+    force: &Array2<f64>,
+) -> Result<(FluctuationSpectrum, Option<f64>), SaddleError> {
+    // In units of the spring, the unit vectors of the gauges and the blocks
+    // have the same size for every unit of time.
+    let kept = blocks.len() * blocks[0].nrows() - gauges.len();
+    let blocks: Vec<_> = blocks.iter().map(|block| block / kappa).collect();
+    let (mut spectrum, response) = match bordered_ring(&blocks, 1.0, &gauges, force)? {
+        Some((spectrum, response)) => (spectrum, Some(response)),
+        None => {
+            let order = blocks.len() * blocks[0].nrows();
+            check_memory(blocks.len(), 2 * order, order)?;
+            let response = held_response(|bead| blocks[bead].clone(), &gauges, force);
+            let spectrum = projected_log_abs_det(dense_ring(&blocks, 1.0), gauges)?;
+            (spectrum, response)
+        }
+    };
+    spectrum.log_abs_det += kept as f64 * rgsafemath_core::ln_certified(kappa);
+    Ok((spectrum, response))
 }
 
 /// For orthonormal gauge columns G, the bordered Hessian [A G; Gᵀ 0]
@@ -1104,12 +1283,15 @@ fn ring_spectrum(
 /// negative eigenvalue per gauge. Eliminate each bead except the last one;
 /// keeping that bead and the gauges in the border closes the periodic chain.
 /// A poorly conditioned block requests the full symmetric projection.
+///
+/// The second result is `f · x` of [`held_response`], from the same elimination.
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
 fn bordered_ring(
     blocks: &[Array2<f64>],
     kappa: f64,
     gauges: &[Array1<f64>],
-) -> Result<Option<FluctuationSpectrum>, SaddleError> {
+    force: &Array2<f64>,
+) -> Result<Option<(FluctuationSpectrum, f64)>, SaddleError> {
     let last = blocks.len() - 1;
     let dof = blocks[0].nrows();
     let width = dof + gauges.len();
@@ -1124,6 +1306,10 @@ fn bordered_ring(
     }
     let mut update = Array2::<f64>::zeros((dof, dof));
     let mut coupling = Array2::<f64>::zeros((dof, width));
+    let mut carried = Array1::<f64>::zeros(dof);
+    let mut held = Array1::<f64>::zeros(width);
+    held.slice_mut(s![..dof]).assign(&force.row(last));
+    let mut response = 0.0;
     let mut result = FluctuationSpectrum {
         log_abs_det: 0.,
         negative_modes: 0,
@@ -1164,10 +1350,15 @@ fn bordered_ring(
         let inverse = scaled.dot(&vectors.t());
         let solved = inverse.dot(&coupling);
         border -= &coupling.t().dot(&solved);
+        let source = &force.row(i) + &carried;
+        let moved = inverse.dot(&source);
+        response += source.dot(&moved);
+        held -= &coupling.t().dot(&moved);
+        carried = moved * kappa;
         coupling = solved * kappa;
         update = inverse * (kappa * kappa);
     }
-    let (values, _) = crate::eigensolve::exact_eigh(border.view())?;
+    let (values, vectors) = crate::eigensolve::exact_eigh(border.view())?;
     let largest = values.iter().fold(0.0_f64, |scale, &x| scale.max(x.abs()));
     if values
         .iter()
@@ -1175,6 +1366,12 @@ fn bordered_ring(
     {
         return Ok(None);
     }
+    let along = vectors.t().dot(&held);
+    response += along
+        .iter()
+        .zip(&values)
+        .map(|(a, value)| a * a / value)
+        .sum::<f64>();
     let tail = summarize_spectrum(values.iter())?;
     result.log_abs_det += tail.log_abs_det;
     let Some(negative) = (result.negative_modes + tail.negative_modes).checked_sub(gauges.len())
@@ -1196,9 +1393,12 @@ fn bordered_ring(
         {
             return Ok(None);
         }
-        result.log_abs_det -= metric.iter().map(|v| v.ln()).sum::<f64>();
+        result.log_abs_det -= metric
+            .iter()
+            .map(|v| rgsafemath_core::ln_certified(*v))
+            .sum::<f64>();
     }
-    Ok(Some(result))
+    Ok(Some((result, response)))
 }
 
 /// Log absolute determinant of the symmetric ring Hessian restricted to
@@ -1275,7 +1475,13 @@ mod tests {
             ndarray::array![1., 2., -2., 0., 1., 1., 2., 0.],
         ]);
         let dense = projected_log_abs_det(dense_ring(&blocks, 0.5), gauges.clone()).unwrap();
-        let schur = bordered_ring(&blocks, 0.5, &gauges).unwrap().unwrap();
+        let force = ndarray::array![[1., -2.], [0.5, 3.], [2., 0.], [-1., 1.]];
+        let (schur, response) = bordered_ring(&blocks, 0.5, &gauges, &force)
+            .unwrap()
+            .unwrap();
+        let scaled = |bead: usize| &blocks[bead] / 0.5;
+        let chain = held_response(scaled, &gauges, &(&force / 0.5)).unwrap();
+        assert!((response - 0.5 * chain).abs() < 1e-10 * chain.abs());
         assert_eq!(schur.negative_modes, dense.negative_modes);
         assert!((schur.log_abs_det - dense.log_abs_det).abs() < 1e-11);
     }
@@ -1293,7 +1499,10 @@ mod tests {
             ndarray::array![2., 1., 3., 1.],
         ];
         let dense = projected_log_abs_det(dense_ring(&blocks, 0.4), gauges.clone()).unwrap();
-        let schur = bordered_ring(&blocks, 0.4, &gauges).unwrap().unwrap();
+        let force = Array2::zeros((4, 1));
+        let (schur, _) = bordered_ring(&blocks, 0.4, &gauges, &force)
+            .unwrap()
+            .unwrap();
         assert_eq!(schur.negative_modes, dense.negative_modes);
         assert!((schur.log_abs_det - dense.log_abs_det).abs() < 1e-11);
     }
@@ -1306,9 +1515,14 @@ mod tests {
             ndarray::array![[3.]],
         ];
         let gauges = orthonormalize(vec![ndarray::array![1., 2., 2.]]);
-        assert!(bordered_ring(&blocks, 1., &gauges).unwrap().is_none());
+        let force = ndarray::array![[1.], [-2.], [0.5]];
+        assert!(
+            bordered_ring(&blocks, 1., &gauges, &force)
+                .unwrap()
+                .is_none()
+        );
         let dense = projected_log_abs_det(dense_ring(&blocks, 1.), gauges.clone()).unwrap();
-        let measured = ring_spectrum(&blocks, 1., gauges).unwrap();
+        let (measured, _) = ring_spectrum(&blocks, 1., gauges, &force).unwrap();
         assert_eq!(measured.negative_modes, dense.negative_modes);
         assert_eq!(measured.log_abs_det, dense.log_abs_det);
     }
@@ -1355,7 +1569,7 @@ mod tests {
         let mut constant = Array1::zeros(beads * dof);
         constant.fill(1.0);
         constant /= l2(constant.view());
-        let log_det = deflated_log_abs_det(beads, &[constant], apply)
+        let log_det = deflated_log_abs_det(beads, &[constant], kappa, apply)
             .unwrap()
             .log_abs_det;
         let expected = (beads - 1) as f64 * kappa.ln() + 2.0 * (beads as f64).ln();
@@ -1367,6 +1581,24 @@ mod tests {
         );
     }
 
+    #[test]
+    fn memory_that_no_machine_has_is_an_error() {
+        assert!(check_memory(8, 24, 24).is_ok());
+        for rows in [usize::MAX, 1 << 58] {
+            let refused = check_memory(8, rows, 8).unwrap_err().to_string();
+            assert!(refused.contains("8 beads need"), "{refused}");
+        }
+        assert!(check_ring(64, 30).is_ok());
+        assert!(check_interpolated_ring(64, 30).is_ok());
+        for dof in [usize::MAX, 1 << 40] {
+            let refused = check_ring(2, dof).unwrap_err().to_string();
+            assert!(refused.contains("2 beads need"), "{refused}");
+            let refused = check_interpolated_ring(2, dof).unwrap_err().to_string();
+            assert!(refused.contains("2 beads need"), "{refused}");
+        }
+        assert!(check_ring(1, 3).is_err() && check_ring(MAX_BEADS + 1, 3).is_err());
+    }
+
     /// A diagonal operator with distinct entries, larger than the dense
     /// Krylov cutoff of the shared Lanczos. The log-determinant is the
     /// sum of the logs of the entries.
@@ -1376,7 +1608,9 @@ mod tests {
         let apply = |vector: ArrayView1<f64>| {
             Array1::from_iter((0..n).map(|index| (index + 1) as f64 * vector[index]))
         };
-        let log_det = deflated_log_abs_det(n, &[], apply).unwrap().log_abs_det;
+        let log_det = deflated_log_abs_det(n, &[], 1.0, apply)
+            .unwrap()
+            .log_abs_det;
         let expected: f64 = (1..=n).map(|k| (k as f64).ln()).sum();
         // Relative to the expected log-determinant.
         let scale = expected.abs();

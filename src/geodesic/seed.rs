@@ -106,9 +106,10 @@ impl ThermalGeodesicSeed {
             for j in 0..modal.len() {
                 let frequency = self.modes.frequencies[j];
                 modal[j] = self.modal_cut[j]
-                    * (log_sech(frequency * self.matched.tail_half_duration)
-                        - log_sech(frequency * time))
-                    .exp();
+                    * rgsafemath_core::exp_certified(
+                        log_sech(frequency * self.matched.tail_half_duration)
+                            - log_sech(frequency * time),
+                    );
             }
             return Ok(self.modes.vectors.dot(&modal));
         }

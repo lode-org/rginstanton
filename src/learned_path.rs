@@ -89,7 +89,7 @@
 //! let found = optimize_learned_ring(&ring, &start, None, &surface, &options, |_| ())?;
 //! assert!(found.converged());
 //! let error = found.state.evaluation.action - 8.0 / 15.0;
-//! assert!((error / (ring.step().powi(2) / 63.0) + 1.0).abs() < 0.01);
+//! assert!((error / (found.ring.step().powi(2) / 63.0) + 1.0).abs() < 0.01);
 //! # Ok::<(), SaddleError>(())
 //! ```
 
@@ -100,6 +100,7 @@ use crate::PointSurface;
 use crate::arc_newton::ArcDuration;
 use crate::arc_search::{self, ArcSearch, ArcSearchOptions, ArcState};
 use crate::arc_tail::ArcTailAction;
+use crate::checked;
 use crate::error::SaddleError;
 use crate::learned_surface::{LearnedSurface, MODEL_TOLERANCE, most_uncertain_nodes};
 use crate::modelled_surface::ModelledSurface;
@@ -213,7 +214,7 @@ where
     let (mut search, first) =
         arc_search::Search::begin(action, constraints, surface, limits, start)?;
     search.strict = true;
-    let learner = Learner::new(search, surface, options, before);
+    let mut learner = Learner::new(search, surface, options, before);
     let (state, status) = learner.finish(first, options.search.maximum_iterations, observe)?;
     Ok(ArcSearch { state, status })
 }
@@ -222,14 +223,18 @@ where
 /// the model of `surface`; see [`optimize_learned_arc`].
 ///
 /// [`RingSearchOptions::refine_above`] belongs to a search without proposals
-/// and is refused.
+/// and is refused. There is no second try with more nodes when the links are too
+/// long. The search leaves a reference as that one does, and the rate takes
+/// [`RingSearch::ring`]. Where the model leads nowhere without the reference,
+/// this part goes on with the curvature of the model alone, and then with that
+/// of the surface, from differences of its gradients.
 pub fn optimize_learned_ring<S, M>(
     action: &RingAction,
     initial: &[Array1<f64>],
     constraints: Option<&PathConstraints>,
     surface: &ModelledSurface<'_, S, M>,
     options: &LearnedPathOptions<RingSearchOptions>,
-    observe: impl FnMut(&RingState),
+    mut observe: impl FnMut(&RingState),
 ) -> Result<RingSearch, SaddleError>
 where
     S: PointSurface + ?Sized,
@@ -246,9 +251,46 @@ where
     let before = [surface.evaluations(), surface.batches()];
     let (search, first) =
         ring_search::Search::begin(action, constraints, surface, options.search, initial)?;
-    let learner = Learner::new(search, surface, options, before);
-    let (state, status) = learner.finish(first, options.search.maximum_iterations, observe)?;
-    Ok(RingSearch { state, status })
+    let limit = options.search.maximum_iterations;
+    let (state, status) =
+        Learner::new(search, surface, options, before).finish(first, limit, &mut observe)?;
+    let mut found = RingSearch {
+        ring: action.clone(),
+        state,
+        status,
+    };
+    if !found.may_leave_reference(initial, &options.search) {
+        return Ok(found);
+    }
+    let ring = action.without_reference()?;
+    let limits = options.search.with_full_stationarity(true);
+    let (search, first) = ring_search::Search::resume(&ring, constraints, surface, limits, &found)?;
+    let mut learner = Learner::new(search, surface, options, before);
+    let (mut state, status) = learner.finish(first, limit, &mut observe)?;
+    if status == PathSearchStatus::Converged {
+        learner.search.look_along(&mut state)?;
+    }
+    if learner.search.improves(&found, &state, &status)? {
+        return Ok(RingSearch {
+            ring,
+            state,
+            status,
+        });
+    }
+    found.state.counts = state.counts;
+    // The curvature of the model may lead there where its values do not.
+    let count = |state: &mut RingState| {
+        state.counts.evaluations = surface.evaluations() - before[0];
+        state.counts.batches = surface.batches() - before[1];
+    };
+    let watch = |state: &RingState| {
+        let mut state = state.clone();
+        count(&mut state);
+        observe(&state);
+    };
+    found.leave_reference(constraints, Vec::new(), surface, &limits, watch)?;
+    count(&mut found.state);
+    Ok(found)
 }
 
 /// Where a search on the model ended.
@@ -459,7 +501,7 @@ where
     }
 
     fn finish(
-        mut self,
+        &mut self,
         mut first: T::State,
         limit: usize,
         observe: impl FnMut(&T::State),
@@ -489,7 +531,7 @@ where
     /// the forces is none.
     fn ask(&mut self, points: &[Array1<f64>], times: &Array1<f64>) -> Result<bool, SaddleError> {
         let rows = stacked(points);
-        let Some(variances) = self.surface.model().variances(rows.view())? else {
+        let Some(variances) = checked::variances(self.surface.model(), rows.view())? else {
             return Err(SaddleError::Invalid(
                 "the model of a surface does not tell which nodes it knows least".into(),
             ));

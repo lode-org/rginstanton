@@ -121,7 +121,7 @@ pub struct RingEvaluation {
 }
 
 /// The action of closed paths on equal time steps.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RingAction {
     reference: HarmonicReference,
     closure: RingClosure,
@@ -173,6 +173,37 @@ impl RingAction {
         }
         self.energy_shift = energy;
         Ok(self)
+    }
+
+    /// The same ring with another number of stored nodes.
+    pub(crate) fn with_nodes(&self, nodes: usize) -> Result<Self, SaddleError> {
+        Self::new(
+            self.reference.curvature().view(),
+            self.reference.discretization(),
+            self.duration,
+            nodes,
+            self.closure.clone(),
+        )?
+        .with_energy_shift(self.energy_shift)
+    }
+
+    /// The same ring without a harmonic reference.
+    pub(crate) fn without_reference(&self) -> Result<Self, SaddleError> {
+        self.with_reference_share(0.0)
+    }
+
+    /// The same ring around `share` times the curvature of its reference.
+    pub(crate) fn with_reference_share(&self, share: f64) -> Result<Self, SaddleError> {
+        // Adding zero takes the sign from a zero.
+        let curvature = self.reference.curvature().mapv(|k| share * k + 0.0);
+        Self::new(
+            curvature.view(),
+            self.reference.discretization(),
+            self.duration,
+            self.nodes,
+            self.closure.clone(),
+        )?
+        .with_energy_shift(self.energy_shift)
     }
 
     /// Number of stored nodes.

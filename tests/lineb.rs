@@ -243,12 +243,11 @@ fn constant_hessian_log_dets_agree() {
     let oracle = hqtst_rate_interpolated_hessian(&Parabola, &path, beads).unwrap();
     assert_eq!(direct.modes, beads - 1);
     assert_eq!(oracle.modes, direct.modes);
-    // The oracle differences the gradient with step √ε · max|q| and the
-    // replica products with ε^{1/3} times the path length. The absolute
-    // noise of one Hessian entry is ε · |∇V| / step, at most √ε here,
-    // where |∇V| is the coordinate and the curvature is 1. Each kept
-    // mode can move the log-determinant by that much. The bound is
-    // absolute.
+    // Both routes difference the gradient with ε^{1/3} times the path
+    // length as the step. The absolute noise of one Hessian entry is
+    // ε · |∇V| / step, at most √ε here, where |∇V| is the coordinate and
+    // the curvature is 1. Each kept mode can move the log-determinant by
+    // that much. The bound is absolute.
     let entry_noise = f64::EPSILON.sqrt();
     let roundoff = entry_noise * direct.modes as f64;
     let blocks = vec![Array2::from_elem((1, 1), -curvature); path.cartesian.nrows()];
@@ -841,10 +840,9 @@ impl PointSurface for BentAsymmetricTransfer {
     }
 }
 
-/// Default molecular alignment (`adjacent_alignment = false`) must converge
-/// cleanly on nonlinear asymmetric molecules without stalling on rigid torques.
+/// Both molecular alignments must converge cleanly on nonlinear asymmetric molecules without stalling on rigid torques.
 #[test]
-fn default_molecular_alignment_converges_on_nonlinear_asymmetric_molecule() {
+fn both_molecular_alignments_converge_on_nonlinear_asymmetric_molecule() {
     let e_level = 0.4_f64;
     let s_turn = (1.0 / e_level).sqrt().acosh();
     let n_img = 9;
@@ -900,6 +898,264 @@ fn default_molecular_alignment_converges_on_nonlinear_asymmetric_molecule() {
         actions[0],
         actions[1]
     );
+}
+
+/// What acts on [`BentAsymmetricTransfer`] from outside.
+#[derive(Clone, Copy, Debug)]
+enum Outside {
+    Nothing,
+    /// A soft trap for the centre of mass, where the molecule rests and feels no
+    /// force. It can turn.
+    Trap,
+    /// A uniform field on three charges with the sum zero. It can move.
+    Field,
+    /// A wall that attracts from afar and repels nearby.
+    Wall,
+    /// A spring on each atom, with another stiffness along each axis.
+    Springs,
+}
+
+struct Placed(Outside);
+
+const PLACED_MASSES: [f64; 3] = [1.0, 16.0, 2.0];
+
+impl PointSurface for Placed {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let (mut energy, mut g) = BentAsymmetricTransfer.eval(x)?;
+        match self.0 {
+            Outside::Nothing => {}
+            Outside::Trap => {
+                let share = PLACED_MASSES.map(|m| m / PLACED_MASSES.iter().sum::<f64>());
+                for k in 0..3 {
+                    let com: f64 = (0..3).map(|a| share[a] * x[3 * a + k]).sum();
+                    energy += 0.01 * com * com;
+                    for a in 0..3 {
+                        g[3 * a + k] += 0.02 * share[a] * com;
+                    }
+                }
+            }
+            Outside::Field => {
+                for (a, charge) in [0.05, -0.1, 0.05].into_iter().enumerate() {
+                    energy += charge * x[3 * a + 1];
+                    g[3 * a + 1] += charge;
+                }
+            }
+            Outside::Wall => {
+                for a in 0..3 {
+                    let near = (-(x[3 * a + 2] + 1.0)).exp();
+                    energy += 0.1 * near * (near - 2.0 * (-1.0_f64).exp());
+                    g[3 * a + 2] -= 0.2 * near * (near - (-1.0_f64).exp());
+                }
+            }
+            Outside::Springs => {
+                for i in 0..9 {
+                    let stiffness = 0.05 * (1 + i % 3) as f64;
+                    energy += 0.5 * stiffness * x[i] * x[i];
+                    g[i] += stiffness * x[i];
+                }
+            }
+        }
+        Ok((energy, g))
+    }
+}
+
+/// The path of [`Placed`] from a seed whose centre of mass is at the origin.
+fn placed_path(outside: Outside, masses: Masses) -> rginstanton::LinebPath {
+    let level = 0.4_f64;
+    let turn = (1.0 / level).sqrt().acosh();
+    let seed = Array2::from_shape_fn((9, 9), |(i, k)| {
+        let s = 0.7 * turn * (i as f64 / 4.0 - 1.0);
+        let (u, v, w) = (2.0 + s, 2.0 - s, 3.2);
+        let along = (u * u + w * w - v * v) / (2.0 * w);
+        let x = [
+            0.0,
+            0.0,
+            0.0,
+            along,
+            (u * u - along * along).sqrt(),
+            0.0,
+            w,
+            0.0,
+            0.0,
+        ];
+        let com = (0..3)
+            .map(|a| PLACED_MASSES[a] * x[3 * a + k % 3])
+            .sum::<f64>()
+            / PLACED_MASSES.iter().sum::<f64>();
+        x[k] - com
+    });
+    let config = LinebConfig::new(1e-3, 1e-3)
+        .with_spring(0.2)
+        .with_time_step(0.05);
+    let mut session = LinebSession::new(config, masses, seed, level).unwrap();
+    let report = session.run(&Placed(outside), 5000).unwrap();
+    assert_eq!(report.status, LinebStatus::Converged, "{outside:?}");
+    session.path(&Placed(outside)).unwrap()
+}
+
+/// [`Placed`] with an error of up to `noise` in the forces, which changes from
+/// point to point, and without values farther than `edge` from the plane of the
+/// path.
+struct Measured {
+    outside: Outside,
+    noise: f64,
+    edge: f64,
+    calls: AtomicUsize,
+}
+
+impl Measured {
+    fn new(outside: Outside, noise: f64) -> Self {
+        Self {
+            outside,
+            noise,
+            edge: f64::INFINITY,
+            calls: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl PointSurface for Measured {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        if x.iter().skip(2).step_by(3).any(|z| z.abs() > self.edge) {
+            return Err(SaddleError::Invalid("outside of the table".into()));
+        }
+        let (energy, mut g) = Placed(self.outside).eval(x)?;
+        let place: f64 = x.iter().zip(1..).map(|(x, i)| x * f64::from(i)).sum();
+        for (i, g) in g.iter_mut().enumerate() {
+            *g += self.noise * (1e9 * place + (i * i) as f64).sin();
+        }
+        Ok((energy, g))
+    }
+}
+
+fn placed_coordinates() -> Masses {
+    let each = Array1::from_shape_fn(9, |i| PLACED_MASSES[i / 3]);
+    Masses::coordinates(each.view()).unwrap()
+}
+
+/// Without [`Masses::molecule`] the rigid motions that nothing holds count as
+/// vibrations without a frequency. The rate names them, also with noise in the
+/// forces, and asks the surface only about a molecule without alignment.
+#[test]
+fn the_rate_names_the_free_motions_of_a_molecule_without_alignment() {
+    let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let coordinates = placed_coordinates();
+    let molecule = Masses::molecule(&PLACED_MASSES).unwrap();
+    for (outside, masses, shifts, turns) in [
+        (Outside::Nothing, &coordinates, vec![x, y, z], vec![x, y, z]),
+        (Outside::Nothing, &molecule, vec![], vec![]),
+        (Outside::Trap, &coordinates, vec![], vec![x, y, z]),
+        (Outside::Field, &coordinates, vec![x, y, z], vec![y]),
+        (Outside::Wall, &coordinates, vec![x, y], vec![z]),
+        (Outside::Springs, &coordinates, vec![], vec![]),
+    ] {
+        let path = placed_path(outside, masses.clone());
+        let all = shifts.len() + turns.len() == 6;
+        for (beads, noise) in [(16, 0.0), (17, 0.0), (16, 1e-6), (16, 1e-5)] {
+            let case = format!("{outside:?}, {beads} beads, noise {noise}");
+            let surface = Measured::new(outside, noise);
+            let rate = hqtst_rate(&surface, &path, beads).unwrap();
+            assert_eq!(rate.evaluations, surface.calls.into_inner(), "{case}");
+            let mut rates = vec![rate];
+            #[cfg(feature = "lineb-interpolated-hessian")]
+            {
+                let surface = Measured::new(outside, noise);
+                let rate = hqtst_rate_interpolated_hessian(&surface, &path, beads).unwrap();
+                assert_eq!(rate.evaluations, surface.calls.into_inner(), "{case}");
+                rates.push(rate);
+            }
+            for rate in rates {
+                let (free, asked) = (&rate.free_motions, rate.motion_evaluations);
+                assert_eq!(rate.free_molecule, all, "{case}: {free:?}");
+                assert_eq!(free.count, shifts.len() + turns.len(), "{case}: {free:?}");
+                for (found, right) in [(&free.shifts, &shifts), (&free.turns, &turns)] {
+                    assert_eq!(found.len(), right.len(), "{case}: {free:?}");
+                    for (a, b) in found.iter().flatten().zip(right.iter().flatten()) {
+                        assert!((a - b).abs() < 0.02, "{case}: {free:?}");
+                    }
+                }
+                let most = if std::ptr::eq(masses, &molecule) {
+                    0
+                } else {
+                    12
+                };
+                assert!(asked <= most, "{case}: {asked}");
+                assert!(!all || asked == 6, "{case}: {asked}");
+            }
+        }
+    }
+}
+
+/// The copies of the molecule may lie where a surface has no values. The rate
+/// does not need them.
+#[test]
+fn a_rate_does_not_fail_with_a_moved_copy() {
+    let path = placed_path(Outside::Nothing, placed_coordinates());
+    let whole = Measured::new(Outside::Nothing, 0.0);
+    let mut table = Measured::new(Outside::Nothing, 0.0);
+    table.edge = 0.1;
+    let (whole, table) = (
+        hqtst_rate(&whole, &path, 16).unwrap(),
+        hqtst_rate(&table, &path, 16).unwrap(),
+    );
+    assert!(whole.free_molecule && !table.free_molecule);
+    assert_eq!(table.free_motions, Default::default());
+    assert_eq!(whole.log_rate_over_reactant, table.log_rate_over_reactant);
+}
+
+/// A linear molecule has no turn about its axis.
+#[test]
+fn a_linear_molecule_has_five_free_motions() {
+    struct Pair {
+        wall: f64,
+    }
+    impl PointSurface for Pair {
+        fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+            let d = [0, 1, 2].map(|k| x[3 + k] - x[k]);
+            let bond = d.iter().map(|d| d * d).sum::<f64>().sqrt();
+            let (height, slope) = (1.0 / (bond - 2.0).cosh().powi(2), (bond - 2.0).tanh());
+            let mut g = Array1::zeros(6);
+            let mut energy = height;
+            for k in 0..3 {
+                g[3 + k] = -2.0 * height * slope * d[k] / bond;
+                g[k] = -g[3 + k];
+            }
+            for i in [2, 5] {
+                energy += 0.5 * self.wall * x[i] * x[i];
+                g[i] += self.wall * x[i];
+            }
+            Ok((energy, g))
+        }
+    }
+    let end = 0.9 * 2.0_f64.acosh();
+    let seed = Array2::from_shape_fn((9, 6), |(i, k)| match k {
+        3 => 2.0 + end * (i as f64 / 4.0 - 1.0),
+        _ => 0.0,
+    });
+    let masses = Masses::coordinates(ndarray::array![4.0, 4.0, 4.0, 1.0, 1.0, 1.0].view()).unwrap();
+    for (wall, count, text) in [
+        (
+            0.0,
+            5,
+            "moves along any axis and turns about (0.00, 1.00, 0.00) and (0.00, 0.00, 1.00)",
+        ),
+        (
+            0.1,
+            3,
+            "moves along (1.00, 0.00, 0.00) and (0.00, 1.00, 0.00) and turns about (0.00, 0.00, 1.00)",
+        ),
+    ] {
+        let config = LinebConfig::new(1e-2, 1e-2).with_endpoint_convergence(true);
+        let mut session = LinebSession::new(config, masses.clone(), seed.clone(), 0.25).unwrap();
+        let report = session.run(&Pair { wall }, 5000).unwrap();
+        assert_eq!(report.status, LinebStatus::Converged);
+        let path = session.path(&Pair { wall }).unwrap();
+        let rate = hqtst_rate(&Pair { wall }, &path, 8).unwrap();
+        assert_eq!(rate.free_motions.count, count);
+        assert_eq!(rate.free_molecule, count == 5);
+        assert_eq!(rate.free_motions.to_string(), text);
+    }
 }
 
 /// Measuring a path whose unrefined endpoints still sit strictly above `E`
@@ -1315,4 +1571,1155 @@ fn multipass_gpridge_oie_active_learning_and_curvature_work_against_libgpridge()
     let trace_vars = model.hessian_trace_variance(seed.view(), &eyes).unwrap();
     assert_eq!(trace_vars.len(), n_images);
     assert!(trace_vars.iter().all(|&v| v.is_finite() && v >= 0.0));
+}
+
+/// `sech^2(x)` with a constant error in its force.
+struct Tilted(f64);
+
+impl PointSurface for Tilted {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let height = x[0].cosh().powi(-2);
+        let slope = -2.0 * height * x[0].tanh();
+        Ok((height, Array1::from_elem(1, slope + self.0)))
+    }
+}
+
+/// The dynamics follows the forces alone. With an error of one sign it turns
+/// before the end of the path, with one of the other sign it arrives too fast.
+#[test]
+fn errors_of_the_forces_do_not_stop_the_half_period_dynamics() {
+    let turn = 2.0_f64.acosh();
+    let path = |error, stretch: f64| {
+        let images =
+            Array2::from_shape_fn((17, 1), |(i, _)| stretch * turn * (i as f64 / 8.0 - 1.0));
+        let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
+        LinebSession::new(LinebConfig::new(1e-6, 1e-6), masses, images, 0.25)
+            .unwrap()
+            .path(&Tilted(error))
+    };
+    let exact = path(0.0, 1.0).unwrap();
+    for error in [1e-6, 1e-4, 1e-2] {
+        for sign in [1.0, -1.0] {
+            let found = path(sign * error, 1.0).unwrap();
+            assert!((found.action - exact.action).abs() < 1e-6);
+            let change = found.half_period_dynamics - exact.half_period;
+            assert!(change.abs() < 1e-3 + 20.0 * error, "{error}: {change}");
+        }
+    }
+    // Images that begin above the turning point enter with a velocity.
+    for (error, stretch) in [(0.3, 1.0), (-0.3, 1.0), (0.9, 0.99), (-0.9, 0.99)] {
+        let refused = path(error, stretch).unwrap_err().to_string();
+        assert!(
+            refused.contains("not the gradient") || refused.contains("into the barrier"),
+            "{error}: {refused}"
+        );
+    }
+}
+
+/// `sech^2` with a width of 1 on the left and 8 on the right.
+struct SteepSide;
+
+impl PointSurface for SteepSide {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let width = if x[0] < 0.0 { 1.0 } else { 8.0 };
+        let height = (x[0] / width).cosh().powi(-2);
+        let slope = -2.0 * height * (x[0] / width).tanh() / width;
+        Ok((height, Array1::from_elem(1, slope)))
+    }
+}
+
+/// The images are much further apart than the steep side is wide. A step from
+/// their distance jumped over that side: the time was 4.3 times the half period
+/// with one Simpson pair per chord, or the motion turned back.
+#[test]
+fn the_half_period_dynamics_resolves_a_steep_side_between_images() {
+    for energy in [0.003, 0.01, 0.03_f64] {
+        let turn = energy.recip().sqrt().acosh();
+        let exact = 4.5 * std::f64::consts::PI / (2.0 * energy).sqrt();
+        for images in [7, 9, 13] {
+            for pairs in [1, 2, 4] {
+                let seed = Array2::from_shape_fn((images, 1), |(i, _)| {
+                    turn * (9.0 * i as f64 / (images - 1) as f64 - 1.0)
+                });
+                let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
+                let config = LinebConfig::new(1e-6, 1e-6).with_quadrature_pairs(pairs);
+                let case = format!("{energy}, {images} images, {pairs} pairs");
+                let path = LinebSession::new(config, masses, seed, energy)
+                    .unwrap()
+                    .path(&SteepSide)
+                    .unwrap_or_else(|refused| panic!("{case}: {refused}"));
+                let error = path.half_period_dynamics / exact - 1.0;
+                assert!(error.abs() < 0.015, "{case}: off by {error}");
+            }
+        }
+    }
+}
+
+/// `sech^2` whose force has an error of up to 1 % of the barrier per length. It
+/// is constant over a millionth of the length and random from one to the next.
+struct RoughForce(u64);
+
+impl PointSurface for RoughForce {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let mut bits = (x[0] * 1e6).floor() as i64 as u64 ^ self.0;
+        for factor in [0xbf58_476d_1ce4_e5b9, 0x94d0_49bb_1331_11eb] {
+            bits = (bits ^ (bits >> 30)).wrapping_mul(factor);
+        }
+        let error = 0.02 * ((bits >> 11) as f64 / (1u64 << 53) as f64 - 0.5);
+        let height = x[0].cosh().powi(-2);
+        Ok((
+            height,
+            Array1::from_elem(1, error - 2.0 * height * x[0].tanh()),
+        ))
+    }
+}
+
+/// Shorter steps resolve the noise and not the barrier, and their number has no
+/// bound: some of these paths took between 10^5 and 10^7 evaluations.
+#[test]
+fn noise_in_the_forces_does_not_multiply_the_half_period_dynamics() {
+    let energy = 0.01_f64;
+    let turn = energy.recip().sqrt().acosh();
+    for seed in 0..12 {
+        let images = Array2::from_shape_fn((17, 1), |(i, _)| turn * (i as f64 / 8.0 - 1.0));
+        let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
+        let path = LinebSession::new(LinebConfig::new(1e-6, 1e-6), masses, images, energy)
+            .unwrap()
+            .path(&RoughForce(seed))
+            .unwrap_or_else(|refused| panic!("{seed}: {refused}"));
+        let error = path.half_period_dynamics / path.half_period - 1.0;
+        assert!(error.abs() < 0.3, "{seed}: off by {error}");
+        let calls = path.calls.dynamics;
+        assert!(calls < 20_000, "{seed}: {calls} evaluations");
+    }
+}
+
+/// Smooth asymmetric barrier `(w + 1)^2 / (w e^-x + e^(x / w))^2`, of height 1
+/// at `x = 0`, width 1 on the left and `w` on the right.
+struct SmoothSteepSide(f64);
+
+impl PointSurface for SmoothSteepSide {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let w = self.0;
+        let left = (-x[0]).exp();
+        let right = (x[0] / w).exp();
+        let denom = w * left + right;
+        let height = (w + 1.0).powi(2) / (denom * denom);
+        let slope = -2.0 * height * (-w * left + right / w) / denom;
+        Ok((height, Array1::from_elem(1, slope)))
+    }
+}
+
+/// A coarse motion that turns back on a steep side after a few trials has no
+/// finite half period yet and must not cap the refinement that resolves it.
+#[test]
+fn a_smooth_steep_barrier_that_turns_back_coarsely_is_not_cut_off() {
+    let turning = |surface: &SmoothSteepSide, energy: f64, mut lo: f64, mut hi: f64| {
+        let v = |x: f64| surface.eval(Array1::from_elem(1, x).view()).unwrap().0 - energy;
+        let sign = v(lo) > 0.0;
+        for _ in 0..80 {
+            let mid = 0.5 * (lo + hi);
+            if (v(mid) > 0.0) == sign {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        0.5 * (lo + hi)
+    };
+    for (width, energy, images, pairs) in [(8.0, 0.01, 9, 2), (15.0, 0.03, 7, 2), (40.0, 0.1, 7, 2)]
+    {
+        let surface = SmoothSteepSide(width);
+        let left = turning(&surface, energy, -30.0, 0.0);
+        let right = turning(&surface, energy, 0.0, 30.0 * width);
+        let seed = Array2::from_shape_fn((images, 1), |(i, _)| {
+            left + (right - left) * i as f64 / (images - 1) as f64
+        });
+        let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
+        let config = LinebConfig::new(1e-6, 1e-6).with_quadrature_pairs(pairs);
+        let path = LinebSession::new(config, masses, seed, energy)
+            .unwrap()
+            .path(&surface)
+            .unwrap_or_else(|refused| panic!("w={width}, E={energy}, p={pairs}: {refused}"));
+        let error = path.half_period_dynamics / path.half_period - 1.0;
+        assert!(error.abs() < 0.015, "w={width}, E={energy}: off by {error}");
+    }
+}
+
+/// A surface that stalls during a finer half-period motion must return that
+/// stall rather than fall back to the coarser time.
+#[test]
+fn a_stalled_surface_during_refinement_is_not_swallowed() {
+    struct StallingTilted {
+        calls: AtomicUsize,
+        stall_at: usize,
+    }
+
+    impl PointSurface for StallingTilted {
+        fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+            if self.calls.fetch_add(1, Ordering::Relaxed) >= self.stall_at {
+                return Err(SaddleError::Stalled("surface stalled".into()));
+            }
+            Tilted(0.02).eval(x)
+        }
+    }
+
+    let turn = 2.0_f64.acosh();
+    let images = Array2::from_shape_fn((17, 1), |(i, _)| turn * (i as f64 / 8.0 - 1.0));
+    let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
+    let full = LinebSession::new(
+        LinebConfig::new(1e-6, 1e-6),
+        masses.clone(),
+        images.clone(),
+        0.25,
+    )
+    .unwrap()
+    .path(&Tilted(0.02))
+    .unwrap();
+    let stall = StallingTilted {
+        calls: AtomicUsize::new(0),
+        stall_at: full.calls.quadrature() + full.calls.dynamics / 2,
+    };
+    let error = LinebSession::new(LinebConfig::new(1e-6, 1e-6), masses, images, 0.25)
+        .unwrap()
+        .path(&stall)
+        .unwrap_err();
+    assert!(
+        matches!(error, SaddleError::Stalled(ref message) if message == "surface stalled"),
+        "expected surface stall, got {error:?}"
+    );
+}
+
+/// Two humps of `sech^2(2 (x ± 1))` of the height 0.75, with a constant error
+/// in their force. At `E = 0.05` the dip between them is 0.056 above `E`.
+struct Humps(f64);
+
+impl PointSurface for Humps {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let hump = |centre: f64| (2.0 * (x[0] - centre)).cosh().powi(-2);
+        let slope = |centre: f64| -4.0 * hump(centre) * (2.0 * (x[0] - centre)).tanh();
+        let energy = 0.75 * (hump(-1.0) + hump(1.0));
+        Ok((
+            energy,
+            Array1::from_elem(1, 0.75 * (slope(-1.0) + slope(1.0)) + self.0),
+        ))
+    }
+}
+
+/// A motion that turns back at the dip has crossed half the path, and its time
+/// is half the half period.
+#[test]
+fn a_half_period_dynamics_that_turns_back_inside_the_path_is_an_error() {
+    let path = |error| {
+        let images = Array2::from_shape_fn((33, 1), |(i, _)| 4.0 * i as f64 / 32.0 - 2.0);
+        let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
+        LinebSession::new(LinebConfig::new(1e-6, 1e-6), masses, images, 0.05)
+            .unwrap()
+            .path(&Humps(error))
+    };
+    let exact = path(0.0).unwrap();
+    assert!((exact.half_period_dynamics / exact.half_period - 1.0).abs() < 1e-3);
+    let refused = path(-0.05).unwrap_err().to_string();
+    assert!(refused.contains("turns back"), "{refused}");
+}
+
+/// `sech^2(θ)` of the angle `θ = atan2(x, y)`, with `error` added to `dV/dθ`.
+struct Bent(f64);
+
+impl PointSurface for Bent {
+    fn eval(&self, q: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let angle = q[0].atan2(q[1]);
+        let height = angle.cosh().powi(-2);
+        let along = -2.0 * height * angle.tanh() + self.0;
+        let radius = q[0] * q[0] + q[1] * q[1];
+        let gradient = Array1::from_vec(vec![along * q[1] / radius, -along * q[0] / radius]);
+        Ok((height, gradient))
+    }
+}
+
+/// On three images of a circle the spline moves at 0.79 of its parameter at the
+/// top of the barrier. Measured in that parameter the barrier looked 1.6 times
+/// as high, and a work of the forces off by 0.66 on a barrier of 1.09 passed.
+#[test]
+fn the_force_drift_of_the_half_period_dynamics_is_measured_in_energy() {
+    let path = |error| {
+        let turn = 2.0_f64.acosh();
+        let images = ndarray::array![
+            [-turn.sin(), turn.cos()],
+            [0.0, 1.0],
+            [turn.sin(), turn.cos()]
+        ];
+        let masses = Masses::coordinates(Array1::ones(2).view()).unwrap();
+        let config = LinebConfig::new(1e-6, 1e-6);
+        LinebSession::new(config, masses, images, 0.25)
+            .unwrap()
+            .path(&Bent(error))
+    };
+    let exact = path(0.0).unwrap();
+    assert!((exact.half_period_dynamics / exact.half_period - 1.0).abs() < 1e-3);
+    let refused = path(0.25).unwrap_err().to_string();
+    assert!(refused.contains("not the gradient"), "{refused}");
+}
+
+/// Images that end 0.6 above `E` enter and leave with a velocity, so forces
+/// that do too little work arrive with too little energy instead of turning.
+#[test]
+fn forces_that_do_too_little_work_are_an_error_of_the_half_period_dynamics() {
+    let path = |error| {
+        let images = Array2::from_shape_fn((17, 1), |(i, _)| 0.4135 * (i as f64 / 8.0 - 1.0));
+        let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
+        LinebSession::new(LinebConfig::new(1e-6, 1e-6), masses, images, 0.25)
+            .unwrap()
+            .path(&Tilted(error))
+    };
+    assert!(path(-0.2).is_ok());
+    for error in [-0.5, -0.7] {
+        let refused = path(error).unwrap_err().to_string();
+        assert!(refused.contains("not the gradient"), "{error}: {refused}");
+    }
+}
+
+/// An Eckart barrier across two harmonic modes, for lengths, masses and
+/// energies in units of its own.
+#[cfg(feature = "lineb-interpolated-hessian")]
+struct Channel;
+
+#[cfg(feature = "lineb-interpolated-hessian")]
+impl PointSurface for Channel {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let s = 1.0 / x[0].cosh();
+        let gradient = vec![-2.0 * s * s * x[0].tanh(), 2.0 * x[1], 4.0 * x[2]];
+        Ok((s * s + x[1] * x[1] + 2.0 * x[2] * x[2], gradient.into()))
+    }
+}
+
+/// A unit of time enters through the mass and `hbar` alone. The rate per that
+/// unit changes by it, and nothing else does.
+#[cfg(feature = "lineb-interpolated-hessian")]
+#[test]
+fn rates_do_not_depend_on_the_unit_of_time() {
+    let turn = 2.0_f64.acosh();
+    let rates = |unit: f64| {
+        let masses = Masses::coordinates(Array1::from_elem(3, unit * unit).view()).unwrap();
+        let mut seed = Array2::zeros((9, 3));
+        for i in 0..9 {
+            seed[(i, 0)] = turn * (i as f64 / 8.0 - 0.5);
+        }
+        let config = LinebConfig::new(1e-7, 1e-7)
+            .with_spring(0.1 / unit)
+            .with_endpoint_scale(0.2 / unit)
+            .with_time_step(0.1 * unit.sqrt())
+            .with_max_move(0.2 * unit)
+            .with_hbar(unit);
+        let mut session = LinebSession::from_seed(&Channel, config, masses, seed, 0.25).unwrap();
+        let report = session.run(&Channel, 5000).unwrap();
+        assert_eq!(report.status, LinebStatus::Converged);
+        let path = session.path(&Channel).unwrap();
+        [
+            hqtst_rate(&Channel, &path, 32).unwrap(),
+            hqtst_rate_interpolated_hessian(&Channel, &path, 32).unwrap(),
+        ]
+        .map(|rate| (rate.log_rate_over_reactant + unit.ln(), rate.negative_modes))
+    };
+    let expected = rates(1.0);
+    for unit in [1e-15, 1e-7, 1e7] {
+        for (rate, expected) in rates(unit).into_iter().zip(expected) {
+            assert_eq!(rate.1, 1, "unit {unit}");
+            let error = (rate.0 - expected.0).abs();
+            assert!(error < 1e-6, "unit {unit}: {} {}", rate.0, expected.0);
+        }
+    }
+}
+
+/// `sech^2(x)` with its forces multiplied by a factor and off by a constant.
+struct Scaled(f64, f64);
+
+impl PointSurface for Scaled {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let height = x[0].cosh().powi(-2);
+        let slope = -2.0 * height * x[0].tanh();
+        Ok((height, Array1::from_elem(1, self.0 * slope + self.1)))
+    }
+}
+
+/// The factors are the wrong sign and the units eV/angstrom, eV/bohr,
+/// hartree/angstrom and the reverse of the last two. None of them moves the
+/// action much, and all of them give a wrong rate.
+#[test]
+fn forces_in_wrong_units_are_an_error() {
+    let turn = 2.0_f64.acosh();
+    let path = |clock, images: usize, factor, offset| {
+        let seed = Array2::from_shape_fn((images, 1), |(i, _)| {
+            turn * (2.0 * i as f64 / (images - 1) as f64 - 1.0)
+        });
+        let config = LinebConfig::new(1e-6, 1e-6).with_interpolated_force_clock(clock);
+        let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
+        LinebSession::new(config, masses, seed, 0.25)
+            .unwrap()
+            .path(&Scaled(factor, offset))
+    };
+    for clock in [false, true] {
+        for factor in [-1.0, 51.422, 27.211, 1.8897, 0.52918, 0.036749] {
+            for images in [5, 17] {
+                let refused = path(clock, images, factor, 0.0).unwrap_err().to_string();
+                assert!(
+                    refused.contains("do not match the energies"),
+                    "{factor}: {refused}"
+                );
+            }
+        }
+        for images in [3, 4, 5, 17] {
+            assert!(path(clock, images, 1.0, 0.0).is_ok(), "{images} images");
+        }
+        assert!(path(clock, 17, 0.9, 0.0).is_ok());
+    }
+    // A constant error does work, but it is no factor.
+    assert!(path(true, 17, 1.0, 0.1).is_ok());
+}
+
+/// `sech^2` with widths `left` and `right`, and its forces multiplied by a factor.
+struct Lopsided {
+    factor: f64,
+    left: f64,
+    right: f64,
+}
+
+impl PointSurface for Lopsided {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let width = if x[0] < 0.0 { self.left } else { self.right };
+        let height = (x[0] / width).cosh().powi(-2);
+        let slope = -2.0 * height * (x[0] / width).tanh() / width;
+        Ok((height, Array1::from_elem(1, self.factor * slope)))
+    }
+}
+
+/// Few images do not resolve the steep side of such a barrier. The check of the
+/// forces has to tell that from forces in a wrong unit.
+#[test]
+fn a_coarse_band_does_not_make_right_forces_wrong() {
+    let path = |factor, images: usize, pairs, energy: f64| {
+        let turn = energy.recip().sqrt().acosh();
+        let seed = Array2::from_shape_fn((images, 1), |(i, _)| {
+            turn * (16.0 * i as f64 / (images - 1) as f64 - 1.0)
+        });
+        let config = LinebConfig::new(1e-6, 1e-6).with_quadrature_pairs(pairs);
+        let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
+        LinebSession::new(config, masses, seed, energy)
+            .unwrap()
+            .path(&Lopsided {
+                factor,
+                left: 1.0,
+                right: 15.0,
+            })
+            .map_err(|refused| refused.to_string())
+    };
+    let blames = |refused: &str| refused.contains("do not match the energies");
+    for energy in [0.003, 0.01, 0.03, 0.1, 0.25] {
+        for images in 3..=9 {
+            for pairs in [1, 2, 4] {
+                let case = format!("{energy}, {images} images, {pairs} pairs");
+                if let Err(refused) = path(1.0, images, pairs, energy) {
+                    assert!(!blames(&refused), "{case}: {refused}");
+                }
+                assert!(
+                    path(27.211, images, pairs, energy).is_err_and(|e| blames(&e)),
+                    "{case}"
+                );
+            }
+            assert!(path(1.0, images, 4, energy).is_ok());
+            for factor in [0.52918, 1.8897] {
+                assert!(path(factor, images, 4, energy).is_err_and(|e| blames(&e)));
+            }
+        }
+    }
+}
+
+/// Widths 0.15 and 8. The steep side sits inside one chord. Two coarse
+/// estimates of the scale agree far from 1 there, and the check has to keep
+/// sampling.
+#[test]
+fn a_steep_chord_does_not_settle_before_the_panels_reach_it() {
+    let energy = 0.01_f64;
+    let turn = energy.recip().sqrt().acosh();
+    let path = |factor, images: usize, pairs| {
+        let (left, right) = (-0.15 * turn, 8.0 * turn);
+        let seed = Array2::from_shape_fn((images, 1), |(i, _)| {
+            left + (right - left) * i as f64 / (images - 1) as f64
+        });
+        let config = LinebConfig::new(1e-6, 1e-6).with_quadrature_pairs(pairs);
+        let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
+        LinebSession::new(config, masses, seed, energy)
+            .unwrap()
+            .path(&Lopsided {
+                factor,
+                left: 0.15,
+                right: 8.0,
+            })
+            .map(|path| path.action)
+            .map_err(|refused| refused.to_string())
+    };
+    let blames = |refused: &str| refused.contains("do not match the energies");
+    for images in [3, 4] {
+        for pairs in [1, 4] {
+            let case = format!("{images} images, {pairs} pairs");
+            let right = path(1.0, images, pairs);
+            assert!(right.is_ok(), "{case}: {right:?}");
+            for factor in [-1.0, 27.211] {
+                assert!(
+                    path(factor, images, pairs).is_err_and(|e| blames(&e)),
+                    "{case}, {factor}"
+                );
+            }
+        }
+    }
+}
+
+/// [`Lopsided`] with an error of up to 0.01 in its forces that changes from
+/// point to point.
+struct Rough(Lopsided);
+
+impl PointSurface for Rough {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let Lopsided {
+            factor,
+            left,
+            right,
+        } = self.0;
+        let width = if x[0] < 0.0 { left } else { right };
+        let height = (x[0] / width).cosh().powi(-2);
+        let slope = -2.0 * height * (x[0] / width).tanh() / width;
+        let mut bits = x[0].to_bits().wrapping_add(0x9e37_79b9_7f4a_7c15);
+        bits = (bits ^ (bits >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        bits = (bits ^ (bits >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        let error = 0.02 * ((bits ^ (bits >> 31)) as f64 / u64::MAX as f64 - 0.5);
+        Ok((height, Array1::from_elem(1, factor * (slope + error))))
+    }
+}
+
+/// An error of the forces can make the steps of the scale shrink by chance
+/// while the panels still miss the steep side. Neither right forces nor forces
+/// in a wrong unit may be judged from there.
+#[test]
+fn noisy_forces_on_a_steep_chord_are_judged_once_the_panels_reach_it() {
+    let energy = 0.01_f64;
+    let turn = energy.recip().sqrt().acosh();
+    let path = |factor, images: usize, pairs| {
+        let (left, right) = (-0.2 * turn, 15.0 * turn);
+        let seed = Array2::from_shape_fn((images, 1), |(i, _)| {
+            left + (right - left) * i as f64 / (images - 1) as f64
+        });
+        let config = LinebConfig::new(1e-6, 1e-6).with_quadrature_pairs(pairs);
+        let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
+        LinebSession::new(config, masses, seed, energy)
+            .unwrap()
+            .path(&Rough(Lopsided {
+                factor,
+                left: 0.2,
+                right: 15.0,
+            }))
+            .map(|path| path.action)
+            .map_err(|refused| refused.to_string())
+    };
+    let blames = |refused: &str| refused.contains("do not match the energies");
+    for images in [3, 5, 9] {
+        for pairs in [1, 4] {
+            let case = format!("{images} images, {pairs} pairs");
+            if let Err(refused) = path(1.0, images, pairs) {
+                assert!(!blames(&refused), "{case}: {refused}");
+            }
+            for factor in [0.52918, 1.8897, 27.211] {
+                assert!(
+                    path(factor, images, pairs).is_err_and(|e| blames(&e)),
+                    "{case}, {factor}"
+                );
+            }
+        }
+    }
+}
+
+/// Forces 18 percent away from the gradient are inside the limit. A factor of
+/// 1.25 on the same coarse band is not.
+#[test]
+fn a_force_error_inside_the_limit_stays_inside_on_a_coarse_band() {
+    let path = |factor| {
+        let energy = 0.003_f64;
+        let images = 3;
+        let turn = energy.recip().sqrt().acosh();
+        let seed = Array2::from_shape_fn((images, 1), |(i, _)| {
+            turn * (16.0 * i as f64 / (images - 1) as f64 - 1.0)
+        });
+        let config = LinebConfig::new(1e-6, 1e-6).with_quadrature_pairs(1);
+        let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
+        LinebSession::new(config, masses, seed, energy)
+            .unwrap()
+            .path(&Lopsided {
+                factor,
+                left: 1.0,
+                right: 15.0,
+            })
+            .map(|path| path.action)
+            .map_err(|refused| refused.to_string())
+    };
+    for factor in [1.0, 1.18] {
+        assert!(path(factor).is_ok(), "{factor}: {:?}", path(factor));
+    }
+    let refused = path(1.25).expect_err("a factor of 1.25 is outside the limit");
+    assert!(
+        refused.contains("do not match the energies") && refused.contains("1.2500"),
+        "{refused}"
+    );
+}
+
+/// A spike narrower than the finest panel is not a measured scale. Right forces
+/// stay right when the panels cannot resolve it.
+#[test]
+fn an_unresolved_spike_does_not_make_right_forces_wrong() {
+    let energy = 0.01_f64;
+    let turn = energy.recip().sqrt().acosh();
+    let seed = Array2::from_shape_fn((3, 1), |(i, _)| match i {
+        0 => -0.05 * turn,
+        1 => 20.0 * turn,
+        _ => 40.0 * turn,
+    });
+    let config = LinebConfig::new(1e-6, 1e-6).with_quadrature_pairs(1);
+    let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
+    let result = LinebSession::new(config, masses, seed, energy)
+        .unwrap()
+        .path(&Lopsided {
+            factor: 1.0,
+            left: 0.05,
+            right: 40.0,
+        })
+        .map(|path| path.action)
+        .map_err(|refused| refused.to_string());
+    if let Err(refused) = result {
+        assert!(!refused.contains("do not match the energies"), "{refused}");
+    }
+}
+
+/// Until the panels reach a side this steep, each halving moves the scale the
+/// same way, and that creep can end far from 1 after 512 panels. One case
+/// reaches the peak one halving before the end, and the last three have an
+/// error in their forces.
+#[test]
+fn a_creeping_scale_does_not_make_right_forces_wrong() {
+    let cases = [
+        (0.003, 0.01, 15.0, 3, false),
+        (0.01, 0.01, 15.0, 3, false),
+        (0.1, 0.01, 15.0, 4, false),
+        (0.005, 0.02, 10.0, 3, false),
+        (0.003, 0.005, 8.0, 3, true),
+        (0.01, 0.01, 15.0, 3, true),
+        (0.005, 0.005, 15.0, 4, true),
+    ];
+    for (energy, left, right, images, rough) in cases {
+        let turn = f64::acosh(1.0 / f64::sqrt(energy));
+        let seed = Array2::from_shape_fn((images, 1), |(i, _)| {
+            -left * turn + (left + right) * turn * i as f64 / (images - 1) as f64
+        });
+        let config = LinebConfig::new(1e-6, 1e-6).with_quadrature_pairs(1);
+        let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
+        let session = LinebSession::new(config, masses, seed, energy).unwrap();
+        let surface = Lopsided {
+            factor: 1.0,
+            left,
+            right,
+        };
+        let result = if rough {
+            session.path(&Rough(surface)).map(|_| ())
+        } else {
+            session.path(&surface).map(|_| ())
+        };
+        if let Err(refused) = result {
+            let refused = refused.to_string();
+            assert!(
+                !refused.contains("do not match the energies"),
+                "{energy}, {left} and {right}, {images} images, {rough}: {refused}"
+            );
+        }
+    }
+}
+
+/// One Simpson pair for each chord is enough to see a wrong unit of length.
+#[test]
+fn one_quadrature_pair_shows_forces_in_wrong_units() {
+    let turn = 2.0_f64.acosh();
+    for factor in [0.52918, 1.8897] {
+        for images in [5, 9, 17] {
+            let seed = Array2::from_shape_fn((images, 1), |(i, _)| {
+                turn * (2.0 * i as f64 / (images - 1) as f64 - 1.0)
+            });
+            let config = LinebConfig::new(1e-6, 1e-6).with_quadrature_pairs(1);
+            let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
+            let refused = LinebSession::new(config, masses, seed, 0.25)
+                .unwrap()
+                .path(&Scaled(factor, 0.0))
+                .map(|path| path.action)
+                .map_err(|refused| refused.to_string());
+            assert!(
+                refused
+                    .as_ref()
+                    .is_err_and(|e| e.contains("do not match the energies")),
+                "{factor}, {images} images: {refused:?}"
+            );
+        }
+    }
+}
+
+fn reported_force_scale(message: &str) -> f64 {
+    message
+        .split("is ")
+        .nth(1)
+        .and_then(|tail| tail.split(" times").next())
+        .unwrap_or(message)
+        .parse()
+        .unwrap_or_else(|_| panic!("no force scale in {message}"))
+}
+
+/// Widths 0.2 and 15. While the steep side is still missed, each halving
+/// changes the scale by about half, and that half-step sits inside the
+/// tolerance once the estimate is far from 1. Right forces must not be
+/// refused from that crawl, and a unit error must come back near the factor.
+#[test]
+fn a_half_resolved_steep_side_does_not_settle_on_the_wrong_scale() {
+    let energy = 0.01_f64;
+    let turn = energy.recip().sqrt().acosh();
+    let left = 0.2;
+    let right = 15.0;
+    let path = |factor, images: usize| {
+        let seed = Array2::from_shape_fn((images, 1), |(i, _)| {
+            -left * turn + (left + right) * turn * i as f64 / (images - 1) as f64
+        });
+        let config = LinebConfig::new(1e-6, 1e-6).with_quadrature_pairs(4);
+        let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
+        LinebSession::new(config, masses, seed, energy)
+            .unwrap()
+            .path(&Lopsided {
+                factor,
+                left,
+                right,
+            })
+            .map(|_| ())
+            .map_err(|refused| refused.to_string())
+    };
+    let blames = |refused: &str| refused.contains("do not match the energies");
+    for images in [3, 5, 9] {
+        if let Err(refused) = path(1.0, images) {
+            assert!(!blames(&refused), "{images} images: {refused}");
+        }
+        for factor in [0.52918, 27.211] {
+            let refused = path(factor, images).expect_err(&format!("{factor}, {images} images"));
+            assert!(blames(&refused), "{factor}, {images} images: {refused}");
+            let scale = reported_force_scale(&refused);
+            assert!(
+                (scale - factor).abs() <= 0.02 * factor.abs(),
+                "{factor}, {images} images reported {scale}"
+            );
+        }
+    }
+    let refused = path(1.8897, 5).expect_err("1.8897, 5 images");
+    let scale = reported_force_scale(&refused);
+    assert!(
+        (scale - 1.8897).abs() <= 0.02 * 1.8897,
+        "1.8897, 5 images reported {scale}"
+    );
+}
+
+/// A difference of gradients over a step that the coordinates cannot resolve
+/// is zero, or noise.
+#[cfg(feature = "lineb-interpolated-hessian")]
+#[test]
+fn a_hessian_step_lost_in_rounding_is_an_error() {
+    use rginstanton::{
+        WardStencil, cartesian_image_hessian, hqtst_rate_interpolated_hessian_supports,
+        hqtst_rate_interpolated_hessian_with_step, hqtst_rate_ward_interpolated_hessian_supports,
+        ward_cartesian_hessian_with_symmetry,
+    };
+
+    /// An Eckart barrier across two harmonic modes, 4 from the origin.
+    struct Away;
+    impl PointSurface for Away {
+        fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+            let s = 1.0 / (x[0] - 4.0).cosh();
+            let gradient = vec![-2.0 * s * s * (x[0] - 4.0).tanh(), 2.0 * x[1], 4.0 * x[2]];
+            Ok((s * s + x[1] * x[1] + 2.0 * x[2] * x[2], gradient.into()))
+        }
+    }
+
+    let turn = 2.0_f64.acosh();
+    let masses = Masses::coordinates(Array1::from_elem(3, 1.0).view()).unwrap();
+    let mut seed = Array2::zeros((9, 3));
+    for i in 0..9 {
+        seed[(i, 0)] = 4.0 + turn * (i as f64 / 8.0 - 0.5);
+    }
+    let config = LinebConfig::new(1e-7, 1e-7);
+    let mut session = LinebSession::from_seed(&Away, config, masses.clone(), seed, 0.25).unwrap();
+    session.run(&Away, 5000).unwrap();
+    let path = session.path(&Away).unwrap();
+
+    let image = path.cartesian.row(0);
+    let all: Vec<_> = (0..9).collect();
+    let rates = |step| {
+        [
+            hqtst_rate_interpolated_hessian_with_step(&Away, &path, 32, step),
+            hqtst_rate_interpolated_hessian_supports(&Away, &path, 32, &all, Some(step), false)
+                .map(|(rate, _)| rate),
+            hqtst_rate_ward_interpolated_hessian_supports(
+                &Away,
+                &path,
+                32,
+                &all,
+                None,
+                Some(step),
+                WardStencil::Central,
+                false,
+            )
+            .map(|(rate, _)| rate),
+        ]
+    };
+    let expected = rates(1e-4)[0].as_ref().unwrap().log_rate_over_reactant;
+    for rate in rates(6e-11) {
+        assert!((rate.unwrap().log_rate_over_reactant - expected).abs() < 1e-3);
+    }
+    for step in [1e-11, 1e-15, 1e-17, 1e-300] {
+        let ward = ward_cartesian_hessian_with_symmetry(
+            &Away,
+            &masses,
+            image,
+            None,
+            step,
+            WardStencil::FivePointD5,
+            false,
+        );
+        let errors = rates(step)
+            .into_iter()
+            .map(|rate| rate.unwrap_err())
+            .chain([cartesian_image_hessian(&Away, image, step).unwrap_err()])
+            .chain([ward.unwrap_err()]);
+        for error in errors {
+            let text = error.to_string();
+            assert!(
+                text.contains(&format!("the step {step:e} of a Hessian")),
+                "{text}"
+            );
+        }
+    }
+}
+
+/// Two atoms at a distance of 2 whose bond stretches by `s`, the coordinate of
+/// a barrier. `field` holds the first atom at the origin of a fixed surface.
+struct Stretch {
+    field: f64,
+    noise: f64,
+    calls: std::sync::atomic::AtomicU64,
+}
+
+impl Stretch {
+    fn new(field: f64, noise: f64) -> Self {
+        Self {
+            field,
+            noise,
+            calls: Default::default(),
+        }
+    }
+
+    fn seed() -> Array2<f64> {
+        let turn = 2.0_f64.acosh();
+        Array2::from_shape_fn((9, 6), |(i, k)| match k {
+            3 => 2.0 + 0.9 * turn * (i as f64 / 4.0 - 1.0),
+            _ => 0.0,
+        })
+    }
+}
+
+impl PointSurface for Stretch {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let d: Vec<f64> = (0..3).map(|k| x[3 + k] - x[k]).collect();
+        let bond = d.iter().map(|v| v * v).sum::<f64>().sqrt();
+        let height = 1.0 / (bond - 2.0).cosh();
+        let slope = -2.0 * height * height * (bond - 2.0).tanh();
+        let held: f64 = (0..3).map(|k| x[k] * x[k]).sum();
+        let call = self
+            .calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let gradient = Array1::from_shape_fn(6, |i| {
+            let pair = slope * d[i % 3] / bond;
+            let error = self.noise * ((7 * call + 1) as f64 * (i + 1) as f64).sin();
+            error
+                + if i < 3 {
+                    self.field * x[i] - pair
+                } else {
+                    pair
+                }
+        });
+        Ok((height * height + 0.5 * self.field * held, gradient))
+    }
+}
+
+/// The alignment of a molecule drops the net force and torque, which are real
+/// on a surface that is fixed in space, also when they vanish on the seed.
+#[test]
+fn a_molecule_on_a_fixed_surface_is_refused() {
+    let config = || LinebConfig::new(1e-2, 1e-2).with_endpoint_convergence(true);
+    let free = Masses::molecule(&[4.0, 1.0]).unwrap();
+    for masses in [free.clone(), free.with_adjacent_alignment(false)] {
+        let session =
+            |masses: Masses| LinebSession::new(config(), masses, Stretch::seed(), 0.25).unwrap();
+        for field in [0.1, 1.0] {
+            let surface = Stretch::new(field, 0.0);
+            for error in [
+                session(masses.clone()).step(&surface).unwrap_err(),
+                session(masses.clone()).path(&surface).unwrap_err(),
+            ] {
+                let text = error.to_string();
+                assert!(text.contains("molecular=False"), "{text}");
+            }
+        }
+        let run = |noise| {
+            let surface = Stretch::new(0.0, noise);
+            let mut session = session(masses.clone());
+            let report = session.run(&surface, 2000).unwrap();
+            assert_eq!(report.status, LinebStatus::Converged);
+            report.action
+        };
+        // The net forces are errors here, a hundredth of the largest force.
+        assert!((run(0.005) - run(0.0)).abs() < 0.02);
+        // Coordinates without alignment take the fixed surface.
+        let coordinates =
+            Masses::coordinates(Array1::from(vec![4.0, 4.0, 4.0, 1.0, 1.0, 1.0]).view()).unwrap();
+        assert!(session(coordinates).step(&Stretch::new(1.0, 0.0)).is_ok());
+    }
+}
+
+#[cfg(feature = "lineb-interpolated-hessian")]
+#[test]
+fn too_many_beads_are_refused_before_a_surface_call() {
+    use rginstanton::{
+        MAX_BEADS, WardStencil, hqtst_rate_from_support_hessians,
+        hqtst_rate_interpolated_hessian_supports, hqtst_rate_ward_interpolated_hessian_supports,
+    };
+    struct Counting(AtomicUsize);
+    impl PointSurface for Counting {
+        fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Eckart.eval(x)
+        }
+    }
+    let path = eckart_path();
+    let surface = Counting(AtomicUsize::new(0));
+    let beads = MAX_BEADS + 1;
+    let ends = [0, path.cartesian.nrows() - 1];
+    let blocks = vec![Array2::zeros((1, 1)); 2];
+    let refusals = [
+        hqtst_rate(&surface, &path, beads).unwrap_err(),
+        hqtst_rate_interpolated_hessian(&surface, &path, beads).unwrap_err(),
+        hqtst_rate_from_support_hessians(&surface, &path, beads, &ends, &blocks).unwrap_err(),
+        hqtst_rate_interpolated_hessian_supports(&surface, &path, beads, &ends, None, false)
+            .unwrap_err(),
+        hqtst_rate_ward_interpolated_hessian_supports(
+            &surface,
+            &path,
+            beads,
+            &ends,
+            None,
+            None,
+            WardStencil::Central,
+            false,
+        )
+        .unwrap_err(),
+    ];
+    for refused in refusals {
+        assert!(refused.to_string().contains("65536 beads"), "{refused}");
+    }
+    assert_eq!(surface.0.load(Ordering::Relaxed), 0);
+}
+
+/// [`Eckart`] with normal noise in its energies, drawn anew in each cell of
+/// `cell` or, at zero, at each point.
+struct NoisyEckart {
+    deviation: f64,
+    cell: f64,
+    draw: u64,
+    calls: AtomicUsize,
+}
+
+impl NoisyEckart {
+    fn new(deviation: f64, cell: f64, draw: u64) -> Self {
+        Self {
+            deviation,
+            cell,
+            draw,
+            calls: AtomicUsize::new(0),
+        }
+    }
+
+    fn noise(&self, x: f64) -> f64 {
+        let place = if self.cell > 0.0 {
+            (x / self.cell).round()
+        } else {
+            x
+        };
+        let mut state = place.to_bits() ^ self.draw.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let mut uniform = || {
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            ((z ^ (z >> 31)) >> 11) as f64 / (1_u64 << 53) as f64
+        };
+        let sum: f64 = (0..12).map(|_| uniform()).sum();
+        self.deviation * (sum - 6.0)
+    }
+
+    /// The path at `E = 1/4` with an `opt_tol` of `tolerance`.
+    fn path(&self, tolerance: f64) -> Result<rginstanton::LinebPath, SaddleError> {
+        let end = 0.5 * 2.0_f64.acosh();
+        let images = Array2::from_shape_fn((9, 1), |(i, _)| end * (i as f64 / 4.0 - 1.0));
+        let masses = Masses::coordinates(Array1::ones(1).view())?;
+        let config = LinebConfig::new(tolerance, tolerance);
+        let mut session = LinebSession::new(config, masses, images, 0.25)?;
+        let report = session.run(self, 20_000)?;
+        assert_eq!(report.status, LinebStatus::Converged);
+        session.path(self)
+    }
+}
+
+impl PointSurface for NoisyEckart {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        let (energy, gradient) = Eckart.eval(x)?;
+        Ok((energy + self.noise(x[0]), gradient))
+    }
+}
+
+/// Next to a turning point the noise is all of `V − E`, and a clock that asks
+/// for the usual accuracy there halves its step without end.
+#[test]
+fn noise_in_the_energies_leaves_the_action_and_the_period() {
+    let exact = NoisyEckart::new(0.0, 0.0, 0).path(1e-5).unwrap();
+    assert_eq!(exact.energy_noise, None);
+    for cell in [0.0, 1e-6, 1e-3] {
+        for deviation in [1e-13, 1e-10, 1e-7] {
+            let mut found = 0;
+            for draw in 0..30 {
+                let case = format!("deviation {deviation}, cell {cell}, draw {draw}");
+                let surface = NoisyEckart::new(deviation, cell, draw);
+                let path = surface.path(1e-5).unwrap_or_else(|e| panic!("{case}: {e}"));
+                let off = |a: f64, b: f64| (a / b - 1.0).abs();
+                assert!(off(path.action, exact.action) < 1e-5, "{case}");
+                assert!(off(path.half_period, exact.half_period) < 1e-2, "{case}");
+                let calls = path.calls.measure;
+                assert!(calls < 3_000, "{case}: {calls} calls");
+                if let Some(noise) = path.energy_noise {
+                    found += 1;
+                    assert!(noise < 20.0 * deviation, "{case}: {noise}");
+                    assert!(cell > 0.0 || noise > 0.1 * deviation, "{case}: {noise}");
+                }
+            }
+            if cell == 0.0 && deviation == 1e-7 {
+                assert_eq!(found, 30);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_tolerance_below_the_noise_of_the_energies_is_refused_early() {
+    for draw in 0..10 {
+        let surface = NoisyEckart::new(1e-5, 0.0, draw);
+        let refused = surface.path(1e-8).unwrap_err().to_string();
+        assert!(
+            refused.contains("the energies carry noise of about"),
+            "{refused}"
+        );
+        assert!(refused.contains("tolerance"), "{refused}");
+        let calls = surface.calls.load(Ordering::Relaxed);
+        assert!(calls < 9 * 2_000, "{calls} calls");
+    }
+}
+
+#[test]
+fn noise_that_hides_the_end_of_the_path_is_named() {
+    let turning = 2.0_f64.acosh();
+    for draw in 0..10 {
+        let surface = NoisyEckart::new(5e-3, 0.0, draw);
+        let images = Array2::from_shape_fn((9, 1), |(i, _)| turning * (i as f64 / 4.0 - 1.0));
+        let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
+        let config = LinebConfig::new(0.5, 0.5);
+        let session = LinebSession::new(config, masses, images, 0.25).unwrap();
+        let refused = session.path(&surface).unwrap_err().to_string();
+        assert!(
+            refused.contains("the energies carry noise of about"),
+            "{refused}"
+        );
+        let calls = surface.calls.load(Ordering::Relaxed);
+        assert!(calls < 3_000, "{calls} calls");
+    }
+}
+
+/// A barrier along a curved valley.
+#[cfg(feature = "lineb-interpolated-hessian")]
+struct Valley;
+
+#[cfg(feature = "lineb-interpolated-hessian")]
+impl PointSurface for Valley {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        let (height, side) = (x[0].cosh().powi(-2), 4.0);
+        let off = x[1] - 0.6 * height;
+        let slope = -2.0 * height * x[0].tanh();
+        Ok((
+            height + 0.5 * side * off * off,
+            Array1::from(vec![slope * (1.0 - 0.6 * side * off), side * off]),
+        ))
+    }
+}
+
+/// The right rate of an unconverged band is the one of the converged bands at
+/// its temperature.
+#[cfg(feature = "lineb-interpolated-hessian")]
+#[test]
+fn a_rate_tells_how_far_an_unconverged_band_puts_it_off() {
+    let band = |energy: f64, side: f64, steps| {
+        let turn = 1.02 * energy.powf(-0.5).acosh();
+        let seed = Array2::from_shape_fn((21, 2), |(i, k)| {
+            let x = turn * (0.1 * i as f64 - 1.0);
+            if k == 0 { x } else { side * x.cosh().powi(-2) }
+        });
+        let mut config = LinebConfig::new(1e-6, 1e-6);
+        config.hbar = 0.1;
+        let masses = Masses::coordinates(Array1::ones(2).view()).unwrap();
+        let mut session = LinebSession::new(config, masses, seed, energy).unwrap();
+        let ran = session.run(&Valley, steps).unwrap();
+        (session.path(&Valley).unwrap(), ran.status)
+    };
+    let mut converged = Vec::new();
+    for energy in [0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55] {
+        let (path, status) = band(energy, 0.48, 5000);
+        assert_eq!(status, LinebStatus::Converged);
+        let rate = hqtst_rate_interpolated_hessian(&Valley, &path, 32).unwrap();
+        assert!(rate.log_rate_path_error.unwrap() < 0.02, "{rate:?}");
+        converged.push((1.0 / rate.temperature, rate.log_rate_over_reactant));
+    }
+    let right = |x: f64| -> f64 {
+        let weight = |a: f64| -> f64 {
+            let others = converged.iter().map(|point| point.0).filter(|b| *b != a);
+            others.map(|b| (x - b) / (a - b)).product()
+        };
+        converged.iter().map(|(a, rate)| weight(*a) * rate).sum()
+    };
+    for steps in [1, 5] {
+        let (path, status) = band(0.4, 0.36, steps);
+        assert_eq!(status, LinebStatus::Running);
+        for rate in [
+            hqtst_rate_interpolated_hessian(&Valley, &path, 32).unwrap(),
+            hqtst_rate(&Valley, &path, 32).unwrap(),
+        ] {
+            let off = right(1.0 / rate.temperature) - rate.log_rate_over_reactant;
+            let told = rate.log_rate_path_error.unwrap();
+            assert!(
+                off > 1.0 && (0.8..1.2).contains(&(told / off)),
+                "{steps} steps: off by {off}, told {told}"
+            );
+        }
+    }
 }

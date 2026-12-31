@@ -5,7 +5,7 @@ use std::slice;
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
-use super::stencil::{clear_last_error, fail, set_last_error};
+use super::stencil::{clear_last_error, fail, set_energy_noise, set_last_error, set_rate_checks};
 use super::{
     CSurface, RGINSTANTON_ABI_MISMATCH, RGINSTANTON_INVALID_PARAMETER, RGINSTANTON_NULL_REPORT,
     RGINSTANTON_NULL_SURFACE, RGINSTANTON_OK, RGINSTANTON_SHAPE, RGINSTANTON_STALLED,
@@ -14,7 +14,8 @@ use super::{
 use crate::error::SaddleError;
 use crate::lineb::hqtst_rate_interpolated_hessian_observed;
 use crate::lineb::{
-    LinebConfig, LinebSession, LinebStatus, Masses, hqtst_rate, hqtst_rate_with_orbit,
+    LinebConfig, LinebSession, LinebStatus, Masses, check_interpolated_ring, check_ring,
+    hqtst_rate, hqtst_rate_with_orbit,
 };
 use crate::{BandSurface, PointSurface};
 
@@ -94,7 +95,8 @@ pub struct RginstantonLinebResult {
     pub log_rate_over_reactant: f64,
     /// Optimizer steps completed.
     pub iterations: i64,
-    /// Surface evaluations inside optimizer steps.
+    /// Surface evaluations inside optimizer steps, and in the message of a
+    /// search that stalled.
     pub optimizer_calls: i64,
     /// Surface evaluations in the path quadrature and time table.
     pub measure_calls: i64,
@@ -144,9 +146,8 @@ fn masses_from_c(atom_masses: &[f64], molecular: i32) -> Result<Masses, i32> {
             }
             Masses::coordinates(expanded.view()).map_err(|err| fail(&err))
         }
-        1 => Masses::molecule(atom_masses).map_err(|err| fail(&err)),
-        2 => Masses::molecule(atom_masses)
-            .map(|masses| masses.with_adjacent_alignment(true))
+        1 | 2 => Masses::molecule(atom_masses)
+            .map(|masses| masses.with_adjacent_alignment(molecular == 2))
             .map_err(|err| fail(&err)),
         _ => Err(reject(
             RGINSTANTON_INVALID_PARAMETER,
@@ -1157,6 +1158,8 @@ unsafe fn solve_inner(
     let counts = counts.unwrap_or(&mut discarded);
     *counts = RginstantonLinebCounts::default();
     clear_last_error();
+    set_energy_noise(None);
+    set_rate_checks(None);
     #[cfg(feature = "gpridge")]
     let mut unused_diagnostics = crate::gpridge::SearchDiagnostics::default();
     #[cfg(feature = "gpridge")]
@@ -1267,6 +1270,16 @@ unsafe fn solve_inner(
             );
         }
     };
+    if beads_usize > 0 {
+        let ring = if interpolate {
+            check_interpolated_ring(beads_usize, dof)
+        } else {
+            check_ring(beads_usize, dof)
+        };
+        if let Err(err) = ring {
+            return fail(&err);
+        }
+    }
     if let Some(o) = orbit.as_deref() {
         let Some(n) = beads_usize.checked_mul(dof) else {
             return reject(
@@ -1451,8 +1464,10 @@ unsafe fn solve_inner(
         Err(err) => return fail(&err),
     };
     if report.status != LinebStatus::Converged {
+        let hint = session.failure_hint(&cs);
+        out.optimizer_calls = as_i64(cs.callback.rows.load(std::sync::atomic::Ordering::Relaxed));
         set_last_error(&format!(
-            "LI-NEB exhausted {} iterations: nudged force {} (tolerance {}), perpendicular force {} (tolerance {})",
+            "LI-NEB exhausted {} iterations: nudged force {} (tolerance {}), perpendicular force {} (tolerance {}){}",
             report.iteration,
             if endpoint_convergence {
                 report.endpoint_max
@@ -1461,7 +1476,8 @@ unsafe fn solve_inner(
             },
             cfg.opt_tol,
             report.perp_max,
-            cfg.perp_tol
+            cfg.perp_tol,
+            hint
         ));
         return RGINSTANTON_STALLED;
     }
@@ -1485,6 +1501,7 @@ unsafe fn solve_inner(
     counts.preparation = as_i64(path.calls.preparation);
     counts.quadrature = as_i64(path.calls.quadrature());
     counts.dynamics = as_i64(path.calls.dynamics);
+    set_energy_noise(path.energy_noise);
     out.action = path.action;
     out.half_period = path.half_period;
     out.half_period_dynamics = path.half_period_dynamics;
@@ -1535,6 +1552,7 @@ unsafe fn solve_inner(
                 d.bead_evaluations = as_i64(rate.bead_evaluations);
                 d.image_hessian_step = rate.image_hessian_displacement.unwrap_or(f64::NAN);
             }
+            set_rate_checks(Some(&rate));
             out.log_rate_over_reactant = rate.log_rate_over_reactant;
             out.rate_calls = as_i64(rate.evaluations);
             counts.rate = out.rate_calls;
@@ -1552,7 +1570,7 @@ unsafe fn solve_inner(
 
 /// Evaluate the harmonic quantum TST rate on a converged band using externally
 /// supplied Cartesian Hessians at `support_indices` (containing `0` and
-/// `n_images - 1`).
+/// `n_images - 1`). Each Hessian has the axes of its row in `positions`.
 ///
 /// # Safety
 /// All non-null pointers (`cfg`, `positions`, `atom_masses`, `support_indices`,
@@ -1580,6 +1598,8 @@ pub unsafe extern "C" fn rginstanton_lineb_rate_from_hessians(
     modes: *mut i64,
 ) -> i32 {
     clear_last_error();
+    set_energy_noise(None);
+    set_rate_checks(None);
     let mut neg_out = unsafe { negative_modes.as_mut() };
     let mut modes_out = unsafe { modes.as_mut() };
     if let Some(v) = neg_out.as_deref_mut() {
@@ -1627,9 +1647,18 @@ pub unsafe extern "C" fn rginstanton_lineb_rate_from_hessians(
     ) else {
         return reject(RGINSTANTON_SHAPE, "dimension exceeds addressable memory");
     };
+    if n_sup > n_img {
+        return reject(
+            RGINSTANTON_INVALID_PARAMETER,
+            "there cannot be more support indices than images",
+        );
+    }
     let Some(dof) = n_at.checked_mul(3) else {
         return reject(RGINSTANTON_SHAPE, "dof overflow");
     };
+    if let Err(err) = check_interpolated_ring(n_beads, dof) {
+        return fail(&err);
+    }
     let Some(n_pos) = n_img.checked_mul(dof) else {
         return reject(RGINSTANTON_SHAPE, "positions overflow");
     };
@@ -1639,6 +1668,12 @@ pub unsafe extern "C" fn rginstanton_lineb_rate_from_hessians(
     let Some(n_h) = n_sup.checked_mul(h_stride) else {
         return reject(RGINSTANTON_SHAPE, "Hessian buffer overflow");
     };
+    if std::alloc::Layout::array::<f64>(n_pos.max(n_h)).is_err() {
+        return reject(
+            RGINSTANTON_SHAPE,
+            "positions or Hessians exceed addressable memory",
+        );
+    }
 
     let cfg = unsafe { &*cfg };
     let pos_slice = unsafe { slice::from_raw_parts(positions, n_pos) };
@@ -1708,10 +1743,14 @@ pub unsafe extern "C" fn rginstanton_lineb_rate_from_hessians(
         Ok(s) => s,
         Err(err) => return fail(&err),
     };
+    if let Err(err) = session.turn_hessians_onto_path(&sup_idx, &mut blocks) {
+        return fail(&err);
+    }
     let path = match session.path(&cs) {
         Ok(p) => p,
         Err(err) => return fail(&err),
     };
+    set_energy_noise(path.energy_noise);
     out.action = path.action;
     out.half_period = path.half_period;
     out.half_period_dynamics = path.half_period_dynamics;
@@ -1722,6 +1761,7 @@ pub unsafe extern "C" fn rginstanton_lineb_rate_from_hessians(
 
     match crate::lineb::hqtst_rate_from_support_hessians(&cs, &path, n_beads, &sup_idx, &blocks) {
         Ok(rate) => {
+            set_rate_checks(Some(&rate));
             out.log_rate_over_reactant = rate.log_rate_over_reactant;
             out.rate_calls = as_i64(rate.evaluations);
             if let Some(v) = neg_out {

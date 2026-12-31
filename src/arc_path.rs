@@ -2,6 +2,7 @@
 use ndarray::{Array1, Array2, ArrayView1};
 
 use crate::band::BandSurface;
+use crate::checked;
 use crate::error::SaddleError;
 use crate::mass_metric::MassMetric;
 use crate::reparam::{Spline, SplineEnds};
@@ -9,6 +10,7 @@ use crate::reparam::{Spline, SplineEnds};
 pub use rgsaddle::arc_path::{ArcPath, PathFrame, PathGeometry};
 /// One sample of inverted-potential motion on a normalized path.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct TrajectoryPoint {
     /// Time from the left turning point.
     pub time: f64,
@@ -173,7 +175,8 @@ impl FixedEnergyTrajectory {
     /// when a mass is not positive or the mass-weighted path has no arc
     /// length. All of these are returned before the surface is called.
     /// Then the errors of [`BandSurface::eval`] and
-    /// [`Self::from_gradients`].
+    /// [`Self::from_gradients`], and [`SaddleError::Shape`] when the surface
+    /// leaves arrays of another size.
     pub fn from_images<S: BandSurface>(
         surface: &S,
         positions: &Array2<f64>,
@@ -188,7 +191,7 @@ impl FixedEnergyTrajectory {
             one.row_mut(0).assign(&positions.row(image));
             let mut energies = Array1::zeros(1);
             let mut gradient = Array2::zeros((1, width));
-            surface.eval(one.view(), &mut energies, &mut gradient)?;
+            checked::eval_band(surface, one.view(), &mut energies, &mut gradient)?;
             gradients.row_mut(image).assign(&gradient.row(0));
         }
         Self::from_gradients(positions, &gradients, masses)

@@ -57,7 +57,7 @@ use crate::error::SaddleError;
 use crate::gaussian_segment::{GaussianSegment, exceeds};
 use crate::learned_surface::require_covariance;
 use crate::path_search::{blocks, flat, norm};
-use crate::rigid_motion::{RigidMotion, RigidOrbit};
+use crate::rigid_motion::{RigidMotion, RigidOrbit, Shape};
 use crate::ring::{RingAction, RingClosure};
 use crate::segment_chain::{magnitude, require_reduced_planck};
 
@@ -66,6 +66,7 @@ use crate::segment_chain::{magnitude, require_reduced_planck};
 pub(crate) struct HeldLoop {
     pub(crate) links: Vec<GaussianSegment>,
     pub(crate) orbit: RigidOrbit,
+    pub(crate) shape: Shape,
     /// The rigid directions, and the phase of a ring as the last column.
     pub(crate) planes: Array2<f64>,
 }
@@ -136,7 +137,7 @@ impl RingSpread {
         self.orbit
             .iter()
             .zip(&self.thermal)
-            .map(|(orbit, thermal)| orbit.hypot(*thermal))
+            .map(|(orbit, thermal)| rgsafemath_core::hypot_certified(*orbit, *thermal))
             .collect()
     }
 }
@@ -158,6 +159,21 @@ impl TryApplyHessian for ScaledInverse<'_> {
         let moved = self.chain.solve(v.insert_axis(Axis(1)))?.values;
         Ok(moved.index_axis_move(Axis(1), 0) / self.size)
     }
+}
+
+/// The second derivatives of the action of a closed chain, applied to `v`.
+fn stiffness(links: &[GaussianSegment], v: &Array1<f64>) -> Array1<f64> {
+    let d = v.len() / links.len();
+    let node = |j: usize| v.slice(s![j * d..(j + 1) * d]);
+    let mut out = Array1::zeros(v.len());
+    for (j, link) in links.iter().enumerate() {
+        let next = (j + 1) % links.len();
+        let mut own = out.slice_mut(s![j * d..(j + 1) * d]);
+        own += &(link.a.dot(&node(j)) - link.l.dot(&node(next)));
+        let mut after = out.slice_mut(s![next * d..(next + 1) * d]);
+        after += &(link.right_endpoint().dot(&node(next)) - link.l.t().dot(&node(j)));
+    }
+    out
 }
 
 /// The variance `value`, a sum of terms of the size `terms`. One that is zero
@@ -189,7 +205,8 @@ impl RingFluctuations {
         let nodes = ring.ring(path)?;
         let count = nodes.len();
         let links = ring.fluctuation_links(hessians)?;
-        let orbit = motion.orbit(&nodes)?;
+        let shape = motion.shape(&nodes, |v| stiffness(&links, v), "a ring")?;
+        let orbit = motion.orbit_as(&nodes, shape)?;
         let rigid = &orbit.directions;
         let across: Vec<_> = (0..count)
             .map(|j| &nodes[(j + 1) % count] - &nodes[(j + count - 1) % count])
@@ -212,6 +229,7 @@ impl RingFluctuations {
             held: HeldLoop {
                 links,
                 orbit,
+                shape,
                 planes,
             },
             along: length,
@@ -240,7 +258,9 @@ impl RingFluctuations {
             .fold(0.0, f64::max);
         let total = self.held.planes.nrows();
         // No symmetry of a ring puts this vector across the direction.
-        let seed = Array2::from_shape_fn((total, 1), |(i, _)| (1.0 + 2.4 * i as f64).sin());
+        let seed = Array2::from_shape_fn((total, 1), |(i, _)| {
+            rgsafemath_core::sin_certified(1.0 + 2.4 * i as f64)
+        });
         let inverse = ScaledInverse {
             chain: &chain,
             size,

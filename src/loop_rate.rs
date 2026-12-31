@@ -39,14 +39,18 @@
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, s};
 use rgsafemath_core::blue_norm2;
-use rgsafemath_core::log_sum_exp_certified;
+use rgsafemath_core::{log_sinh_positive, log_sum_exp_certified};
 
 use crate::arc_search::ArcState;
 use crate::arc_tail::{ArcQuadrature, ArcTailAction};
+use crate::continuous_rate::{ContinuousLoop, LoopNode};
 use crate::cyclic_chain::{CyclicChain, CyclicDeterminant, require_normals};
 use crate::error::SaddleError;
-use crate::gaussian_segment::{exact_segment, exceeds, frobenius};
+use crate::gaussian_segment::{NormalModes, exact_segment, exceeds, frobenius, symmetrized};
 use crate::harmonic_reference::PotentialEvaluation;
+use crate::orbit_check::{refuse_wrong_forces, require_corrected_orbit, require_orbit};
+use crate::path_search::blocks;
+use crate::rigid_motion::{RigidMotion, Shape};
 use crate::segment_chain::Inertia;
 
 /// One loop of a family, at one value of the coordinates that are kept.
@@ -92,7 +96,7 @@ pub(crate) fn orthonormalized(
         if height.is_nan() || height <= 128.0 * f64::EPSILON * columns as f64 {
             return Err(SaddleError::Singular(j));
         }
-        log_volume += length.ln() + height.ln();
+        log_volume += rgsafemath_core::ln_certified(length) + rgsafemath_core::ln_certified(height);
         basis.column_mut(j).assign(&(unit / height));
     }
     Ok((basis, log_volume))
@@ -126,7 +130,7 @@ pub fn log_plane_jacobian(
     for (b, derivative) in normal_derivatives.iter().enumerate() {
         let turn = normals.t().dot(derivative);
         let size = frobenius(derivative.view());
-        if exceeds(frobenius((&turn + &turn.t()).view()), 1e-12 * size.max(1.0)) {
+        if exceeds(frobenius((&turn + &turn.t()).view()), 1e-12 * size) {
             return Err(SaddleError::Invalid(
                 "the planes of a family must stay orthonormal along its coordinates".into(),
             ));
@@ -160,7 +164,7 @@ impl FamilyLoop {
                 "a loop of a family needs a positive weight".into(),
             ));
         }
-        let logarithm = self.weight.ln() + self.log_jacobian
+        let logarithm = rgsafemath_core::ln_certified(self.weight) + self.log_jacobian
             - (self.action - origin) / reduced_planck
             + self.fluctuations.log_gaussian(reduced_planck, unstable)?;
         if !logarithm.is_finite() {
@@ -231,8 +235,9 @@ pub fn log_constrained_weight(
 /// direction on its planes, and the well none. `equivalent` counts the
 /// families that symmetry makes equal to this one.
 ///
-/// Whether the loops are stationary on their planes and the family is
-/// complete cannot be seen from these numbers.
+/// Whether the loops are stationary on their planes, whether they are orbits
+/// ([`require_orbit`]) and whether the family is complete cannot be seen from
+/// these numbers.
 pub fn log_family_rate(
     well: &FamilyLoop,
     family: &[FamilyLoop],
@@ -256,15 +261,24 @@ pub fn log_family_rate(
     }
     let total = log_family_sum(family, well.action, reduced_planck, 1)?;
     let resting = well.log_weight(well.action, reduced_planck, 0)?;
-    Ok(total - resting + equivalent.ln() - rest.duration.ln())
+    Ok(total - resting + rgsafemath_core::ln_certified(equivalent)
+        - rgsafemath_core::ln_certified(rest.duration))
 }
 
 /// Decay rate of a well through one stationary loop.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct ArcRate {
-    /// Logarithm of the rate, in the inverse units of the period.
+    /// Logarithm of the rate, in the inverse units of the period, without
+    /// the leading error of the mesh.
     pub log_rate: f64,
+    /// How far [`Self::log_rate`] may be off by the length of the links and
+    /// by the harmonic closing link. The first part falls with the square of
+    /// the time step where it is small.
+    pub log_rate_error: f64,
+    /// The same rate from the action and the determinant of the links alone,
+    /// with the mesh error of the quadrature. The fields below belong to it.
+    pub mesh_log_rate: f64,
     /// Component of the nodal velocity along the normal of the phase plane.
     pub phase_speed: f64,
     /// `log |det K|` on the phase plane less that of the loop at rest in the
@@ -272,6 +286,9 @@ pub struct ArcRate {
     pub log_determinant_ratio: f64,
     /// Signs of the fluctuations on the phase plane.
     pub inertia: Inertia,
+    /// The change of the energy `V - v^2 / 2` over the nodes, over the height
+    /// that the loop climbs. It vanishes with the square of the time step.
+    pub energy_spread: f64,
 }
 
 impl ArcTailAction {
@@ -375,24 +392,32 @@ impl ArcTailAction {
 
 impl ArcState {
     /// The decay rate of the well through this loop, which must be
-    /// stationary: [`ArcState::residuals`] tells how closely it is.
+    /// stationary: [`ArcState::residuals`] tells how closely it is. A loop
+    /// that is no orbit, because its links are too long for the motion, is
+    /// refused ([`require_orbit`]), and so is one whose gradients do not match
+    /// its energies.
     ///
     /// `hessians` are those of the surface at the nodes, not those that a
     /// search took from a model. Their symmetric parts are used, because a
     /// surface that is a model itself has Hessians symmetric to its rounding
     /// only. A loop with the force-gradient correction also needs `third`,
     /// their derivatives along the residual gradients, as in
-    /// [`ArcTailAction::evaluate_force_gradient`], and its rate has a
-    /// fourth-order mesh error like its action. The phase of the loop is held
-    /// on the plane orthogonal to the unit vector `phase` over all nodes, by
-    /// default the direction of its velocity. The rate does not depend on
-    /// that plane beyond the mesh error.
+    /// [`ArcTailAction::evaluate_force_gradient`]. The phase of the loop is
+    /// held on the plane orthogonal to the unit vector `phase` over all nodes,
+    /// by default the direction of its velocity.
     ///
-    /// The closing link is harmonic, and the logarithm of the rate misses the
-    /// rest of the curvature there in the first power of the distance between
-    /// the ends of the arc and the well. The action misses only the third
-    /// power, so an arc can be long enough for its action and too short for
-    /// its rate.
+    /// [`ArcRate::log_rate`] is the rate of the orbit without the leading error
+    /// of the mesh, from the same energies, gradients and Hessians, with an
+    /// estimate of what is left. When that estimate is above 1 the rate is
+    /// refused, and the error tells the number of links that it needs, or asks
+    /// for a longer arc.
+    ///
+    /// [`ArcRate::mesh_log_rate`] is that of the links alone. Its error falls
+    /// with the square of the time step, and with the fourth power under the
+    /// force-gradient correction. The closing link is harmonic, and this rate
+    /// misses the rest of the curvature there in the first power of the
+    /// distance between the ends of the arc and the well. The action misses
+    /// only the third power.
     pub fn rate(
         &self,
         action: &ArcTailAction,
@@ -429,6 +454,13 @@ impl ArcState {
         if self.force_gradient.is_some() {
             action.correct_velocity(&mut velocity, &hessians, self.arc_duration);
         }
+        let potential: Vec<_> = self.native.iter().map(|at| at.energy).collect();
+        let momenta = blocks(&velocity, self.path.len());
+        let orbit = match &self.force_gradient {
+            None => require_orbit(&potential, &momenta, 0.0),
+            Some(_) => require_corrected_orbit(&potential, &momenta),
+        };
+        let energy_spread = refuse_wrong_forces(orbit, &self.path, &self.native, Some(&hessians))?;
         let normal = match phase {
             Some(phase) => phase.to_owned(),
             None => &velocity / velocity.dot(&velocity).sqrt(),
@@ -448,15 +480,76 @@ impl ArcState {
         let family = [FamilyLoop {
             action: evaluation.action,
             weight: rest.duration,
-            log_jacobian: phase_speed.ln(),
+            log_jacobian: rgsafemath_core::ln_certified(phase_speed),
             fluctuations,
         }];
+        let mesh_log_rate = log_family_rate(&well, &family, action.reduced_planck(), 1.0)?;
+        let weight = self.continuous(action, &hessians, third).weight()?;
+        let well = NormalModes::new(action.well_curvature().view(), "curvature of the well")?;
+        let partition =
+            |w: &f64| -(std::f64::consts::LN_2 + log_sinh_positive(0.5 * action.period() * w));
+        let partition: f64 = well.frequencies.iter().map(partition).sum();
         Ok(ArcRate {
-            log_rate: log_family_rate(&well, &family, action.reduced_planck(), 1.0)?,
+            log_rate: weight.logarithm - partition,
+            log_rate_error: weight.error,
+            mesh_log_rate,
             phase_speed,
             log_determinant_ratio: own - resting,
             inertia,
+            energy_spread,
         })
+    }
+
+    /// The loop of the arc and of the link that closes it in the well.
+    ///
+    /// The force-gradient correction holds every node at `-h^2 grad W / 12` from
+    /// the path of the surface, also across it, where the neighbours do not tell
+    /// how the Hessian changes. `third` has that change, and the nodes go back.
+    fn continuous<'a>(
+        &self,
+        action: &'a ArcTailAction,
+        hessians: &[Array2<f64>],
+        third: Option<&[Array2<f64>]>,
+    ) -> ContinuousLoop<'a> {
+        let node =
+            |((position, at), hessian): ((&Array1<f64>, &PotentialEvaluation), _)| LoopNode {
+                position: position.clone(),
+                energy: at.energy,
+                gradient: at.gradient.clone(),
+                hessian: Array2::clone(hessian),
+            };
+        let shares = action.arc_weights().iter();
+        let mut steps: Vec<_> = shares.map(|share| share * self.arc_duration).collect();
+        steps.push(action.period() - self.arc_duration);
+        let nodes: Vec<_> = self
+            .path
+            .iter()
+            .zip(&self.native)
+            .zip(hessians)
+            .map(node)
+            .collect();
+        let nodes = match (&self.force_gradient, third) {
+            (Some(correction), Some(third)) => action
+                .correction_steps(self.arc_duration)
+                .iter()
+                .zip(nodes.iter().zip(&correction.residual_gradients).zip(third))
+                .map(|(step, ((node, pull), turn))| {
+                    let scale = step * step / 12.0;
+                    let turn = symmetrized(turn.view()) * scale;
+                    node.displaced(&(pull * scale), &turn)
+                })
+                .collect(),
+            _ => nodes,
+        };
+        ContinuousLoop {
+            nodes,
+            steps,
+            resting: Some(action.well_curvature().view()),
+            mirrored: false,
+            motion: &RigidMotion::Held,
+            shape: Shape::Bent,
+            reduced_planck: action.reduced_planck(),
+        }
     }
 }
 
@@ -929,13 +1022,12 @@ mod tests {
         (4.0 / (PI * COUPLING).sqrt()).ln() - 8.0 / (15.0 * COUPLING)
     }
 
-    /// The rate of a bounce on the plane across `phase`, less the exact one,
-    /// in the logarithm.
-    fn rate_error(
+    /// The rate of a bounce on the plane across `phase`.
+    fn bounce_rate(
         action: &ArcTailAction,
         state: &ArcState,
         phase: Option<ArrayView1<'_, f64>>,
-    ) -> f64 {
+    ) -> ArcRate {
         let hessians: Vec<_> = state
             .path
             .iter()
@@ -951,7 +1043,11 @@ mod tests {
         let found = state.rate(action, &hessians, third, phase).unwrap();
         let signs = found.inertia;
         assert_eq!((signs.negative, signs.zero), (1, 0));
-        found.log_rate - cubic_rate()
+        found
+    }
+
+    fn mesh_error(rate: &ArcRate) -> f64 {
+        rate.mesh_log_rate - cubic_rate()
     }
 
     /// Beyond an arc of duration `T` the bounce is `q = 4 exp(-|t|)`, and the
@@ -973,21 +1069,41 @@ mod tests {
         ] {
             let error = |nodes: usize| {
                 let (action, state) = bounce(nodes, 24.0, &options);
-                rate_error(&action, &state, None) - missing_curvature(24.0)
+                mesh_error(&bounce_rate(&action, &state, None)) - missing_curvature(24.0)
             };
             let ratio = error(nodes) / error(2 * nodes - 1);
             assert!((ratio.log2() - f64::from(order)).abs() < 0.1, "{ratio}");
         }
         let (action, state) = bounce(257, 24.0, &corrected);
-        assert!(rate_error(&action, &state, None).abs() < 1e-4);
+        assert!(mesh_error(&bounce_rate(&action, &state, None)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_rate_without_the_error_of_the_mesh_is_that_of_the_bounce() {
+        let plain = ArcSearchOptions::fixed_duration();
+        for options in [
+            plain,
+            plain.with_quadrature(ArcQuadrature::Positive),
+            plain.with_force_gradient(true),
+        ] {
+            for (nodes, bound) in [(65, 2e-3), (129, 1e-4)] {
+                let (action, state) = bounce(nodes, 24.0, &options);
+                let rate = bounce_rate(&action, &state, None);
+                let error = (rate.log_rate - cubic_rate()).abs();
+                assert!(error < bound && error < rate.log_rate_error, "{rate:?}");
+            }
+        }
     }
 
     #[test]
     fn a_short_arc_misses_the_curvature_beyond_its_ends() {
         let options = ArcSearchOptions::fixed_duration().with_force_gradient(true);
         let (action, state) = bounce(257, 16.0, &options);
-        let found = rate_error(&action, &state, None);
+        let rate = bounce_rate(&action, &state, None);
+        let found = mesh_error(&rate);
         assert!(close(found, missing_curvature(16.0), 0.02), "{found}");
+        let found = rate.log_rate - cubic_rate();
+        assert!(found.abs() < 1e-5 && rate.log_rate_error < 0.01, "{rate:?}");
     }
 
     #[test]
@@ -998,12 +1114,12 @@ mod tests {
             .nodal_velocity(ArcQuadrature::Residual, &state.path, 24.0)
             .unwrap();
         let width = velocity.dot(&velocity).sqrt();
-        let across = rate_error(&action, &state, None);
+        let across = bounce_rate(&action, &state, None).mesh_log_rate;
         for lean in [0.3, -1.0, 2.0] {
             let tilted =
                 Array1::from_shape_fn(257, |j| velocity[j] / width + lean * state.path[j][0]);
             let normal = &tilted / tilted.dot(&tilted).sqrt();
-            let found = rate_error(&action, &state, Some(normal.view()));
+            let found = bounce_rate(&action, &state, Some(normal.view())).mesh_log_rate;
             assert!((found - across).abs() < 1e-8, "{lean}: {found} {across}");
         }
     }
@@ -1019,7 +1135,7 @@ mod tests {
             plain.with_force_gradient(true),
         ] {
             let (action, state) = bounce(65, 24.0, &options);
-            let alone = rate_error(&action, &state, None);
+            let alone = bounce_rate(&action, &state, None).log_rate;
             let (along, well) = (array![0.6, 0.8], turned(1.0, 2.5));
             let (action, state) = bounce_along(&along, well, &Turned, (65, 24.0), &options);
             let rate = |skew: f64| {
@@ -1032,7 +1148,7 @@ mod tests {
                 state.rate(&action, &hessians, third, None)
             };
             let even = rate(0.0).unwrap().log_rate;
-            assert!((even - cubic_rate() - alone).abs() < 1e-8);
+            assert!((even - alone).abs() < 1e-8);
             for skew in [1e-12, 1e-8] {
                 let own = rate(skew).unwrap().log_rate;
                 assert!((own - even).abs() < 1e-12, "{skew:e}: {own} {even}");

@@ -210,7 +210,7 @@ fn check_search(
     options: RingSearchOptions,
 ) -> RingState {
     let start = unit.values().rows(&format!("{key}.start"));
-    let options = options.with_force_tolerance(1e-11);
+    let options = options.with_force_tolerance(1e-11).with_maximum_nodes(0);
     let found = optimize_ring(ring, &start, planes, surface, &options, |_| ()).unwrap();
     assert!(found.converged(), "{key}: {:?}", found.status);
     assert!(unit.values().number(&format!("{key}.force")) <= 1e-11);
@@ -362,7 +362,9 @@ fn amplitudes_of_small_orbits() {
     let search = RingSearchOptions::default()
         .with_force_tolerance(1e-11)
         .with_maximum_iterations(200)
-        .with_maximum_step(0.15);
+        .with_maximum_step(0.15)
+        // The values are those of the ring with its reference.
+        .with_maximum_nodes(0);
     let options = RingAmplitudeOptions::default().with_search(search);
     let duration = values.number("amplitude.duration");
     for (name, nodes, d, phase) in [

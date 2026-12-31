@@ -31,6 +31,57 @@ static rginstanton_status_t surface(void *user, rginstanton_surface_request_t *r
   return RGINSTANTON_OK;
 }
 
+/* The forces of surface in eV with its energies in hartree. */
+static rginstanton_status_t wrong_unit(void *user, rginstanton_surface_request_t *req) {
+  const rginstanton_status_t status = surface(user, req);
+  const int64_t rows =
+      (req->flags & RGINSTANTON_REQ_ONE_IMAGE) ? 1 : req->n_images;
+  for (int64_t i = 0; i < rows * DOF; ++i) req->gradients[i] *= 27.2114;
+  return status;
+}
+
+/* A bond that stretches over a barrier. Its first atom is held at the origin
+ * with the force constant in user, which is 1 without one. */
+static rginstanton_status_t held_pair(void *user, rginstanton_surface_request_t *req) {
+  const double field = user ? *(const double *)user : 1.;
+  const int64_t rows =
+      (req->flags & RGINSTANTON_REQ_ONE_IMAGE) ? 1 : req->n_images;
+  for (int64_t r = 0; r < rows; ++r) {
+    const double *p = req->positions + 6 * r;
+    double *g = req->gradients + 6 * r;
+    double bond = 0., held = 0.;
+    for (int k = 0; k < 3; ++k) {
+      bond += (p[3 + k] - p[k]) * (p[3 + k] - p[k]);
+      held += 0.5 * field * p[k] * p[k];
+    }
+    bond = sqrt(bond);
+    const double s = 1. / cosh(bond - 2.);
+    req->energies[r] = s * s + held;
+    for (int k = 0; k < 3; ++k) {
+      g[3 + k] = -2. * s * s * tanh(bond - 2.) * (p[3 + k] - p[k]) / bond;
+      g[k] = field * p[k] - g[3 + k];
+    }
+  }
+  return RGINSTANTON_OK;
+}
+
+/* Energies from surface, with an error of at most 1e-7 that changes at each point. */
+static rginstanton_status_t noisy(void *user, rginstanton_surface_request_t *req) {
+  const rginstanton_status_t status = surface(user, req);
+  const int64_t rows =
+      (req->flags & RGINSTANTON_REQ_ONE_IMAGE) ? 1 : req->n_images;
+  for (int64_t r = 0; r < rows; ++r) {
+    double x = req->positions[r * DOF], fraction;
+    uint64_t bits;
+    memcpy(&bits, &x, sizeof bits);
+    bits = (bits ^ (bits >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
+    bits = (bits ^ (bits >> 27)) * UINT64_C(0x94d049bb133111eb);
+    fraction = (double)((bits ^ (bits >> 31)) >> 11) / 9007199254740992.;
+    req->energies[r] += 1e-7 * (2. * fraction - 1.);
+  }
+  return status;
+}
+
 static int fail(const char *msg, rginstanton_status_t st) {
   fprintf(stderr, "%s (%s)\n", msg, rginstanton_status_name(st));
   return 1;
@@ -119,6 +170,20 @@ int main(void) {
             (long long)result.iterations, result.log_rate_over_reactant);
     return 1;
   }
+  /* The hint of a stalled search evaluates the surface, and those rows count too. */
+  int64_t stalled_rows = 0;
+  seed_path(pos);
+  const rginstanton_status_t blamed =
+      rginstanton_lineb_solve(&cfg, N_IMAGES, N_ATOMS, pos, masses, 0, 0.25, 1, 0,
+                           wrong_unit, &stalled_rows, out_pos, &result);
+  if (blamed != RGINSTANTON_STALLED ||
+      strstr(rginstanton_last_error(), "do not match the energies") == NULL ||
+      result.optimizer_calls != stalled_rows) {
+    fprintf(stderr, "stalled on wrong forces: %s, optimizer_calls=%lld, rows=%lld: %s\n",
+            rginstanton_status_name(blamed), (long long)result.optimizer_calls,
+            (long long)stalled_rows, rginstanton_last_error());
+    return 1;
+  }
 
   /* Loose tolerances, path only: beads 0 leaves log_rate NaN. */
   if (rginstanton_lineb_config_default(0.5, 0.5, &cfg) != RGINSTANTON_OK) {
@@ -147,6 +212,25 @@ int main(void) {
             result.temperature, result.temperature_dynamics,
             result.log_rate_over_reactant, (long long)result.rate_calls,
             (long long)result.iterations);
+    return 1;
+  }
+
+  if (!isnan(rginstanton_lineb_energy_noise())) {
+    fprintf(stderr, "noise in smooth energies: %g\n", rginstanton_lineb_energy_noise());
+    return 1;
+  }
+
+  rginstanton_lineb_config_t tight;
+  if (rginstanton_lineb_config_default(1e-5, 1e-5, &tight) != RGINSTANTON_OK) {
+    return fail("tight config", RGINSTANTON_SOLVER);
+  }
+  const rginstanton_status_t rough =
+      rginstanton_lineb_solve(&tight, N_IMAGES, N_ATOMS, pos, masses, 0, 0.25, 2000, 0,
+                           noisy, NULL, out_pos, &result);
+  const double noise = rginstanton_lineb_energy_noise();
+  if (rough != RGINSTANTON_OK || !(noise > 1e-9 && noise < 1e-6)) {
+    fprintf(stderr, "noisy energies: %s, noise %g: %s\n", rginstanton_status_name(rough),
+            noise, rginstanton_last_error());
     return 1;
   }
 
@@ -299,6 +383,16 @@ int main(void) {
     else if (result.log_rate_over_reactant != plain_result.log_rate_over_reactant)
       return fail("observed interpolated rate differs", RGINSTANTON_SOLVER);
   }
+  const double lost_step = 1e-16;
+  int64_t lost_rows = 0;
+  const rginstanton_status_t lost = rginstanton_lineb_solve_counted_rate(
+      &cfg, N_IMAGES, N_ATOMS, pos, masses, 0, 0.25, 200, beads,
+      surface, &lost_rows, out_pos, &result, &kappa,
+      RGINSTANTON_LINEB_LINEAR_SEED | RGINSTANTON_LINEB_INTERPOLATED_HESSIAN,
+      &orbit_counts, &negative_modes, &modes, NULL, NULL, &lost_step, &details);
+  if (lost != RGINSTANTON_INVALID_PARAMETER || !strstr(rginstanton_last_error(), "1e-16") ||
+      isfinite(result.log_rate_over_reactant))
+    return fail("Hessian step lost in rounding", lost);
   kappa = NAN;
   if (rginstanton_lineb_solve_with_kappa(&cfg, N_IMAGES, N_ATOMS, pos, masses, 0, 0.25,
                                       200, 0, surface, NULL, out_pos, &result, &kappa)
@@ -346,6 +440,98 @@ int main(void) {
           RGINSTANTON_LINEB_LINEAR_SEED | RGINSTANTON_LINEB_PROJECTED_VERLET,
           NULL, NULL, NULL, NULL, NULL, NULL, NULL, &opt) != RGINSTANTON_INVALID_PARAMETER) {
     return fail("conflicting projected_verlet and lbfgs", RGINSTANTON_INVALID_PARAMETER);
+  }
+
+  double pair[N_IMAGES * 6] = {0}, pair_out[N_IMAGES * 6];
+  const double pair_masses[2] = {4., 1.};
+  for (int i = 0; i < N_IMAGES; ++i)
+    pair[6 * i + 3] = 2. + 0.9 * acosh(2.) * (2. * i / (N_IMAGES - 1) - 1.);
+  for (int32_t molecular = 1; molecular <= 2; ++molecular) {
+    const rginstanton_status_t aligned = rginstanton_lineb_solve(
+        &cfg, N_IMAGES, 2, pair, pair_masses, molecular, 0.25, 200, 0,
+        held_pair, NULL, pair_out, &result);
+    if (aligned != RGINSTANTON_INVALID_PARAMETER || isfinite(result.action) ||
+        !strstr(rginstanton_last_error(), "molecular 0 in C"))
+      return fail("aligned molecule on a fixed surface", aligned);
+  }
+
+  double field = 0.;
+  const int32_t alignments[] = {RGINSTANTON_LINEB_MASSES_COORDINATES,
+                                RGINSTANTON_LINEB_MASSES_COORDINATES,
+                                RGINSTANTON_LINEB_MASSES_MOLECULE_ADJACENT};
+  /* The pair still turns freely about its held atom. */
+  const int32_t motions[] = {5, 2, 0};
+  const char *const names[] = {
+      "moves along any axis and turns about (0.00, 1.00, 0.00) and (0.00, 0.00, 1.00)",
+      "turns about (0.00, 1.00, 0.00) and (0.00, 0.00, 1.00)", ""};
+  for (int i = 0; i < 3; ++i) {
+    field = i == 1 ? 0.1 : 0.;
+    const rginstanton_status_t rated = rginstanton_lineb_solve(
+        &cfg, N_IMAGES, 2, pair, pair_masses, alignments[i], 0.25, 2000, 8,
+        held_pair, &field, pair_out, &result);
+    if (rated != RGINSTANTON_OK || rginstanton_lineb_free_molecule() != (i == 0) ||
+        rginstanton_lineb_free_motions() != motions[i] ||
+        strcmp(rginstanton_lineb_free_motion_names(), names[i]) != 0) {
+      fprintf(stderr, "alignment %d in a field of %g: %s, free %d, %d motions, %s, %s\n",
+              alignments[i], field, rginstanton_status_name(rated),
+              rginstanton_lineb_free_molecule(), rginstanton_lineb_free_motions(),
+              rginstanton_lineb_free_motion_names(), rginstanton_last_error());
+      return 1;
+    }
+  }
+
+  double path_error = 0.;
+  for (int32_t relaxed = 0; relaxed < 2; ++relaxed) {
+    const rginstanton_status_t path = rginstanton_lineb_solve(
+        &cfg, N_IMAGES, N_ATOMS, pos, masses, 0, 0.25, 2000, relaxed ? 32 : 0,
+        surface, NULL, out_pos, &result);
+    const double error = rginstanton_lineb_log_rate_path_error();
+    if (path != RGINSTANTON_OK || (relaxed ? !(error < 0.1) : !isnan(error))) {
+      fprintf(stderr, "path error %g with a rate %d\n", error, relaxed);
+      return 1;
+    }
+    path_error = error;
+  }
+  double wide[N_IMAGES * DOF], curvature[N_IMAGES * DOF * DOF] = {0};
+  int64_t every[N_IMAGES];
+  for (int i = 0; i < N_IMAGES; ++i) {
+    every[i] = i;
+    for (int k = 0; k < DOF; ++k) {
+      const double off = k == 1 ? 1. - pow(2. * i / (N_IMAGES - 1) - 1., 2) : 0.;
+      wide[i * DOF + k] = out_pos[i * DOF + k] + off;
+      curvature[i * DOF * DOF + k * (DOF + 1)] = 1.;
+    }
+  }
+  const rginstanton_status_t bowed = rginstanton_lineb_rate_from_hessians(
+      &cfg, N_IMAGES, N_ATOMS, wide, masses, 0, 0.25, 32, N_IMAGES, every, curvature,
+      surface, NULL, 0, &result, NULL, NULL);
+  if (bowed != RGINSTANTON_OK || !(rginstanton_lineb_log_rate_path_error() > 10. * path_error)) {
+    fprintf(stderr, "bowed band: %s, path error %g after %g, %s\n", rginstanton_status_name(bowed),
+            rginstanton_lineb_log_rate_path_error(), path_error, rginstanton_last_error());
+    return 1;
+  }
+
+  const int64_t large[] = {RGINSTANTON_LINEB_MAX_BEADS + 1, (int64_t)1 << 40, INT64_MAX};
+  const int64_t ends[2] = {0, N_IMAGES - 1};
+  double blocks[2 * DOF * DOF] = {0};
+  for (int i = 0; i < 3; ++i) {
+    rginstanton_status_t s = rginstanton_lineb_solve(
+        &cfg, N_IMAGES, N_ATOMS, pos, masses, 0, 0.25, 200, large[i], surface, NULL, out_pos, &result);
+    if (s != RGINSTANTON_INVALID_PARAMETER || !strstr(rginstanton_last_error(), "65536 beads"))
+      return fail("too many beads", s);
+    s = rginstanton_lineb_rate_from_hessians(&cfg, N_IMAGES, N_ATOMS, pos, masses, 0, 0.25, large[i], 2,
+                                             ends, blocks, surface, NULL, 0, &result, NULL, NULL);
+    if (s != RGINSTANTON_INVALID_PARAMETER || !strstr(rginstanton_last_error(), "65536 beads"))
+      return fail("too many beads for Hessians", s);
+    s = rginstanton_lineb_rate_from_hessians(&cfg, N_IMAGES, N_ATOMS, pos, masses, 0, 0.25, 8, large[i],
+                                             ends, blocks, surface, NULL, 0, &result, NULL, NULL);
+    if (s != RGINSTANTON_INVALID_PARAMETER) return fail("too many support indices", s);
+    rginstanton_lineb_config_t fine = cfg;
+    fine.quadrature_pairs = large[i];
+    s = rginstanton_lineb_solve(
+        &fine, N_IMAGES, N_ATOMS, pos, masses, 0, 0.25, 200, 0, surface, NULL, out_pos, &result);
+    if (s != RGINSTANTON_INVALID_PARAMETER || !strstr(rginstanton_last_error(), "4096 Simpson pairs"))
+      return fail("too many quadrature pairs", s);
   }
 
   printf("RGINSTANTON_LINEB_ABI_OK action=%.6g iter=%lld\n", action, iterations);

@@ -15,8 +15,9 @@ evaluate =W(E)=, =tau_half(E)=, =I_3(E)=, and =I_5(E)= with geometric
 convergence and exact IEEE-754 summation via =rgsafemath-core=.
 Use ~desingularized_turning_quadrature_with_rule~ to select an explicit
 ~TurningQuadratureRule~ (=TrigonometricMidpoint=, =GaussLegendre=, or
-=GaussJacobi=); enabling the optional =gjp-native= Cargo feature delegates
-Gauss–Legendre and Gauss–Jacobi nodes and weights to =gauss-jacobi-quad=.
+=GaussJacobi=). The nodes and weights of the last two come from the pure-Rust
+module =rules= of =gauss-jacobi-quad= in every build, and the feature
+=gjp-native= has no effect.
 ~goswami_factor~ and ~goswami_factor_two_moment~ form the
 dimensionless shape invariants =eta_shape= and =eta2_shape= to construct the
 uniform Kemble–Dunham transmission =P(E) = 1 / (1 + exp(sigma_eff(E)))= and

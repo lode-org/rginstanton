@@ -199,7 +199,7 @@ fn rates_of_a_molecule() {
     // The tunnelling factor there has no well, so that its two partition
     // functions, that of the ring and the exact one, do not cancel.
     let rest = values.number("molecule.well.log_partition");
-    let log_tunnelling = found.log_rate - over + beads - rest;
+    let log_tunnelling = found.mesh_log_rate - over + beads - rest;
 
     let mut blocks = Unit::new("MolecularBlockRate", &values, 1e-11);
     check_inertia(&values, "molecule.block", found.inertia);
@@ -210,7 +210,7 @@ fn rates_of_a_molecule() {
     blocks.logarithm("molecule.block.log_inertia", log_inertia);
     blocks.number("molecule.block.links", (found.phase_speed * h).powi(2));
     blocks.number("molecule.block.phase_residual", found.phase_residual);
-    blocks.logarithm("molecule.block.log_rate", found.log_rate);
+    blocks.logarithm("molecule.block.log_rate", found.mesh_log_rate);
     blocks.logarithm("molecule.block.log_tunnelling", log_tunnelling);
 
     // All curvatures across the rigid motions, which are put above them.
@@ -239,7 +239,7 @@ fn rates_of_a_molecule() {
         .map(|k| overlaps[k].powi(2) / curvatures[k])
         .sum();
     let plane = 0.5 * (overlaps[p].powi(2) + curvatures[p] * others).ln();
-    modes.logarithm("molecule.modes.log_rate", found.log_rate + plane);
+    modes.logarithm("molecule.modes.log_rate", found.mesh_log_rate + plane);
     modes.logarithm("molecule.modes.log_tunnelling", log_tunnelling + plane);
 }
 

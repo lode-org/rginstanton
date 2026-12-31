@@ -29,6 +29,15 @@
 //! and classical ones of the rigid motions. The ratio of the two rates is the
 //! tunnelling correction.
 //!
+//! In a valley that is bent or gets narrower along the path, the links of a
+//! ring resolve the stiff fluctuations badly while they follow the motion
+//! well, and this rate can be wrong by a factor of a hundred on a ring that
+//! looks fine. [`RingRate::log_rate`] therefore has the leading error of the
+//! mesh taken out, from the energies, gradients and Hessians at the nodes and
+//! without another evaluation. [`RingRate::log_rate_error`] tells what may be
+//! left of it, and what noise in the forces adds. [`RingRate::mesh_log_rate`]
+//! is the rate of the links alone.
+//!
 //! # Examples
 //!
 //! The bounce `sech^2(t / 2)` of the cubic well `q^2 (1 - q) / 2` has the rate
@@ -60,7 +69,8 @@
 //! let hessians: Vec<_> = path.iter().map(|q| array![[1.0 - 3.0 * q[0]]]).collect();
 //! let found = well.ring_rate(&ring, &path, &native, &hessians)?;
 //! let exact = 4.0 * (-8.0 / (15.0 * hbar)).exp() / (std::f64::consts::PI * hbar).sqrt();
-//! assert!((found.log_rate - exact.ln()).abs() < 0.01);
+//! assert!((found.log_rate - exact.ln()).abs() < found.log_rate_error);
+//! assert!(found.log_rate_error < 1e-3);
 //! # Ok::<(), SaddleError>(())
 //! ```
 
@@ -70,16 +80,25 @@ use std::slice::from_ref;
 use ndarray::{Array1, Array2, s};
 use rgsafemath_core::log_sinh_positive;
 
+use crate::continuous_rate::{ContinuousLoop, LoopNode};
 use crate::error::SaddleError;
 use crate::exact_eigh;
-use crate::gaussian_segment::{symmetric_part, symmetrized};
+use crate::gaussian_segment::{from_modes, symmetric_part, symmetrized};
 use crate::harmonic_reference::PotentialEvaluation;
 use crate::loop_rate::{FamilyLoop, log_family_rate};
-use crate::path_search::norm;
-use crate::rigid_motion::{RigidMotion, RigidOrbit};
-use crate::ring::{RingAction, RingEvaluation};
+use crate::orbit_check::{refuse_wrong_forces, require_orbit};
+use crate::path_search::{norm, root_mean_square};
+use crate::rigid_motion::{RigidMotion, RigidOrbit, Shape};
+use crate::ring::{RingAction, RingClosure, RingEvaluation};
 use crate::ring_fluctuations::{HeldLoop, RingFluctuations};
 use crate::segment_chain::{Inertia, require_reduced_planck};
+
+/// The force that the Hessian of a well implies counts above so many times its
+/// own error.
+const FORCED: f64 = 3.0;
+
+/// Standard deviations by the noise of the forces in the error of a rate.
+const DEVIATIONS: f64 = 3.0;
 
 /// A point of the surface without a force, in mass-weighted coordinates.
 #[derive(Debug, Clone, PartialEq)]
@@ -90,6 +109,11 @@ pub struct StationaryPoint {
 }
 
 impl StationaryPoint {
+    fn shape(&self, motion: &RigidMotion, hessian: &Array2<f64>) -> Result<Shape, SaddleError> {
+        let path = from_ref(&self.position);
+        motion.shape(path, |v| hessian.dot(v), "a stationary point")
+    }
+
     /// Orthonormal directions across the rigid motions, one per column, the
     /// Hessian in them, and the orbit of these motions.
     pub(crate) fn inner(
@@ -106,7 +130,8 @@ impl StationaryPoint {
             return Err(SaddleError::NonFinite("stationary point"));
         }
         let hessian = symmetric_part(self.hessian.view(), "Hessian of a stationary point")?;
-        let orbit = motion.orbit(from_ref(&self.position))?;
+        let shape = self.shape(motion, &hessian)?;
+        let orbit = motion.orbit_as(from_ref(&self.position), shape)?;
         let rigid = &orbit.directions;
         if rigid.ncols() == d {
             return Err(SaddleError::Shape(
@@ -119,6 +144,50 @@ impl StationaryPoint {
         let basis = basis.slice(s![.., ..d - rigid.ncols()]).to_owned();
         let inner = symmetrized(basis.t().dot(&hessian).dot(&basis).view());
         Ok((basis, inner, orbit))
+    }
+
+    /// Standard deviation of [`Self::log_partition`] by the forces that are left
+    /// here. The Hessian of a molecule tells how large they are. Where it does
+    /// not, they are taken for the noise `noise` of the forces.
+    ///
+    /// A force moves the point along its soft vibrations, and the Hessian that
+    /// is known is that of the wrong place.
+    fn error_of_noise(
+        &self,
+        motion: &RigidMotion,
+        duration: f64,
+        noise: f64,
+    ) -> Result<f64, SaddleError> {
+        let hessian = symmetric_part(self.hessian.view(), "Hessian of a stationary point")?;
+        let force = match motion.implied_gradient(&self.position, &hessian)? {
+            Some((implied, error)) => {
+                let force = root_mean_square(&implied);
+                if force > FORCED * error {
+                    force
+                } else {
+                    noise.min(FORCED * error)
+                }
+            }
+            None => noise,
+        };
+        let shape = self.shape(motion, &hessian)?;
+        let (basis, inner, _) = self.inner(motion)?;
+        let (values, vectors) = exact_eigh(inner.view())?;
+        let modes = basis.dot(&vectors);
+        // The logarithm changes by `tr(W dH)`.
+        let own = |v: &f64| {
+            -0.25 * duration
+                / (v.sqrt() * rgsafemath_core::tanh_certified(0.5 * duration * v.sqrt()))
+        };
+        let width = from_modes(&modes, &values.iter().map(own).collect());
+        let bending = motion.bending(shape, &self.position, &hessian)?;
+        let mut square = 0.0;
+        for (mode, value) in modes.columns().into_iter().zip(&values) {
+            let known = Array2::zeros(hessian.dim());
+            let turn = bending.along(&mode.to_owned(), &hessian, known);
+            square += ((&width * &turn).sum() / value).powi(2);
+        }
+        Ok(force * square.sqrt())
     }
 
     /// Logarithm of the partition function over the imaginary time
@@ -145,9 +214,10 @@ impl StationaryPoint {
         let vibrations: f64 = curvatures
             .iter()
             .filter(|v| **v > 0.0)
-            .map(|v| 2.0_f64.ln() + log_sinh_positive(0.5 * duration * v.sqrt()))
+            .map(|v| std::f64::consts::LN_2 + log_sinh_positive(0.5 * duration * v.sqrt()))
             .sum();
-        let free = orbit.directions.ncols() as f64 * (2.0 * PI * reduced_planck * duration).ln();
+        let free = orbit.directions.ncols() as f64
+            * rgsafemath_core::ln_certified(2.0 * PI * reduced_planck * duration);
         Ok(orbit.log_volume - 0.5 * free - vibrations)
     }
 }
@@ -156,8 +226,33 @@ impl StationaryPoint {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct RingRate {
-    /// Logarithm of the rate, in the inverse units of the duration.
+    /// Logarithm of the rate, in the inverse units of the duration, without
+    /// the leading error of the mesh.
     pub log_rate: f64,
+    /// How far [`Self::log_rate`] may be off by the length of the links and by
+    /// noise in the forces.
+    ///
+    /// The part of the links falls with the square of the time step where it is
+    /// small, and what is really left mostly with the fourth power. The part of
+    /// the noise is three standard deviations. The gradients along the ring
+    /// tell how large the noise is, and the Hessians how far it moves the ring
+    /// and the well. With exact forces it is nearly nothing. How a bend changes
+    /// along itself is not known from one path, so for a bent molecule this
+    /// part has the right size only. For a system that is held in place it
+    /// leaves that change out, and is too small where a very soft vibration
+    /// decides the rate.
+    ///
+    /// It can be too small on a ring around a reference with a curvature along
+    /// the motion, whose path lies far off the orbit. In a double well whose
+    /// other well is hardly deeper the rate is off by twice as much. No rate on
+    /// a ring without a reference missed it, among 4000 on model wells.
+    /// [`optimize_ring`](crate::optimize_ring) leaves such a reference by
+    /// itself.
+    pub log_rate_error: f64,
+    /// The same rate from the action and the determinant of the links alone.
+    /// Its error falls with the square of the time step. The fields below
+    /// belong to it.
+    pub mesh_log_rate: f64,
     /// Speed of the ring in the space of all its nodes.
     pub phase_speed: f64,
     /// `log |D|` of the ring less that of the well, each across its own kept
@@ -165,6 +260,10 @@ pub struct RingRate {
     pub log_determinant_ratio: f64,
     /// Signs of the fluctuations of the ring across its kept directions.
     pub inertia: Inertia,
+    /// The change of the energy `V - p^2 / 2` along the ring over the height
+    /// that it climbs, which an orbit keeps at zero. It vanishes with the
+    /// square of the time step.
+    pub energy_spread: f64,
     /// Length of the second variation along the phase, as a curvature. It
     /// vanishes with the square of the time step.
     pub phase_residual: f64,
@@ -237,7 +336,8 @@ impl MetastableWell {
             point.log_partition(&self.motion, self.reduced_planck, duration, unstable)
         };
         let barrier = saddle.energy - self.minimum.energy;
-        Ok(self.equivalent.ln() - (2.0 * PI * duration).ln()
+        Ok(rgsafemath_core::ln_certified(self.equivalent)
+            - rgsafemath_core::ln_certified(2.0 * PI * duration)
             + (partition(saddle, 1)? - partition(&self.minimum, 0)?)
             - duration * barrier / self.reduced_planck)
     }
@@ -245,9 +345,15 @@ impl MetastableWell {
     /// The rate through the stationary path `path` of `ring`. `native` and
     /// `hessians` have the surface at [`RingAction::points`].
     ///
-    /// The ring must have one unstable direction. The rate assumes that the
-    /// ring is stationary, which [`RingState::residuals`](crate::RingState)
-    /// tells, and that it does not turn on the whole.
+    /// The ring must have one unstable direction and be an orbit of the surface
+    /// ([`Self::require_orbit`]): with too few links a search converges on paths
+    /// that are no orbit and have no rate. A rate that the length of the links
+    /// would leave uncertain by more than 1 is refused as well, with the number
+    /// of links that it needs. More links do not help against noise, so that
+    /// part of [`RingRate::log_rate_error`] can be larger. The rate assumes that
+    /// the ring is stationary, which
+    /// [`RingState::residuals`](crate::RingState) tells, and
+    /// that it does not turn on the whole.
     pub fn ring_rate(
         &self,
         ring: &RingAction,
@@ -257,7 +363,10 @@ impl MetastableWell {
     ) -> Result<RingRate, SaddleError> {
         let about = RingFluctuations::new(ring, path, hessians, &self.motion)?;
         let moving = &about.held;
-        let phase_speed = phase_speed(&momenta(ring, &about.nodes));
+        let action = ring.evaluate(path, native)?.action;
+        let momenta = momenta(ring, &about.nodes);
+        let energy_spread = self.orbit_spread(ring, path, native, Some(hessians), &momenta)?;
+        let phase_speed = phase_speed(&momenta);
         let resting = self.resting(ring)?;
         let chain = moving.chain()?;
         let still = resting.chain()?;
@@ -274,22 +383,119 @@ impl MetastableWell {
             fluctuations: rest.clone(),
         };
         let family = [FamilyLoop {
-            action: ring.evaluate(path, native)?.action,
+            action,
             weight: own.duration,
-            log_jacobian: phase_speed.ln() + moving.orbit.log_volume,
+            log_jacobian: rgsafemath_core::ln_certified(phase_speed) + moving.orbit.log_volume,
             fluctuations: own.clone(),
         }];
         let residuals = chain.apply(moving.planes.view())?;
         let residual = |column: usize| norm(&residuals.column(column).to_owned()) / ring.step();
         let rigid = moving.planes.ncols() - 1;
+        let mesh_log_rate = log_family_rate(&well, &family, self.reduced_planck, self.equivalent)?;
+        let orbit = self.continuous(ring, &about, native, hessians)?;
+        let (weight, partition) = (orbit.weight()?, self.log_partition(ring.duration())?);
+        let noise = orbit.noise()?;
+        let moved = orbit.error_of_noise(&chain, noise)?;
+        let rested = self
+            .minimum
+            .error_of_noise(&self.motion, ring.duration(), noise)?;
         Ok(RingRate {
-            log_rate: log_family_rate(&well, &family, self.reduced_planck, self.equivalent)?,
+            log_rate: weight.logarithm - partition + rgsafemath_core::ln_certified(self.equivalent),
+            log_rate_error: rgsafemath_core::hypot_certified(
+                weight.error,
+                DEVIATIONS * rgsafemath_core::hypot_certified(moved, rested),
+            ),
+            mesh_log_rate,
             phase_speed,
             log_determinant_ratio: moves - rests,
             inertia: own.inertia,
+            energy_spread,
             phase_residual: residual(rigid),
             rigid_residual: (0..rigid).map(residual).fold(0.0, f64::max),
         })
+    }
+
+    /// The whole ring with the surface at its nodes.
+    fn continuous(
+        &self,
+        ring: &RingAction,
+        about: &RingFluctuations,
+        native: &[PotentialEvaluation],
+        hessians: &[Array2<f64>],
+    ) -> Result<ContinuousLoop<'_>, SaddleError> {
+        let nodes = &about.nodes;
+        let hessians: Vec<_> = hessians
+            .iter()
+            .map(|hessian| symmetric_part(hessian.view(), "ring Hessian"))
+            .collect::<Result<_, _>>()?;
+        let node = |(i, position): (usize, &Array1<f64>)| {
+            let point = ring.point_of(i);
+            LoopNode {
+                position: position.clone(),
+                // From the well, so that a large total energy does not round.
+                energy: native[point].energy - self.minimum.energy,
+                gradient: native[point].gradient.clone(),
+                hessian: hessians[point].clone(),
+            }
+        };
+        Ok(ContinuousLoop {
+            nodes: nodes.iter().enumerate().map(node).collect(),
+            steps: vec![ring.step(); nodes.len()],
+            resting: None,
+            mirrored: matches!(ring.closure(), RingClosure::Reflected),
+            motion: &self.motion,
+            shape: about.held.shape,
+            reduced_planck: self.reduced_planck,
+        })
+    }
+
+    /// Logarithm of the partition function of the well over `duration`, from
+    /// its own energy.
+    fn log_partition(&self, duration: f64) -> Result<f64, SaddleError> {
+        self.minimum
+            .log_partition(&self.motion, self.reduced_planck, duration, 0)
+    }
+
+    /// Refuse a path of `ring` that is no orbit of the surface, because its
+    /// links are too long for the motion ([`orbit_check`](crate::orbit_check)),
+    /// or because the gradients in `native` do not match its energies.
+    /// `native` has the surface at [`RingAction::points`]. The result is
+    /// [`RingRate::energy_spread`].
+    ///
+    /// [`Self::ring_rate`] does this itself, and with the Hessians it compares
+    /// the gradients more closely. Without them exact gradients on long links
+    /// can be taken for wrong ones, so where the Hessians are known its answer
+    /// counts. [`Self::ring_response`] and [`RingFluctuations`] get no energies
+    /// and cannot check.
+    pub fn require_orbit(
+        &self,
+        ring: &RingAction,
+        path: &[Array1<f64>],
+        native: &[PotentialEvaluation],
+    ) -> Result<f64, SaddleError> {
+        if matches!(ring.closure(), RingClosure::Image { .. }) {
+            return Err(SaddleError::Invalid(
+                "a path that ends on an image of its start does not return to its well".into(),
+            ));
+        }
+        ring.evaluate(path, native)?;
+        self.orbit_spread(ring, path, native, None, &momenta(ring, &ring.ring(path)?))
+    }
+
+    /// The check for the momenta of [`momenta`].
+    fn orbit_spread(
+        &self,
+        ring: &RingAction,
+        path: &[Array1<f64>],
+        native: &[PotentialEvaluation],
+        hessians: Option<&[Array2<f64>]>,
+        momenta: &[[Array1<f64>; 2]],
+    ) -> Result<f64, SaddleError> {
+        let native = &native[..ring.nodes()];
+        let potential: Vec<_> = native.iter().map(|at| at.energy).collect();
+        let momenta = means(momenta, ring.nodes());
+        let orbit = require_orbit(&potential, &momenta, self.minimum.energy);
+        refuse_wrong_forces(orbit, path, native, hessians)
     }
 
     /// The action of the ring collapsed to the minimum.
@@ -316,13 +522,15 @@ impl MetastableWell {
         }
         let hessian = symmetric_part(minimum.hessian.view(), "Hessian of a well")?;
         let link = ring.reference().quadratic(hessian.view(), hessian.view())?;
+        let shape = minimum.shape(&self.motion, &hessian)?;
         let orbit = self
             .motion
-            .orbit(&vec![minimum.position.clone(); ring.links()])?;
+            .orbit_as(&vec![minimum.position.clone(); ring.links()], shape)?;
         Ok(HeldLoop {
             links: vec![link; ring.links()],
             planes: orbit.directions.clone(),
             orbit,
+            shape,
         })
     }
 }
@@ -342,6 +550,23 @@ fn momenta(ring: &RingAction, nodes: &[Array1<f64>]) -> Vec<[Array1<f64>; 2]> {
             ]
         })
         .collect()
+}
+
+/// The mean of the momenta with which the links arrive at the first `nodes`
+/// nodes and leave them.
+fn means(momenta: &[[Array1<f64>; 2]], nodes: usize) -> Vec<Array1<f64>> {
+    let links = momenta.len();
+    (0..nodes)
+        .map(|j| (&momenta[j][0] + &momenta[(j + links - 1) % links][1]) * 0.5)
+        .collect()
+}
+
+/// The momentum at every stored node of `path`.
+pub(crate) fn node_momenta(
+    ring: &RingAction,
+    path: &[Array1<f64>],
+) -> Result<Vec<Array1<f64>>, SaddleError> {
+    Ok(means(&momenta(ring, &ring.ring(path)?), ring.nodes()))
 }
 
 /// Length of the velocity of all nodes: the mean square of the momenta at the
@@ -370,7 +595,6 @@ mod tests {
     use super::*;
     use crate::harmonic_reference::ReferenceDiscretization;
     use crate::mass_metric::MassMetric;
-    use crate::ring::RingClosure;
     use ndarray::{Axis, array};
 
     /// Atoms at `x` with a spring of the stiffness `4 + pair` between every

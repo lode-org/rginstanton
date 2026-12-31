@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Render docs/_static/gpridge-active-lineb.{svg,png} and
-docs/_static/support-subset-hessians.{svg,png} from measured TSV benchmarks."""
+"""Render docs/source/_static/gpridge-active-lineb.{svg,png} and
+docs/source/_static/support-subset-hessians.{svg,png} from measured TSV benchmarks."""
 
 from __future__ import annotations
 

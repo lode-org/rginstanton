@@ -97,7 +97,7 @@ fn log_rate(
 ) -> f64 {
     let hessians = hessians(&ring.points(&state.path).unwrap(), surface);
     let found = well.ring_rate(ring, &state.path, &state.native, &hessians);
-    found.unwrap().log_rate
+    found.unwrap().mesh_log_rate
 }
 
 /// The gradients of `tr(W H)` without the error of the square of the step.
@@ -427,7 +427,7 @@ fn a_trace_of_a_quartic_has_its_closed_gradient() {
     assert!(ask(&[Array2::eye(3), Array2::eye(2)], 1e-2).is_err());
     let skew = array![[1.0, 0.5, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     assert!(ask(&[Array2::eye(3), skew], 1e-2).is_err());
-    for step in [0.0, -1e-3, f64::NAN, f64::INFINITY] {
+    for step in [0.0, -1e-3, 1e-7, 1e-17, f64::NAN, f64::INFINITY] {
         assert!(ask(&weights, step).is_err());
     }
 }

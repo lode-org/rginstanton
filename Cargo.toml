@@ -1,6 +1,6 @@
 [package]
 name = "rginstanton"
-version = "0.9.1"
+version = "0.10.0"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT"
@@ -22,7 +22,8 @@ par = ["dep:rayon", "rgmin/par"]
 
 rgpot = ["dep:rgpot-core"]
 gpridge = ["dep:cc", "dep:pkg-config", "dep:serde_json"]
-gjp-native = ["dep:gauss-jacobi-quad"]
+# Kept for callers that name it. The Gauss rules are pure Rust in every build.
+gjp-native = []
 
 [build-dependencies]
 cc = { version = "1", optional = true }
@@ -34,8 +35,8 @@ rgpot-core = { version = "3.8", default-features = false, features = ["engine"],
 rgsaddle = { version = "3.2", default-features = false }
 rgmin = "2.2.1"
 ndarray = "0.17"
-rgsafemath-core = { version = "0.12", features = ["ndarray"] }
-gauss-jacobi-quad = { version = "0.6", optional = true }
+rgsafemath-core = { version = "0.25", features = ["ndarray"] }
+gauss-jacobi-quad = { version = "0.6.1", default-features = false, features = ["spectral"] }
 rayon = { version = "1", optional = true }
 faer = { version = "0.24.4", optional = true, default-features = false, features = ["std", "linalg"] }
 
@@ -61,6 +62,13 @@ features = ["capi"]
 name = "lineb_abi"
 required-features = ["capi"]
 
+[[test]]
+name = "lineb_hessians"
+required-features = ["capi"]
+
 [[example]]
 name = "rgpot_surface"
 required-features = ["rgpot"]
+
+[lints.clippy]
+disallowed_methods = "allow"

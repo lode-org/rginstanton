@@ -57,6 +57,7 @@ pub(crate) fn require_reduced_planck(reduced_planck: f64) -> Result<(), SaddleEr
 
 /// The operator restricted to the complement of one unit nodal direction.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct RestrictedDeterminant {
     /// `log |D|` of the restricted operator.
     pub log_abs_d: f64,
@@ -109,7 +110,7 @@ impl RestrictedDeterminant {
             ));
         }
         let ratio = 0.5 * (reference.log_abs_d() - self.log_abs_d)
-            - 0.5 * (2.0 * std::f64::consts::PI * reduced_planck).ln()
+            - 0.5 * rgsafemath_core::ln_certified(2.0 * std::f64::consts::PI * reduced_planck)
             - action / reduced_planck;
         if !ratio.is_finite() {
             return Err(SaddleError::NonFinite("restricted density ratio"));
@@ -241,7 +242,7 @@ impl SegmentChain {
                 } else {
                     inertia.positive += 1;
                 }
-                log_abs_det_k_terms.push(value.abs().ln());
+                log_abs_det_k_terms.push(rgsafemath_core::ln_certified(value.abs()));
             }
             pivots.push(Pivot {
                 eigenvectors,
@@ -277,6 +278,15 @@ impl SegmentChain {
     /// Dimension of the operator: one block per interior node.
     pub fn interior_dimension(&self) -> usize {
         self.dimension * self.pivots.len()
+    }
+
+    /// The pivot closest to zero, as a share of the terms it was assembled from.
+    pub(crate) fn smallest_pivot(&self) -> f64 {
+        self.pivots
+            .iter()
+            .zip(&self.scales)
+            .flat_map(|(pivot, scale)| pivot.eigenvalues.iter().map(move |v| v.abs() / scale))
+            .fold(f64::INFINITY, f64::min)
     }
 
     pub fn duration(&self) -> f64 {
@@ -457,7 +467,7 @@ impl SegmentChain {
         }
         *slot -= 1;
         Ok(RestrictedDeterminant {
-            log_abs_d: self.log_abs_d() + quadratic.abs().ln(),
+            log_abs_d: self.log_abs_d() + rgsafemath_core::ln_certified(quadratic.abs()),
             sign: self.determinant_sign() * if quadratic < 0.0 { -1 } else { 1 },
             inertia,
             inverse_quadratic: quadratic,
@@ -476,10 +486,10 @@ impl SegmentChain {
                 "an indefinite fixed-end Gaussian requires a contour prescription".into(),
             ));
         }
-        Ok(
-            -0.5 * self.dimension as f64 * (2.0 * std::f64::consts::PI * reduced_planck).ln()
-                - 0.5 * self.log_abs_d(),
-        )
+        Ok(-0.5
+            * self.dimension as f64
+            * rgsafemath_core::ln_certified(2.0 * std::f64::consts::PI * reduced_planck)
+            - 0.5 * self.log_abs_d())
     }
 }
 

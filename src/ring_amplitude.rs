@@ -75,7 +75,9 @@ use ndarray::Array1;
 use crate::error::SaddleError;
 use crate::path_search::{PathConstraints, PathSearchStatus, PathSurface, largest_norm};
 use crate::ring::RingAction;
-use crate::ring_search::{RingSearch, RingSearchOptions, RingState, optimize_ring};
+use crate::ring_search::{
+    RingSearch, RingSearchOptions, RingState, has_reference_to_leave, optimize_ring,
+};
 
 /// Planes and tolerances of [`optimize_ring_amplitude`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -196,6 +198,11 @@ impl RingAmplitudeSearch {
 /// plane starts from the path of the last. `observe` sees every plane, for a
 /// checkpoint or a log.
 ///
+/// The search leaves a reference as [`optimize_ring`] does. It goes on from the
+/// instanton without the plane of its amplitude, and the selected sample is
+/// then the path on the ring without the reference. The rate takes the
+/// [`RingSearch::ring`] of that sample.
+///
 /// All forces vanish with the amplitude. A path closer to the one at rest than
 /// the first guess has to meet the force tolerance as if it had that distance.
 pub fn optimize_ring_amplitude<S: PathSurface + ?Sized>(
@@ -210,7 +217,10 @@ pub fn optimize_ring_amplitude<S: PathSurface + ?Sized>(
     let mut planes = Planes {
         action,
         surface,
-        search: options.search.with_full_stationarity(false),
+        search: options
+            .search
+            .with_full_stationarity(false)
+            .with_maximum_nodes(0),
         amplitude,
         guess: constraints.target()[amplitude],
         phase: options.phase.map(|phase| constraints.only(phase)),
@@ -223,12 +233,18 @@ pub fn optimize_ring_amplitude<S: PathSurface + ?Sized>(
         Ok(status) | Err(End::Status(status)) => status,
         Err(End::Error(error)) => return Err(error),
     };
-    let samples = planes.samples;
+    let samples = &planes.samples;
     let selected = (0..samples.len())
         .min_by(|&i, &j| samples[i].residual.total_cmp(&samples[j].residual))
         .unwrap_or(0);
+    if status == PathSearchStatus::Converged
+        && options.search.maximum_nodes > 0
+        && has_reference_to_leave(action)
+    {
+        planes.leave_reference(selected)?;
+    }
     Ok(RingAmplitudeSearch {
-        samples,
+        samples: planes.samples,
         selected,
         status,
     })
@@ -263,6 +279,52 @@ struct Planes<'a, S: ?Sized, F> {
 }
 
 impl<S: PathSurface + ?Sized, F: FnMut(&RingAmplitudeSample)> Planes<'_, S, F> {
+    fn sample(&self, amplitude: f64, search: RingSearch) -> RingAmplitudeSample {
+        let (gradient, step) = (&search.state.evaluation.gradient, self.action.step());
+        let force = self.constraints.components(gradient)[self.amplitude] / step;
+        let residual = match &self.phase {
+            Some(phase) => largest_norm(&phase.tangent(gradient)) / step,
+            None => search.state.residuals.force,
+        };
+        RingAmplitudeSample {
+            amplitude,
+            force_ratio: force / amplitude,
+            residual,
+            search,
+        }
+    }
+
+    /// Whether the path is stationary, and not only for its closeness to the
+    /// one at rest.
+    fn is_instanton(&self, sample: &RingAmplitudeSample) -> bool {
+        let farther = (self.guess / sample.amplitude).max(1.0);
+        sample.residual * farther <= self.search.force_tolerance
+    }
+
+    /// Go on from the instanton of the sample `selected` on the ring without
+    /// the reference, where its amplitude is free.
+    fn leave_reference(&mut self, selected: usize) -> Result<(), SaddleError> {
+        let sample = &self.samples[selected];
+        let mut search = sample.search.clone();
+        let others = self.constraints.without(self.amplitude);
+        // An orbit that is smaller than the first guess needs a smaller force.
+        let smaller = (0.5 * sample.amplitude / self.guess).min(1.0);
+        let options = self
+            .search
+            .with_force_tolerance(smaller * self.search.force_tolerance);
+        search.leave_reference(&others, Vec::new(), self.surface, &options, |_| ())?;
+        let amplitude = self.constraints.components(&search.state.path)[self.amplitude];
+        let next = self.sample(amplitude, search);
+        let left = next.search.ring != *self.action;
+        if left && amplitude > 0.0 && self.is_instanton(&next) {
+            (self.observe)(&next);
+            self.samples[selected] = next;
+        } else {
+            self.samples[selected].search.state.counts = next.search.state.counts;
+        }
+        Ok(())
+    }
+
     /// The force ratio on the plane of `amplitude`. The search ends where a
     /// path is stationary or cannot be found.
     fn force(&mut self, amplitude: f64) -> Result<Plane, End> {
@@ -276,28 +338,15 @@ impl<S: PathSurface + ?Sized, F: FnMut(&RingAmplitudeSample)> Planes<'_, S, F> {
             |_| (),
         )?;
         self.path.clone_from(&search.state.path);
-        let (gradient, step) = (&search.state.evaluation.gradient, self.action.step());
-        let force = self.constraints.components(gradient)[self.amplitude] / step;
-        let residual = match &self.phase {
-            Some(phase) => largest_norm(&phase.tangent(gradient)) / step,
-            None => search.state.residuals.force,
-        };
-        let sample = RingAmplitudeSample {
-            amplitude,
-            force_ratio: force / amplitude,
-            residual,
-            search,
-        };
+        let sample = self.sample(amplitude, search);
         (self.observe)(&sample);
         let status = sample.search.status.clone();
+        let stationary = self.is_instanton(&sample);
         let plane = Plane {
             amplitude,
             force: sample.force_ratio,
         };
         self.samples.push(sample);
-        // Do not take the path at rest for the instanton.
-        let farther = (self.guess / amplitude).max(1.0);
-        let stationary = residual * farther <= self.search.force_tolerance;
         if status != PathSearchStatus::Converged || stationary {
             return Err(End::Status(status));
         }
@@ -546,6 +595,71 @@ mod tests {
         let free = free.unwrap();
         assert!(free.converged());
         assert_eq!(free.state.counts.steps, 0);
+    }
+
+    /// [`Barrier`] with its own curvature.
+    struct Exact;
+
+    impl PointSurface for Exact {
+        fn eval(&self, q: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+            Barrier.eval(q)
+        }
+    }
+
+    impl PathSurface for Exact {
+        fn search_hessians(&self, q: ArrayView2<f64>) -> Result<Vec<Array2<f64>>, SaddleError> {
+            let hessian = |x: &f64| Array2::from_diag(&array![3.0 * x * x - 1.0, 4.0]);
+            Ok(q.column(0).iter().map(hessian).collect())
+        }
+    }
+
+    #[test]
+    fn a_small_orbit_is_that_of_the_ring_without_the_reference() {
+        let bent = array![[2.0, 0.0], [0.0, 4.0]];
+        let kind = ReferenceDiscretization::default();
+        for closure in [RingClosure::Reflected, RingClosure::Periodic] {
+            let free = ring(6.6, 40, closure.clone());
+            let action = RingAction::new(bent.view(), kind, 6.6, 40, closure.clone()).unwrap();
+            let whole = closure == RingClosure::Periodic;
+            let search = |action: &RingAction, nodes: usize, guess: f64, tolerance: f64| {
+                let (start, planes) = match whole {
+                    true => swing(40, guess, 0.0),
+                    false => half_swing(40, guess),
+                };
+                let mut options = tight().with_phase(whole.then_some(0));
+                options.search.force_tolerance = tolerance;
+                options.search.maximum_nodes = nodes;
+                let mut seen = Vec::new();
+                let watch = |sample: &RingAmplitudeSample| seen.push(sample.amplitude);
+                let found =
+                    optimize_ring_amplitude(action, &start, &planes, &Exact, &options, watch);
+                let found = found.unwrap();
+                assert!(found.converged(), "{:?}", found.status);
+                (
+                    found.samples[found.selected].clone(),
+                    found.samples.len(),
+                    seen,
+                )
+            };
+            let run = |action: &RingAction, nodes: usize| {
+                search(action, nodes, 0.3, tight().search.force_tolerance)
+            };
+            let (exact, planes, seen) = run(&free, 1024);
+            assert_eq!(seen.len(), planes);
+            let (kept, before, _) = run(&action, 0);
+            assert_eq!(kept.search.ring, action);
+            let (left, after, seen) = run(&action, 1024);
+            assert_eq!((&left.search.ring, after), (&free, before));
+            assert_eq!(seen.len(), before + 1);
+            assert_eq!(seen.last(), Some(&left.amplitude));
+            assert!((left.amplitude / exact.amplitude - 1.0).abs() < 1e-8);
+            assert!((kept.amplitude / exact.amplitude - 1.0).abs() > 1e-4);
+            assert!(left.search.state.counts.steps > kept.search.state.counts.steps);
+            // From a guess above the orbit.
+            let (left, ..) = search(&action, 1024, 8.0, 1e-3);
+            assert_eq!(left.search.ring, free);
+            assert!((left.amplitude / exact.amplitude - 1.0).abs() < 1e-3);
+        }
     }
 
     /// With four links the cube of the softest motion has no part outside of

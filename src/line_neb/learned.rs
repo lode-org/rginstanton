@@ -10,10 +10,12 @@ use super::{
     EndpointBelowEnergy, InteriorRestoration, LineNebConfig, LineNebEvaluation, LineNebRule,
     LineNebSession, LineNebStatus, MeasuredBand, require_positive, segments, space_evenly, uneven,
 };
+use crate::checked;
 use crate::learned_surface::{
     LearnedSurface, MODEL_TOLERANCE, PointRows, SurfaceVariance, same_point,
 };
 use crate::mass_metric::{MassMetric, MetricCovector};
+use crate::orbit_check::refuse_wrong_band_forces;
 use crate::{BandSurface, SaddleError};
 
 /// Which images of a proposed band are measured.
@@ -218,8 +220,11 @@ impl LearnedBand {
 ///
 /// The errors of [`LineNebConfig::evaluate`] for the initial band, of both
 /// surfaces and of [`LearnedSurface::learn`]. [`SaddleError::Invalid`] for
-/// options that are not positive, for an end image without a gradient, and
-/// for a model without the variances or distances that the options need.
+/// options that are not positive, for an end image without a gradient, for a
+/// model without the variances or distances that the options need, and when a
+/// converged band's forces do not match its energies (adding that the band
+/// needs more images when the fitted scale is positive and only one to three
+/// images sit in the upper half of its barrier).
 ///
 /// # Examples
 ///
@@ -369,7 +374,7 @@ impl<S: BandSurface> BandSurface for Recorder<'_, S> {
         energies: &mut Array1<f64>,
         gradients: &mut Array2<f64>,
     ) -> Result<(), SaddleError> {
-        self.surface.eval(positions, energies, gradients)?;
+        checked::eval_band(self.surface, positions, energies, gradients)?;
         let mut record = self.record();
         record.calls += 1;
         record.push(&MeasuredBand {
@@ -412,7 +417,7 @@ where
     fn whole_bands(&mut self, initial: MeasuredBand) -> Result<LearnedBand, SaddleError> {
         let mut state = self.assess(initial)?;
         loop {
-            if let Some(status) = self.verdict(&state) {
+            if let Some(status) = self.verdict(&state)? {
                 return Ok(LearnedBand { state, status });
             }
             self.rounds += 1;
@@ -433,7 +438,7 @@ where
         let mut state = self.assess(initial)?;
         let mut path = state.band.positions.clone();
         loop {
-            if let Some(status) = self.verdict(&state) {
+            if let Some(status) = self.verdict(&state)? {
                 return Ok(LearnedBand { state, status });
             }
             self.rounds += 1;
@@ -536,22 +541,23 @@ where
         self.refusals.clear();
     }
 
-    fn verdict(&self, state: &LearnedBandState) -> Option<LearnedBandStatus> {
+    fn verdict(&self, state: &LearnedBandState) -> Result<Option<LearnedBandStatus>, SaddleError> {
         let forces = &state.evaluation;
         if self.config.accepts(forces)
             && forces.endpoint_energy_error <= self.options.endpoint_energy_tol
         {
-            return Some(if forces.enters_barrier {
+            refuse_wrong_band_forces(&state.band)?;
+            return Ok(Some(if forces.enters_barrier {
                 LearnedBandStatus::Converged
             } else {
                 LearnedBandStatus::OutsideBarrier
-            });
+            }));
         }
         // After the first refusal the model learns what the step has measured.
         if let [_, .., why] = self.refusals.as_slice() {
-            return Some(LearnedBandStatus::Stuck(why.clone()));
+            return Ok(Some(LearnedBandStatus::Stuck(why.clone())));
         }
-        (self.rounds >= self.options.max_rounds).then_some(LearnedBandStatus::RoundLimit)
+        Ok((self.rounds >= self.options.max_rounds).then_some(LearnedBandStatus::RoundLimit))
     }
 
     fn counts(&self) -> LearnedBandCounts {
@@ -628,7 +634,7 @@ where
         let from = &source.positions;
         let mut session = LineNebSession::new(self.on_model.clone(), from.clone())?;
         for _ in 0..self.options.max_model_steps {
-            match admissible(session.step(&self.rows))? {
+            match admissible(session.checked_step(&self.rows, |_| Ok(())))? {
                 Some(report) if report.status == LineNebStatus::Running => (),
                 _ => break,
             }
@@ -669,17 +675,18 @@ where
         Ok(largest_row(&moves))
     }
 
+    fn least_move(&self, positions: ArrayView2<'_, f64>) -> Result<f64, SaddleError> {
+        let q = self.metric.weight_point_rows(positions)?;
+        let (_, lengths) = segments(q.view())?;
+        Ok(LEAST_MOVE_FRACTION * lengths.sum())
+    }
+
     fn distances(&self, points: ArrayView2<'_, f64>) -> Result<Array1<f64>, SaddleError> {
-        let distances = self.model.distances(points)?.ok_or_else(|| {
+        let distances = checked::distances(self.model, points)?.ok_or_else(|| {
             SaddleError::Invalid(
                 "the model of an LI-NEB band has no lengths to measure `max_distance` in".into(),
             )
         })?;
-        if distances.len() != points.nrows() {
-            return Err(SaddleError::Shape(
-                "a model must give one distance per LI-NEB image".into(),
-            ));
-        }
         if distances.iter().any(|d| d.is_nan()) {
             return Err(SaddleError::NonFinite("LI-NEB model distances"));
         }
@@ -694,6 +701,7 @@ where
     ) -> Result<Option<MeasuredBand>, SaddleError> {
         let config = self.config.scheduled(&state.band)?;
         let from = &state.band.positions;
+        let least = self.least_move(from.view())?;
         let mut radius = self.options.max_displacement;
         for _ in 0..self.options.max_attempts {
             self.learn(from.view())?;
@@ -702,12 +710,12 @@ where
             }
             let proposal = self.propose(&config, &state.band, radius)?;
             let length = self.longest_move(from.view(), proposal.view())?;
-            if length <= LEAST_MOVE {
+            if length <= least {
                 break;
             }
             let mut band = MeasuredBand::measure(&self.surface, proposal)?;
             if self.restored(&self.surface, &config, &state.band, &mut band, radius)?
-                && self.longest_move(from.view(), band.positions.view())? > LEAST_MOVE
+                && self.longest_move(from.view(), band.positions.view())? > least
                 && let Some(forces) = admissible(config.evaluate(&band))?
                 && self.is_better(&forces, &state.evaluation)
             {
@@ -761,7 +769,7 @@ where
         }
         let from = &band.positions;
         let next = self.propose(config, band, self.options.max_displacement)?;
-        let moved = self.longest_move(from.view(), next.view())? > LEAST_MOVE;
+        let moved = self.longest_move(from.view(), next.view())? > self.least_move(from.view())?;
         Ok(moved.then_some(next))
     }
 
@@ -794,7 +802,8 @@ where
         session.resume(band)?;
         let mut last = band.clone();
         for _ in 0..self.options.recovery_steps {
-            match session.step(&self.surface) {
+            // `verdict` compares the forces of a band at rest with its energies.
+            match session.checked_step(&self.surface, |_| Ok(())) {
                 Ok(report) => {
                     self.refusals.clear();
                     if let Some(held) = &session.held {
@@ -889,7 +898,7 @@ where
             return Ok(Vec::new());
         }
         let points = band.positions.select(Axis(0), guessed);
-        let Some(variance) = self.model.variances(points.view())? else {
+        let Some(variance) = checked::variances(self.model, points.view())? else {
             return Err(SaddleError::Invalid(
                 "the model of an LI-NEB band must know its variances to choose an image".into(),
             ));
@@ -898,11 +907,6 @@ where
             energies,
             gradients,
         } = variance;
-        if energies.len() != guessed.len() || gradients.raw_dim() != points.raw_dim() {
-            return Err(SaddleError::Shape(
-                "a model must give one variance per LI-NEB image and coordinate".into(),
-            ));
-        }
         if energies.iter().chain(&gradients).any(|v| !v.is_finite()) {
             return Err(SaddleError::NonFinite("LI-NEB model variances"));
         }
@@ -974,8 +978,7 @@ struct PartlyMeasured {
     guessed: Vec<usize>,
 }
 
-/// Moves shorter than this do not tell two bands apart.
-const LEAST_MOVE: f64 = 1.0e-12;
+const LEAST_MOVE_FRACTION: f64 = 1.0e-12;
 
 fn largest_row(rows: &Array2<f64>) -> f64 {
     rows.rows().into_iter().map(norm).fold(0.0, f64::max)

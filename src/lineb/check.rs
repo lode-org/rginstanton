@@ -25,6 +25,7 @@ use super::action::l2;
 use super::mass::Masses;
 use super::optimize::{LinebConfig, LinebPath};
 use super::path::{Curve, Level};
+use crate::checked;
 use crate::error::SaddleError;
 use crate::minmode::PointSurface;
 use crate::{
@@ -46,7 +47,7 @@ fn muller_brown(x: f64, y: f64) -> (f64, [f64; 2]) {
         let dx = x - MB_X0[i];
         let dy = y - MB_Y0[i];
         let exponent = MB_AA[i] * dx * dx + MB_B[i] * dx * dy + MB_C[i] * dy * dy;
-        let weight = MB_A[i] * exponent.exp();
+        let weight = MB_A[i] * rgsafemath_core::exp_certified(exponent);
         energy += weight;
         gx += weight * (2.0 * MB_AA[i] * dx + MB_B[i] * dy);
         gy += weight * (MB_B[i] * dx + 2.0 * MB_C[i] * dy);
@@ -85,7 +86,7 @@ fn probe<S: PointSurface>(
         ));
     }
     let cartesian = masses.to_cartesian(point.view())?;
-    let (potential, gradient) = surface.eval(cartesian.view())?;
+    let (potential, gradient) = checked::eval(surface, cartesian.view())?;
     let force = masses.weighted_force(gradient.view())?;
     let gap = potential - energy;
     Ok(Sample {

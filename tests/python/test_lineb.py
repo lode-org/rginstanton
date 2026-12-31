@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import math
+import warnings
+import zlib
 
 import numpy as np
 import pytest
@@ -75,6 +77,23 @@ def test_lineb_solve_path_only_returns_nan_rate() -> None:
     slack = math.sqrt(spacing / (8.0**4) / slope)
     assert abs(result.action - exact_action) <= slack
     assert abs(result.half_period - exact_half) <= slack
+
+
+def test_noise_that_decides_the_period_is_reported() -> None:
+    positions, energy, _ = eckart_seed()
+    masses = np.array([1.0])
+
+    def noisy(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        value, gradient = eckart(x)
+        draw = np.random.default_rng(zlib.crc32(np.ascontiguousarray(x).tobytes()))
+        return value + 1e-7 * draw.normal(), gradient
+
+    exact = lineb_solve(eckart, positions, masses, energy, 1e-5, 1e-5)
+    assert exact.energy_noise is None
+    result = lineb_solve(noisy, positions, masses, energy, 1e-5, 1e-5)
+    assert result.energy_noise == pytest.approx(1e-7, rel=0.95)
+    assert result.action == pytest.approx(exact.action, rel=1e-5)
+    assert result.surface_calls["quadrature"] < 3000
 
 
 def test_lineb_batches_callback_rows_without_changing_the_solution() -> None:
@@ -160,6 +179,174 @@ def test_lineb_solve_rejects_shape_mismatches() -> None:
             molecular=True,
             max_steps=1,
         )
+
+
+@pytest.mark.parametrize("adjacent", [False, True])
+def test_molecule_on_a_fixed_surface_is_refused(adjacent: bool) -> None:
+    def surface(x: np.ndarray, field: float) -> tuple[np.ndarray, np.ndarray]:
+        first, second = x.reshape(2, 3)
+        bond = np.linalg.norm(second - first)
+        height = 1 / np.cosh(bond - 2) ** 2
+        pull = -2 * height * np.tanh(bond - 2) * (second - first) / bond
+        energy = height + field * (first**2).sum() / 2
+        return np.array([energy]), np.concatenate([field * first - pull, pull]).reshape(1, 6)
+
+    positions = np.zeros((9, 6))
+    positions[:, 3] = 2 + 0.9 * np.linspace(-np.arccosh(2), np.arccosh(2), 9)
+    masses = np.array([4.0, 1.0])
+
+    def solve(field: float, **options) -> LinebResult:
+        return lineb_solve(
+            lambda x: surface(x, field), positions, masses, 0.25, 1e-2, 1e-2,
+            endpoint_convergence=True, **options,
+        )
+
+    aligned = dict(molecular=True, adjacent_alignment=adjacent)
+    assert solve(0.0, **aligned).action > 0
+    assert solve(1.0, molecular=False).action > 0
+    with pytest.raises(RuntimeError, match="molecular=False"):
+        solve(1.0, **aligned)
+    with pytest.raises(RuntimeError, match="molecular=False"):
+        lineb_rate_from_hessians(
+            lambda x: surface(x, 1.0), positions, masses, 0.25, 8, np.zeros((9, 6, 6)), **aligned
+        )
+
+
+def collinear_transfer(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """A light atom between two others, on a line at rest."""
+    atoms = x.reshape(3, 3)
+    first, second = np.diff(atoms, axis=0)
+    a, b = np.linalg.norm(first), np.linalg.norm(second)
+    height = 1 / np.cosh((a - b) / 2) ** 2
+    slope = -height * np.tanh((a - b) / 2)
+    stretch = 3 * (a + b - 4)
+    cosine = first @ second / (a * b)
+    pull = (slope + stretch) * first / a - 0.6 * (second / b - cosine * first / a) / a
+    push = (stretch - slope) * second / b - 0.6 * (first / a - cosine * second / b) / b
+    energy = height + 1.5 * (a + b - 4) ** 2 + 0.6 * (1 - cosine)
+    return np.array([energy]), np.concatenate([-pull, pull - push, push]).reshape(1, 9)
+
+
+def test_a_linear_molecule_from_a_bent_start_has_two_rotations() -> None:
+    masses = np.array([1.0, 2.0, 1.0])
+    part = np.linspace(-1, 1, 15)
+    options = dict(hbar=0.2, molecular=True)
+
+    def hessian(x: np.ndarray) -> np.ndarray:
+        def slope(step: np.ndarray) -> np.ndarray:
+            ahead, behind = collinear_transfer(x + step)[1], collinear_transfer(x - step)[1]
+            return (ahead - behind)[0] / 2e-5
+
+        rows = np.array([slope(step) for step in 1e-5 * np.eye(9)])
+        return (rows + rows.T) / 2
+
+    def rate(bow: float) -> LinebResult:
+        positions = np.zeros((15, 9))
+        positions[:, 0], positions[:, 6] = -2, 2
+        positions[:, 3] = np.arccosh(0.4**-0.5) * part
+        positions[:, 4] = bow * (1 - part**2)
+        path = lineb_solve(
+            collinear_transfer, positions, masses, 0.4, 1e-5, 1e-5, max_steps=8000, **options
+        ).positions
+        hessians = np.array([hessian(x) for x in path])
+        return lineb_rate_from_hessians(
+            collinear_transfer, path, masses, 0.4, 32, hessians, **options
+        )
+
+    straight, bent = rate(0.0), rate(0.05)
+    assert straight.modes == bent.modes == 9 * 32 - 6
+    assert bent.log_rate_over_reactant == pytest.approx(straight.log_rate_over_reactant, abs=1e-3)
+
+
+def solve_pair(held=(0.0, 0.0, 0.0), sideways=(0.0, 0.0), noise=0.0, edge=np.inf, error=ValueError, **options):
+    """The rate of a bond that stretches over a barrier along x. Springs hold
+    its first atom, and its second one across the bond."""
+    held, sideways = np.array(held), np.array([0.0, *sideways])
+
+    def surface(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        first, second = x.reshape(2, 3)
+        if np.abs(second[1:]).max() > edge:
+            raise error("outside of the table")
+        bond = np.linalg.norm(second - first)
+        height = 1 / np.cosh(bond - 2) ** 2
+        pull = -2 * height * np.tanh(bond - 2) * (second - first) / bond
+        energy = height + (held * first**2 + sideways * second**2).sum() / 2
+        gradient = np.concatenate([held * first - pull, sideways * second + pull])
+        return np.array([energy]), (gradient + noise * np.sin(1e4 * x + np.arange(6))).reshape(1, 6)
+
+    positions = np.zeros((9, 6))
+    positions[:, 3] = 2 + 0.9 * np.linspace(-np.arccosh(2), np.arccosh(2), 9)
+    return lineb_solve(
+        surface, positions, np.array([4.0, 1.0]), 0.25, 1e-2, 1e-2,
+        **{"endpoint_convergence": True, "beads": 8, **options},
+    )
+
+
+@pytest.mark.parametrize("options", [{}, {"interpolated_hessian": True}])
+@pytest.mark.parametrize("noise", [0.0, 1e-5])
+def test_a_rate_of_a_free_molecule_without_alignment_warns(options: dict, noise: float) -> None:
+    with pytest.warns(RuntimeWarning, match="set molecular=True") as seen:
+        solve_pair(noise=noise, **options)
+    assert [warning.filename for warning in seen] == [__file__]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        solve_pair(noise=noise, beads=0)
+        solve_pair(noise=noise, molecular=True)
+        solve_pair([0.1] * 3, [0.1] * 2, noise, **options)
+        with pytest.raises(RuntimeWarning, match="set molecular=True"):
+            solve_pair(noise=noise, **options)
+
+
+def test_a_rate_names_the_motions_that_a_surface_leaves_free() -> None:
+    axis = r"turns about \(0.00, 0.00, 1.00\), so"
+    with pytest.warns(RuntimeWarning, match=f"molecule {axis}"):
+        solve_pair([0.1] * 3, [0.0, 0.1])
+    wall = r"moves along \(1.00, 0.00, 0.00\) and \(0.00, 1.00, 0.00\) and "
+    with pytest.warns(RuntimeWarning, match=wall + axis):
+        solve_pair([0.0, 0.0, 0.1], [0.0, 0.1])
+
+
+def test_a_rate_does_not_fail_where_only_a_moved_copy_does() -> None:
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert solve_pair(edge=0.1).log_rate_over_reactant is not None
+    with pytest.raises(KeyboardInterrupt):
+        solve_pair(edge=0.1, error=KeyboardInterrupt)
+    with pytest.raises(ValueError, match="outside of the table"):
+        solve_pair(edge=-1.0)
+
+
+def test_a_rate_of_a_band_that_has_not_converged_warns() -> None:
+    def surface(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        height = np.cosh(x[:, 0]) ** -2
+        off = x[:, 1] - 0.6 * height
+        slope = -2 * height * np.tanh(x[:, 0])
+        gradient = np.stack([slope * (1 - 2.4 * off), 4 * off, x[:, 2]], axis=1)
+        return height + 2 * off**2 + x[:, 2] ** 2 / 2, gradient
+
+    def rate(positions: np.ndarray) -> LinebResult:
+        step = 1e-5 * np.eye(3)
+        hessians = np.stack([(surface(x + step)[1] - surface(x - step)[1]) / 2e-5 for x in positions])
+        return lineb_rate_from_hessians(
+            surface, positions, np.ones(1), 0.4, 32, hessians, hbar=0.1, batch_surface=True
+        )
+
+    options = {"hbar": 0.1, "batch_surface": True, "max_steps": 5000}
+    straight = np.zeros((11, 3))
+    straight[:, 0] = np.linspace(-1.05, 1.05, 11)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        path = lineb_solve(surface, straight, np.ones(1), 0.4, 1e-5, 1e-5, **options)
+        assert path.log_rate_path_error is None
+        converged = rate(path.positions)
+    assert converged.log_rate_path_error < 0.05
+    with pytest.warns(RuntimeWarning, match="is no converged instanton") as seen:
+        result = rate(straight)
+    assert [warning.filename for warning in seen] == [__file__]
+    assert result.log_rate_path_error > 1
+    with pytest.warns(RuntimeWarning, match="is no converged instanton"):
+        solved = lineb_solve(surface, straight, np.ones(1), 0.4, 1e9, 1e9, beads=32, **options)
+    assert solved.log_rate_path_error > 1
 
 
 def test_lineb_fixed_endpoint_coefficient() -> None:
@@ -275,6 +462,27 @@ def test_interpolated_hessian_orbit_reuses_each_measured_replica(beads):
     np.testing.assert_array_equal(result.orbit.gradients,np.concatenate([g for _,g in observed[-beads:]]))
 
 
+def test_hessian_step_lost_in_rounding_is_an_error():
+    positions, energy, tol = eckart_seed(5)
+    positions[:, 0] += 4
+
+    def surface(x):
+        value, grad = eckart(x - np.array([4.0, 0.0, 0.0]))
+        grad[:, 1:] = 2 * x[:, 1:]
+        return value + (x[:, 1:] ** 2).sum(), grad
+
+    def rate(step):
+        return lineb_solve(
+            surface, positions, np.ones(1), energy, tol, tol, max_steps=500, beads=16,
+            interpolated_hessian=True, image_hessian_step=step,
+        ).log_rate_over_reactant
+
+    assert rate(1e-10) == pytest.approx(rate(1e-4), abs=1e-3)
+    for step in (1e-11, 1e-15, 1e-16):
+        with pytest.raises(RuntimeError, match=f"the step {step:.0e} "):
+            rate(step)
+
+
 @pytest.mark.parametrize(
     ("result", "message"),
     [
@@ -347,6 +555,40 @@ def test_rgmin_force_driven_methods_converge_to_common_action(method, extra):
     assert res.temperature == pytest.approx(ref.temperature, rel=1e-3)
 
 
+@pytest.mark.parametrize("factor", [-1.0, 27.2114, 1.889726, 0.529177])
+def test_forces_that_do_not_match_the_energies_are_named(factor: float) -> None:
+    positions, energy, tol = eckart_seed()
+
+    def scaled(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        value, gradient = eckart(x)
+        return value, factor * gradient
+
+    with pytest.raises(RuntimeError, match="forces do not match the energies"):
+        lineb_solve(scaled, positions, np.array([1.0]), energy, tol, tol, max_steps=500)
+
+
+@pytest.mark.parametrize(("factor", "blamed"), [(1.0, False), (-1.0, True), (27.2114, True)])
+def test_a_stopped_search_blames_only_wrong_forces(factor: float, blamed: bool) -> None:
+    """The images alone give right forces a scale of about 0.3 on this barrier."""
+    energy = 0.003
+    turn = math.acosh(1.0 / math.sqrt(energy))
+
+    def lopsided(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        place = np.asarray(x, dtype=np.float64).reshape(-1, 3)
+        width = np.where(place[:, 0] < 0.0, 1.0, 5.0)
+        height = np.cosh(place[:, 0] / width) ** -2
+        gradient = 2.0 * place
+        gradient[:, 0] = -2.0 * height * np.tanh(place[:, 0] / width) / width
+        return height + place[:, 1] ** 2 + place[:, 2] ** 2, factor * gradient
+
+    seed = np.zeros((7, 3))
+    seed[:, 0] = np.linspace(-turn, 5.0 * turn, 7)
+    seed[:, 1] = 0.1 * np.sin(np.linspace(0.0, np.pi, 7))
+    with pytest.raises(RuntimeError, match="LI-NEB exhausted") as stopped:
+        lineb_solve(lopsided, seed, np.array([1.0]), energy, 1e-9, 1e-9, max_steps=1)
+    assert ("do not match the energies" in str(stopped.value)) == blamed
+
+
 def test_rgmin_method_validation_errors():
     positions, energy, tol = eckart_seed()
     with pytest.raises(ValueError, match="unknown LI-NEB method"):
@@ -358,6 +600,19 @@ def test_rgmin_method_validation_errors():
         )
     with pytest.raises(RuntimeError, match="lbfgs_h0"):
         lineb_solve(eckart, positions, np.ones(1), energy, tol, tol, method="fire2", lbfgs_h0=0.2)
+
+
+@pytest.mark.parametrize("beads", [65537, 2**40, 2**62])
+def test_too_many_beads_are_an_error(beads: int) -> None:
+    positions, energy, tol = eckart_seed()
+    masses = np.array([1.0])
+    for orbit in (False, True):
+        with pytest.raises(ValueError, match="beads must be at most 65536"):
+            lineb_solve(eckart, positions, masses, energy, tol, tol, beads=beads, return_orbit=orbit)
+    with pytest.raises(ValueError, match="beads must be at most 65536"):
+        lineb_rate_from_hessians(eckart, positions, masses, energy, beads, np.zeros((len(positions), 3, 3)))
+    with pytest.raises(RuntimeError, match="from 1 to 4096 Simpson pairs"):
+        lineb_solve(eckart, positions, masses, energy, tol, tol, quadrature_pairs=beads)
 
 
 def test_lineb_rate_from_hessians_matches_full_interpolated_rate():
@@ -474,3 +729,43 @@ def test_gpridge_multipass_oie_active_learning_python():
     assert res.surface_calls["total"] > 0
 
 
+def swinging_atom():
+    """An atom of mass 1 that swings around a diatomic, at a fifth of the barrier."""
+    dalton, barrier = 1822.888, 0.05
+    a, b = 12 / 26, 14 / 26
+
+    def surface(x):
+        p = x.reshape(3, 3)
+        bond, arm = p[1] - p[0], p[2] - a * p[0] - b * p[1]
+        r, q = np.linalg.norm(bond), np.linalg.norm(arm)
+        c = bond @ arm / (r * q)
+        energy = 0.5 * (r - 2.2) ** 2 + 0.2 * (q - 2.6) ** 2 + barrier * (1 - c * c)
+        turn = -2 * barrier * c
+        along_bond = bond * ((r - 2.2) / r - turn * c / r**2) + arm * turn / (r * q)
+        along_arm = arm * (0.4 * (q - 2.6) / q - turn * c / q**2) + bond * turn / (r * q)
+        gradient = np.concatenate([-along_bond - a * along_arm, along_bond - b * along_arm, along_arm])
+        return np.array([energy]), gradient.reshape(x.shape)
+
+    angle = np.linspace(0.1, np.pi - 0.1, 17)
+    seed = np.zeros((17, 9))
+    seed[:, 0], seed[:, 3] = -1.1, 1.1
+    seed[:, 6], seed[:, 7] = 2.6 * np.cos(angle), 2.6 * np.sin(angle)
+    energy = 0.2 * barrier
+    width, root = 5 * np.sqrt(dalton), np.sqrt(energy)
+    options = dict(
+        opt_tol=1e-5 * root, perp_tol=1e-5 * root, molecular=True, max_steps=60000,
+        endpoint_convergence=True, spring=0.3 * root / width, endpoint_scale=0.3 * root / width,
+        time_step=0.1 * np.sqrt(width / root), max_move=0.05 * width,
+    )
+    return surface, seed, dalton * np.array([12.0, 14.0, 1.008]), energy, options
+
+
+def test_a_molecule_that_turns_far_takes_the_least_action_by_default() -> None:
+    surface, seed, masses, energy, options = swinging_atom()
+    default = lineb_solve(surface, seed, masses, energy, **options)
+    # The minimum over the internal coordinates, without rotation.
+    assert default.action == pytest.approx(45.38555, abs=1e-3)
+    adjacent = lineb_solve(surface, seed, masses, energy, adjacent_alignment=True, **options)
+    np.testing.assert_array_equal(default.positions, adjacent.positions)
+    first = lineb_solve(surface, seed, masses, energy, adjacent_alignment=False, **options)
+    assert first.action == pytest.approx(46.913, abs=1e-2)

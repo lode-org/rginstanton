@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render docs/_static/goswami-thermal-tiers.svg and .png from measured
+"""Render docs/source/_static/goswami-thermal-tiers.svg and .png from measured
 output of `cargo run --release --example goswami_dynamic`."""
 
 from __future__ import annotations

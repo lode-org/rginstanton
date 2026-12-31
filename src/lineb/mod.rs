@@ -78,6 +78,8 @@
 mod action;
 mod align;
 mod continue_energy;
+pub(crate) mod force_scale;
+mod free;
 mod mass;
 mod optimize;
 mod path;
@@ -91,11 +93,13 @@ pub use continue_energy::{
     Continuation, continue_from_mep, continue_from_mep_with_observer,
     continue_from_path_with_observer,
 };
+pub use free::FreeMotions;
 pub use mass::Masses;
 pub use optimize::{
     LinebCalls, LinebConfig, LinebPath, LinebReport, LinebSession, LinebStatus, LinebTurning,
+    MAX_QUADRATURE_PAIRS,
 };
-pub use rate::{HqtstRate, LinebRateOrbit, hqtst_rate, hqtst_rate_with_orbit};
+pub use rate::{HqtstRate, LinebRateOrbit, MAX_BEADS, hqtst_rate, hqtst_rate_with_orbit};
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
 pub use rate::{
     cartesian_image_hessian, hqtst_rate_from_image_hessians, hqtst_rate_from_support_hessians,
@@ -103,15 +107,19 @@ pub use rate::{
     hqtst_rate_interpolated_hessian_supports, hqtst_rate_interpolated_hessian_with_step,
     hqtst_rate_ward_interpolated_hessian_supports,
 };
+#[cfg(feature = "capi")]
+pub(crate) use rate::{check_interpolated_ring, check_ring};
 pub use ward::{
-    WardHessian, WardRigidFrame, WardStencil, ward_cartesian_hessian,
-    ward_cartesian_hessian_with_symmetry, ward_complete_from_internal_hvps, ward_rigid_frame,
+    WardFixedFrame, WardHessian, WardRigidFrame, WardRigidRank, WardStencil,
+    ward_cartesian_hessian, ward_cartesian_hessian_with_symmetry, ward_complete_from_internal_hvps,
+    ward_rigid_columns, ward_rigid_frame, ward_rigid_frame_with_rank,
 };
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
+use crate::checked;
 use crate::error::SaddleError;
 use crate::minmode::PointSurface;
 
@@ -125,12 +133,12 @@ pub(crate) struct Counted<'a, S> {
 impl<S: PointSurface> PointSurface for Counted<'_, S> {
     fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
         self.calls.fetch_add(1, Ordering::Relaxed);
-        self.surface.eval(x)
+        checked::eval(self.surface, x)
     }
 
     fn eval_batch(&self, points: ArrayView2<f64>) -> Result<Vec<(f64, Array1<f64>)>, SaddleError> {
         self.calls.fetch_add(points.nrows(), Ordering::Relaxed);
-        self.surface.eval_batch(points)
+        checked::eval_batch(self.surface, points)
     }
 
     fn hessian_vector(
@@ -138,7 +146,7 @@ impl<S: PointSurface> PointSurface for Counted<'_, S> {
         x: ArrayView1<f64>,
         v: ArrayView1<f64>,
     ) -> Result<Option<Array1<f64>>, SaddleError> {
-        let product = self.surface.hessian_vector(x, v)?;
+        let product = checked::hessian_vector(self.surface, x, v)?;
         if product.is_some() {
             self.calls.fetch_add(1, Ordering::Relaxed);
         }
@@ -146,6 +154,6 @@ impl<S: PointSurface> PointSurface for Counted<'_, S> {
     }
 
     fn excluded_modes(&self, x: ArrayView1<f64>) -> Result<Array2<f64>, SaddleError> {
-        self.surface.excluded_modes(x)
+        checked::excluded_modes(self.surface, x)
     }
 }

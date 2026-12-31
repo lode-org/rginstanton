@@ -3,11 +3,15 @@
 //! [`thermal_instanton_start`] is the call a search makes. The other public
 //! functions are the steps it is built from. Helpers stay private to this module.
 
+mod clock;
 mod evaluate;
+mod held;
 mod mesh;
 mod numeric;
 mod optimize;
+mod oscillation;
 mod period;
+mod relax;
 mod seed;
 mod sphere;
 mod start;

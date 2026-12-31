@@ -32,7 +32,9 @@
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
 use super::align::{self, Placement};
+use super::force_scale::force_scale;
 use super::mass::Masses;
+use crate::checked;
 use crate::error::SaddleError;
 use crate::minmode::PointSurface;
 use crate::projection::{ProjectionKind, force_perp};
@@ -71,6 +73,8 @@ pub(crate) struct Assembly {
     pub perp_max: f64,
     pub opt_max: f64,
     pub endpoint_max: f64,
+    /// [`force_scale`] of the images, with the trapezoidal rule on each chord.
+    pub force_scale: Option<f64>,
 }
 
 pub(crate) fn assemble<S: PointSurface>(
@@ -94,7 +98,7 @@ pub(crate) fn assemble<S: PointSurface>(
                 .row_mut(i)
                 .assign(&masses.to_cartesian(weighted.row(i))?);
         }
-        surface.eval_batch(cartesian.view())
+        checked::eval_batch(surface, cartesian.view())
     })
 }
 
@@ -203,6 +207,14 @@ fn assemble_with(
         unit.push(direction);
     }
 
+    let (mut place, mut work) = (vec![0.0], vec![0.0]);
+    for j in 0..n - 1 {
+        let pull = force.row(j).dot(&step[j]) + force.row(j + 1).dot(&step[j]);
+        place.push(place[j] + dist[j]);
+        work.push(work[j] - 0.5 * pull);
+    }
+    let force_scale = force_scale(&place, &energies.to_vec(), &work);
+
     let mut action = 0.0;
     for j in 0..n - 1 {
         action += 0.5 * (sigma[j] + sigma[j + 1]) * dist[j];
@@ -219,10 +231,13 @@ fn assemble_with(
         g.scaled_add(0.5 * both * slope[j], &force.row(j));
         g.scaled_add(-0.5 * (sigma[j] + sigma[j - 1]), &unit[j - 1]);
         g.scaled_add(0.5 * (sigma[j] + sigma[j + 1]), &unit[j]);
+        // The tangent has no length, but `compute_tangent` takes a chord below
+        // a fixed length for a pair of coinciding images.
+        let longest = dist[j - 1].max(dist[j]);
         let mut tangent = compute_tangent(
             TangentKind::Improved,
-            step[j].view(),
-            step[j - 1].view(),
+            (&step[j] / longest).view(),
+            (&step[j - 1] / longest).view(),
             energies[j],
             energies[j - 1],
             energies[j + 1],
@@ -288,12 +303,13 @@ fn assemble_with(
         perp_max,
         opt_max: opt_max.max(endpoint_max),
         endpoint_max,
+        force_scale,
     }))
 }
 
 /// `σ_w(Δ)` and `dσ_w/dΔ`.
 fn momentum(gap: f64, width: f64) -> Result<(f64, f64), SaddleError> {
-    let root = gap.hypot(width);
+    let root = rgsafemath_core::hypot_certified(gap, width);
     // `Δ + √(Δ² + w²)` cancels for `Δ < 0`; `w² / (√(Δ² + w²) − Δ)` does not.
     let inner = if gap >= 0.0 {
         gap + root

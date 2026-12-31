@@ -341,6 +341,13 @@ fn free_loop(values: &Reference, d: usize) -> (ArcTailAction, PathConstraints) {
     (action.unwrap(), cuts.unwrap())
 }
 
+/// The stored arcs are those of residual links.
+fn residual_options() -> ArcSearchOptions {
+    ArcSearchOptions::fixed_duration()
+        .with_quadrature(ArcQuadrature::Residual)
+        .with_force_tolerance(1e-10)
+}
+
 fn free_options() -> ArcSearchOptions {
     ArcSearchOptions::free_duration()
         .with_full_stationarity(false)
@@ -407,7 +414,7 @@ fn fixed_search(
 fn searches_at_fixed_times() {
     let values = values();
     let mut unit = Unit::new("FixedTimeArc", &values, 1e-10);
-    let options = ArcSearchOptions::fixed_duration().with_force_tolerance(1e-10);
+    let options = residual_options();
     let positive = options.with_quadrature(ArcQuadrature::Positive);
     for d in [1, 2] {
         let (start, broad) = ("seed", "broad_seed");
@@ -481,7 +488,7 @@ fn searches_on_the_channel_as_its_own_model() {
         (&action, &phase),
         ("fixed.2.seed", "fixed.duration"),
         &model,
-        ArcSearchOptions::fixed_duration().with_force_tolerance(1e-10),
+        residual_options(),
     );
 }
 
@@ -494,7 +501,7 @@ fn searches_on_a_gaussian_process() {
     let controls = values.vector("process.controls");
     let model = || GaussianProcess::new(0.0, controls[0], controls[1], controls[2]);
     let (action, phase) = fixed_loop(&values, 2);
-    let options = ArcSearchOptions::fixed_duration().with_force_tolerance(1e-10);
+    let options = residual_options();
     let mut unit = Unit::new("GPArcTailOptimizer, Gaussian process", &values, 1e-5);
     check_learned(
         &mut unit,
@@ -527,7 +534,7 @@ fn searches_on_a_gaussian_process() {
 fn rates_of_a_bounce() {
     let values = values();
     let mut unit = Unit::new("rate of a FixedTimeArc", &values, 1e-10);
-    let options = ArcSearchOptions::fixed_duration().with_force_tolerance(1e-10);
+    let options = residual_options();
     let normal = values.vector("fixed.1.normal");
     for (name, options) in [
         ("residual", options),
@@ -550,7 +557,7 @@ fn rates_of_a_bounce() {
         let velocity = velocity.unwrap();
         unit.check(&key("velocity"), &velocity);
         let mean = normal.dot(&velocity).abs();
-        let log_rate = rate.log_rate + (mean / rate.phase_speed).ln();
+        let log_rate = rate.mesh_log_rate + (mean / rate.phase_speed).ln();
         unit.logarithm(&key("log_rate"), log_rate);
     }
 }

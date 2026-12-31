@@ -48,7 +48,7 @@ _FIRE_VARIANTS = {
 }
 # None is the solver default for these arguments. Every other None is rejected.
 _OPTIONAL_NONE = {
-    "endpoint_kappa", "image_hessian_step", "lbfgs_h0", "method",
+    "adjacent_alignment", "endpoint_kappa", "image_hessian_step", "lbfgs_h0", "method",
     "quickmin_adapt", "fire_variant",
 }
 # lineb.images is intentionally absent from _OPTIONS: it resamples the caller
@@ -213,6 +213,12 @@ def _resample_band(positions, count):
     return np.ascontiguousarray(out, dtype=np.float64)
 
 
+def _is_default(rgconf, profile, text, path, field):
+    """Whether the profile filled the field in because the INI leaves it out."""
+    fields = rgconf.resolve_ini_detailed(profile, text, path)["fields"]
+    return fields.get(field, {}).get("status") == "defaultValue"
+
+
 def _apply_overrides(fields, options, overrides):
     unknown = [key for key in overrides if key not in _SOLVER_OPTIONS and key not in _EXTRA_FIELDS]
     if unknown:
@@ -348,6 +354,8 @@ def _publish(fields, options, count):
         if value is None:
             if option in ("endpoint_kappa", "image_hessian_step"):
                 fields["lineb." + field] = 0.0
+            elif option == "adjacent_alignment":
+                fields["lineb." + field] = bool(options.get("molecular", False))
             continue
         fields["lineb." + field] = value
     fields["lineb.images"] = int(count)
@@ -382,7 +390,8 @@ def lineb_solve_from_ini(surface, positions, atom_masses, text, *, profile="eonL
     Keyword arguments override resolved INI values and are checked before the
     solver runs. A negative tunneling energy stays valid. images of 0 keeps
     the caller band. images of 3 or more resamples that band by arc length.
-    images of 1 or 2 raises ValueError.
+    images of 1 or 2 raises ValueError. An INI without adjacent_alignment
+    takes the default of lineb_solve, not that of the profile.
     """
     rgconf = _load_rgconf()
     fields = rgconf.resolve_lineb_ini_fields(profile, text, path)
@@ -390,6 +399,10 @@ def lineb_solve_from_ini(surface, positions, atom_masses, text, *, profile="eonL
         raise ValueError("resolved LI-NEB profile must be a mapping")  # noqa: TRY004
     options = {option: fields["lineb." + field] for field, option in _OPTIONS.items()
                if "lineb." + field in fields and fields["lineb." + field] is not None}
+    if "adjacent_alignment" in options and _is_default(
+        rgconf, profile, text, path, "lineb.adjacentAlignment"
+    ):
+        options["adjacent_alignment"] = None
     _apply_overrides(fields, options, overrides)
     for key in _REQUIRED:
         if key not in options or options[key] is None:

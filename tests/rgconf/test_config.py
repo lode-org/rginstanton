@@ -344,6 +344,33 @@ def test_valid_overrides_beat_ini_values(overrides, key, expected, monkeypatch):
     assert "images" not in captured["kwargs"]
 
 
+@pytest.mark.parametrize(
+    ("line", "overrides", "expected"),
+    [
+        ("", {}, None),
+        ("", {"adjacent_alignment": None}, None),
+        ("", {"adjacent_alignment": False}, False),
+        ("adjacent_alignment = false\n", {}, False),
+        ("adjacent_alignment = false\n", {"adjacent_alignment": None}, None),
+        ("adjacent_alignment = true\n", {}, True),
+    ],
+)
+def test_an_ini_without_an_alignment_takes_the_solver_default(line, overrides, expected, monkeypatch):
+    captured = _capture(monkeypatch)
+    published = []
+    publish = config._publish
+
+    def keep(fields, options, count):
+        publish(fields, options, count)
+        published.append(fields["lineb.adjacentAlignment"])
+
+    monkeypatch.setattr(config, "_publish", keep)
+    text = _SETTINGS.replace("molecular = false\n", "molecular = true\n" + line)
+    lineb_solve_from_ini(None, np.zeros((3, 6)), np.ones(2), text, **overrides)
+    assert captured["kwargs"].get("adjacent_alignment") is expected
+    assert published == [expected is not False]
+
+
 def test_keyword_energy_beats_ini_before_solver(monkeypatch):
     captured = _capture(monkeypatch)
     lineb_solve_from_ini(None, np.zeros((3, 3)), np.ones(1), _SETTINGS, energy=-2.0)

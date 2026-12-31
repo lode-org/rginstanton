@@ -343,12 +343,14 @@ impl Ring {
         }
     }
 
+    /// The path on the surface itself.
     fn direct(&self, saddle: &Saddle) -> RingSearch {
         let surface = weighted(saddle, saddle);
-        let (planes, options) = (self.phase.as_ref(), &self.options);
-        let found =
-            optimize_ring(&self.action, &self.start, planes, &surface, options, |_| ()).unwrap();
+        let (action, options) = (&self.action, &self.options);
+        let planes = self.phase.as_ref();
+        let found = optimize_ring(action, &self.start, planes, &surface, options, |_| ()).unwrap();
         assert!(found.converged(), "{:?}", found.status);
+        assert_ne!(&found.ring, action);
         found
     }
 
@@ -465,6 +467,7 @@ fn a_gaussian_process_finds_the_ring_of_the_surface() {
         assert!(found.converged(), "{name} {:?}", found.status);
         let apart = separation(&found.state.path, &direct.state.path);
         assert!(apart < 1e-6, "{name} {apart}");
+        assert_eq!(found.ring, direct.ring);
         let change = found.state.evaluation.action - direct.state.evaluation.action;
         assert!(change.abs() < 1e-12, "{change}");
         actions.push(found.state.evaluation.action);

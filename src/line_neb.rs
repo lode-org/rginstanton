@@ -52,7 +52,9 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use rgmin::root::{RootError, brent};
 use rgmin::{Control, Method, Oracle, Solver};
 
+use crate::checked;
 use crate::mass_metric::{MassMetric, MetricCovector, MetricPoint, MetricTangent};
+use crate::orbit_check::refuse_wrong_band_forces;
 use crate::reparam::{Reparametrization, reparametrize};
 use crate::{BandSurface, SaddleError};
 
@@ -428,15 +430,17 @@ impl MeasuredBand {
     ///
     /// # Errors
     ///
-    /// The errors of [`BandSurface::eval`], and [`SaddleError::NonFinite`]
-    /// when it returns a value that is not finite.
+    /// The errors of [`BandSurface::eval`], [`SaddleError::Shape`] when it
+    /// leaves another number of energies or gradients than there are images, or
+    /// gradients of another length, and [`SaddleError::NonFinite`] when it
+    /// returns a value that is not finite.
     pub fn measure(
         surface: &impl BandSurface,
         positions: Array2<f64>,
     ) -> Result<Self, SaddleError> {
         let mut energies = Array1::zeros(positions.nrows());
         let mut gradients = Array2::zeros(positions.raw_dim());
-        surface.eval(positions.view(), &mut energies, &mut gradients)?;
+        checked::eval_band(surface, positions.view(), &mut energies, &mut gradients)?;
         if !energies.iter().all(|v| v.is_finite()) {
             return Err(SaddleError::NonFinite("LI-NEB surface energies"));
         }
@@ -696,6 +700,7 @@ pub fn fixed_energy_action(
 
 /// Fixed-energy action of a path whose potential is linear on each link.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct LinearPotentialAction {
     /// Abbreviated action over `hbar`, on the scale of
     /// [`fixed_energy_action`].
@@ -1208,7 +1213,7 @@ fn space_evenly(q: &mut Array2<f64>) -> Result<bool, SaddleError> {
     for pass in 0..PASSES {
         let before = q.clone();
         reparametrize(q, None, None, Reparametrization::Linear);
-        let resolution = 64.0 * f64::EPSILON * largest(&before).max(1.0);
+        let resolution = 64.0 * f64::EPSILON * largest(&before);
         if largest(&(&*q - &before)) <= resolution {
             return Ok(pass > 0);
         }
@@ -1225,7 +1230,7 @@ fn one_surface(
     let positions = position.insert_axis(ndarray::Axis(0));
     let mut energies = Array1::zeros(1);
     let mut gradients = Array2::zeros((1, position.len()));
-    surface.eval(positions, &mut energies, &mut gradients)?;
+    checked::eval_band(surface, positions, &mut energies, &mut gradients)?;
     if !energies[0].is_finite() || !gradients.iter().all(|value| value.is_finite()) {
         return Err(SaddleError::NonFinite("MEP seed surface"));
     }
@@ -1358,7 +1363,7 @@ const CROSSING_LIMIT: usize = 100;
 /// above the target. The descent then goes on along the force at a point before
 /// the rise, so no step runs out of the valley. The crossing is the root
 /// [`brent`] finds to rounding error, and the last point whose energy is not below
-/// the target is returned.
+/// the target is returned. A start below the target is an error.
 fn energy_slice(
     surface: &impl BandSurface,
     q: ArrayView1<'_, f64>,
@@ -1374,6 +1379,11 @@ fn energy_slice(
     let shortest = opening_step(spacing)?;
     let mut start = q.to_owned();
     let (mut energy, mut force) = at(start.view())?;
+    if energy < target {
+        return Err(SaddleError::Invalid(
+            "MEP energy slice starts below its target energy".into(),
+        ));
+    }
     while energy > target {
         let slope = force.dot(&force).sqrt();
         if slope <= 0.0 || slope.is_nan() {
@@ -1720,16 +1730,30 @@ impl LineNebSession {
     /// [`Self::endpoint_violation`] returns the same record, and the
     /// session iteration does not advance. A retry starts at the stored band
     /// with the quick-min velocity reset. [`SaddleError::Invalid`] too when
-    /// an interior image leaves the barrier and stays outside. Also
+    /// an interior image leaves the barrier and stays outside, and when the
+    /// band meets the force tolerance but its forces do not match its
+    /// energies, for example because their units differ. When the fitted force
+    /// scale is positive and only one to three images sit in the upper half of
+    /// its barrier, the error also says that the band needs more images. Also
     /// [`SaddleError::Shape`], [`SaddleError::NonFinite`],
     /// [`SaddleError::Solver`], and the errors of [`BandSurface::eval`].
     pub fn step<S: BandSurface>(&mut self, surface: &S) -> Result<LineNebReport, SaddleError> {
+        self.checked_step(surface, refuse_wrong_band_forces)
+    }
+
+    /// [`Self::step`] with `check` in place of the comparison of the forces
+    /// with the energies of a converged band.
+    fn checked_step<S: BandSurface>(
+        &mut self,
+        surface: &S,
+        check: fn(&MeasuredBand) -> Result<(), SaddleError>,
+    ) -> Result<LineNebReport, SaddleError> {
         self.endpoint_violation = None;
         let step = self
             .iteration
             .checked_add(1)
             .ok_or_else(|| SaddleError::Solver("LI-NEB iteration counter overflow".into()))?;
-        let result = self.advance(surface, step);
+        let result = self.advance(surface, step, check);
         if let Err(error) = &result {
             self.solver.forget();
             self.held = None;
@@ -1742,6 +1766,7 @@ impl LineNebSession {
         &mut self,
         surface: &S,
         step: usize,
+        check: fn(&MeasuredBand) -> Result<(), SaddleError>,
     ) -> Result<LineNebReport, SaddleError> {
         let rows = AtomicUsize::new(0);
         let measure = |q: ArrayView2<'_, f64>| -> Result<MeasuredBand, SaddleError> {
@@ -1841,6 +1866,9 @@ impl LineNebSession {
                 converged = active.accepts(&placed.evaluation);
             }
         }
+        if converged {
+            check(&placed.band)?;
+        }
         if placed.moved {
             self.solver.forget();
         }
@@ -1901,6 +1929,24 @@ mod endpoint_violation_tests {
         }
         let refused = SaddleError::Invalid("LI-NEB endpoint 0 lies below the fixed energy".into());
         assert!(LineNebEndpointViolation::from_error(&refused).is_none());
+    }
+}
+
+#[cfg(test)]
+mod string_tests {
+    use super::space_evenly;
+    use ndarray::array;
+
+    #[test]
+    fn the_spacing_does_not_depend_on_the_unit_of_length() {
+        let band = array![[0.0, 0.0], [0.7, 0.4], [1.0, 1.3], [2.0, 1.5], [3.0, 1.0]];
+        let mut spaced = band.clone();
+        assert!(space_evenly(&mut spaced).unwrap());
+        for unit in [2.0_f64.powi(-80), 2.0_f64.powi(80)] {
+            let mut scaled = &band * unit;
+            assert!(space_evenly(&mut scaled).unwrap(), "{unit:e}");
+            assert_eq!(scaled, &spaced * unit, "{unit:e}");
+        }
     }
 }
 
@@ -2148,6 +2194,25 @@ mod energy_slice_tests {
             .unwrap();
             assert_eq!(end, array![-level / slope]);
             assert_eq!(budget, 0);
+        }
+    }
+
+    #[test]
+    fn a_start_on_the_level_stays_and_one_below_it_is_refused() {
+        let slice = |level| {
+            energy_slice(
+                &Slope(1.0),
+                array![0.5].view(),
+                &MassMetric::unit(1).unwrap(),
+                level,
+                1.0,
+                &mut 1,
+            )
+        };
+        assert_eq!(slice(-0.5).unwrap(), array![0.5]);
+        for level in [-0.5 + f64::EPSILON, 1.0] {
+            let refused = slice(level).unwrap_err();
+            assert!(refused.to_string().contains("starts below"), "{refused}");
         }
     }
 }

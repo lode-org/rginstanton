@@ -39,6 +39,9 @@
 //! ```
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
+use rgsafemath_core::{
+    exp_certified, expm1_certified, ln_certified, sin_certified, sinh_certified,
+};
 
 use crate::error::SaddleError;
 use crate::exact_eigh;
@@ -68,6 +71,7 @@ pub enum ReferenceDiscretization {
 
 /// Action of one link and its derivatives with respect to the two ends.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct HarmonicLinkEvaluation {
     pub action: f64,
     pub left_gradient: Array1<f64>,
@@ -119,21 +123,21 @@ pub fn frequency_fitted_kinetic(
                 ));
             }
             if x > 0.0 {
-                ratio = x / x.sin();
+                ratio = x / sin_certified(x);
             }
             caustic = caustic.min(std::f64::consts::PI - 2.0 * x);
         } else if x > 0.0 {
             ratio = if x < 20.0 {
-                x / x.sinh()
+                x / sinh_certified(x)
             } else {
-                2.0 * x * (-x).exp() / -(-2.0 * x).exp_m1()
+                2.0 * x * exp_certified(-x) / -expm1_certified(-2.0 * x)
             };
         }
         coupling[i] = ratio * ratio / duration;
         if !(coupling[i] > 0.0 && coupling[i].is_finite()) {
             return Err(SaddleError::NonFinite("fitted kinetic coupling"));
         }
-        logarithm += coupling[i].ln();
+        logarithm += ln_certified(coupling[i]);
     }
     let l = from_modes(&vectors, &coupling);
     let l = (&l + &l.t()) * 0.5;
@@ -151,7 +155,7 @@ pub fn frequency_fitted_kinetic(
 }
 
 /// A fixed link construction over one duration.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct HarmonicReference {
     curvature: Array2<f64>,
     kernel: GaussianSegment,
@@ -210,6 +214,15 @@ impl HarmonicReference {
     /// The reference blocks of the link.
     pub fn kernel(&self) -> &GaussianSegment {
         &self.kernel
+    }
+
+    /// The construction of the link.
+    pub(crate) fn discretization(&self) -> ReferenceDiscretization {
+        if self.fitted {
+            ReferenceDiscretization::FrequencyFittedKinetic
+        } else {
+            ReferenceDiscretization::SymmetricResidual
+        }
     }
 
     /// The reference curvature, after any clipping.
