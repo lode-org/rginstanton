@@ -7,15 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-
-- Energy levels of anharmonic vibrations in one to three coordinates, each with its own mass, in Rust, C and Python. A coordinate is a line, a period such as an angle, or the distance from the axis of a bend in two directions.
-  - `Vibration::lowest` and `Vibration::below` give the levels, and `Vibration::log_partition` gives `ln Q` of all of them at a temperature. In C these are `rginstanton_vibration_lowest`, `rginstanton_vibration_below` and `rginstanton_vibration_log_partition`, and in Python `vibration_levels` and `log_partition`.
-  - The potential is a function, for which the grid grows until the levels stay, or energies at the points of a `VibrationGrid`.
-  - Each result has an error from finer grids and from ends of the range that come inwards. A level that depends on an end is refused with the name of this end. `VibrationOptions` sets where.
-  - `VibrationStates` has the waves, at any place as well, and the elements between the states of two potentials on one grid.
-  - A program in C can test for `RGINSTANTON_HAS_VIBRATION_LEVELS`.
-
 ## [0.10.0] - 2026-12-31
 
 This release takes a harmonic bath out of the rate, in Rust only, and fits each image of a molecule to the one before it by default in Rust and Python.
