@@ -361,7 +361,7 @@ struct Body {
 impl Body {
     fn new(metric: &MassMetric, path: &[Array1<f64>]) -> Result<Self, SaddleError> {
         let d = metric.len();
-        if d % 3 != 0 || path.is_empty() || path.iter().any(|q| q.len() != d) {
+        if !d.is_multiple_of(3) || path.is_empty() || path.iter().any(|q| q.len() != d) {
             return Err(SaddleError::Shape(format!(
                 "a body of {d} masses needs three coordinates per atom in every node"
             )));
