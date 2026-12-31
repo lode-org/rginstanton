@@ -236,8 +236,6 @@ With the force =r= that is left on the replicas and the Hessian =A= of the ring,
 
 The estimate leaves the prefactor out, which changes as well while the band moves. On curved valleys and a bent model molecule, in 1201 rates with an action that is off by more than 0.5, it was between 0.85 and 1.43 times the error of the action. The rate itself can miss by more: an unconverged band of that molecule missed by 1.5 with an estimate of 0.2. So relax the band until the estimate is small, and don't correct a rate with it.
 
-A small estimate is not enough where a bend is soft, as in a nearly straight molecule. Such a bend is far from its minimum at a force that the tolerance accepts, and that changes the prefactor. On model molecules, bands with exact forces that met a tolerance of 8e-4 were off in =ln k= by up to 0.17 with three atoms and by 0.9 to 3.2 with four, with estimates of 0.008 to 0.08, and up to 0.3 for the strongest bend. H + CH_4 has no such bend: it was off by at most 0.036, 0.016, 0.003 and 0.002 at tolerances of 3e-3, 1e-3, 3e-4 and 1e-4 hartree/bohr. For a molecule with a soft bend, run the band again with a tolerance ten times tighter, and trust =ln k= when it stays.
-
 * Python and the C ABI
 =rginstanton.lineb_solve(surface, positions, atom_masses, energy, opt_tol, perp_tol, molecular=False, max_steps=1000, beads=0, ...)= runs the path and any requested rate calculation. =positions= is =(n_images, 3N)=. =atom_masses= is one mass per atom. The callback receives a matrix with one Cartesian geometry per row and returns the associated energy vector and gradient matrix. A calculator exception propagates. An unconverged search raises with the C status.
 
