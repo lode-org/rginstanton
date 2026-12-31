@@ -11,6 +11,7 @@
 //! these is the surface asked again.
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, s};
+use rgsafemath_core::{expm1_certified, ln_certified, ln1p_certified};
 
 use super::mass::Masses;
 use crate::checked;
@@ -213,12 +214,12 @@ impl<S: PointSurface> Ring<'_, S> {
         ) else {
             return Ok(None);
         };
-        let velocity = (stretch(&beads) / stretch(self.beads)).ln();
+        let velocity = ln_certified(stretch(&beads) / stretch(self.beads));
         let grown = after - before;
         let clear = (grown.abs() - 2.0 * noise.of_the_change()).max(0.0);
         // A step that was cut goes on with the same change of the curvature, not
         // of its logarithm, which would be far too much for a group that turns.
-        let grown = (clear.exp_m1() / share).ln_1p().copysign(grown);
+        let grown = ln1p_certified(expm1_certified(clear) / share).copysign(grown);
         Ok(Some(0.5 * (velocity / share - grown).abs()))
     }
 
