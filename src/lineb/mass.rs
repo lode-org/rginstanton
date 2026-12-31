@@ -93,8 +93,8 @@ impl Masses {
         self.metric.sqrt_at(index)
     }
 
-    pub(crate) fn inv_sqrt_at(&self, index: usize) -> f64 {
-        self.metric.inv_sqrt_at(index)
+    pub(crate) fn inv_sqrt_at(&self, index: usize) -> Result<f64, SaddleError> {
+        self.metric.inverse_square_root(index)
     }
 
     pub(crate) fn to_weighted(

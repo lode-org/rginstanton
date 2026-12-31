@@ -412,7 +412,7 @@ fn frame_norm(
 }
 
 fn hypot(left: f64, right: f64) -> f64 {
-    left.hypot(right)
+    rgsafemath_core::hypot_certified(left, right)
 }
 
 fn normalize(vector: &Array1<f64>) -> Result<Array1<f64>, SaddleError> {

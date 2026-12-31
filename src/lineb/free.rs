@@ -6,7 +6,6 @@
 //! the highest replica, moved and turned along all motions in question, tell
 //! the two apart: neither the energy nor the net force may change.
 
-use std::f64::consts::PI;
 use std::fmt;
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, concatenate, s};
@@ -301,7 +300,7 @@ impl Frame {
         let count = motions.ncols();
         let mixture = Array2::from_shape_fn((count, count), |(i, j)| {
             let phase = (i as f64 + 0.5) * (j as f64 + 0.5) / count as f64;
-            (2.0 / count as f64).sqrt() * (PI * phase).cos()
+            (2.0 / count as f64).sqrt() * rgsafemath_core::cospi_certified(phase)
         });
         let mixed = motions.dot(&mixture);
         let atoms = image.len() / 3;
@@ -332,10 +331,11 @@ impl Frame {
 fn screw(v: [f64; 3], w: [f64; 3], x: [f64; 3]) -> [f64; 3] {
     let angle = length(w);
     let (sine, versine, rest) = if angle > 1e-4 {
+        let sin_angle = rgsafemath_core::sin_certified(angle);
         (
-            angle.sin() / angle,
-            2.0 * ((0.5 * angle).sin() / angle).powi(2),
-            (angle - angle.sin()) / angle.powi(3),
+            sin_angle / angle,
+            2.0 * (rgsafemath_core::sin_certified(0.5 * angle) / angle).powi(2),
+            (angle - sin_angle) / angle.powi(3),
         )
     } else {
         (1.0 - angle * angle / 6.0, 0.5, 1.0 / 6.0)
