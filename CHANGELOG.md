@@ -7,12 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-- With GPRidge 2.0 the feature `gpridge` uses all functions of the library again. GPRidge 2.0 starts its minor interface number at 0, and the check read only that number, so it took the library for an old one: the product of a Hessian with a vector was missing without a word, the variance of the trace of a Hessian and the joint covariance gave an error, every update refitted the model, and the Cholesky solver was never chosen. The check now reads the major and the minor number together. Hessians themselves were right before.
-- A GPRidge with a major interface number above 2 stops the build with a message.
-- `gpridge::library_limits` says what an old GPRidge lacks, which version it needs and what happens without it. The error of `Model::hessian_trace_variance` with an old GPRidge had no text and now has this one.
-
 ## [0.10.0] - 2026-12-31
 
 This release takes a harmonic bath out of the rate, in Rust only, and fits each image of a molecule to the one before it by default in Rust and Python.
