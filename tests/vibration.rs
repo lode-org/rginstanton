@@ -781,6 +781,101 @@ fn a_wall_and_values_that_are_none_are_told_apart() {
     assert!(refusal(walls).contains("a wall in the whole range"));
 }
 
+/// Energies at the points of a grid of one coordinate.
+fn sampled(coordinate: Coordinate, count: usize, of: impl Fn(f64) -> f64) -> Vec<f64> {
+    let grid = VibrationGrid::new(&[coordinate], &[count]).unwrap();
+    grid.points().column(0).iter().map(|x| of(*x)).collect()
+}
+
+#[test]
+fn a_wall_between_given_points_is_in_the_error() {
+    // The zeros of the Bessel functions J0, J1 and J2 give the levels of a disc.
+    let zeros = [
+        2.404_825_557_695_773,
+        3.831_705_970_207_512,
+        5.135_622_301_840_683,
+    ];
+    for step in 0..40 {
+        let wall = 2.0 + 0.05 * f64::from(step);
+        let within = |x: f64| {
+            if (0.0..wall).contains(&x) {
+                0.0
+            } else {
+                f64::INFINITY
+            }
+        };
+        let box_levels = [1.0, 2.0, 3.0].map(|n| 0.5 * (n * PI / wall).powi(2));
+        let disc_levels = zeros.map(|zero| 0.5 * (zero / wall).powi(2));
+        for (coordinate, states, exact) in [
+            (Coordinate::line(-1.3, 5.0, 1.0), 3, box_levels),
+            (Coordinate::plane(5.0, 1.0), 5, disc_levels),
+        ] {
+            for count in [60, 200] {
+                let energies = sampled(coordinate, count, within);
+                let values = VibrationPotential::Values {
+                    counts: &[count],
+                    energies: &energies,
+                };
+                let vibration = Vibration::new(&[coordinate], 1.0).unwrap();
+                let found = vibration.lowest(values, states).unwrap();
+                check(&found, &exact, f64::INFINITY);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_wall_that_no_wave_reaches_adds_no_error() {
+    let capped = |x: f64| {
+        let spring = 0.5 * x * x;
+        if spring > 40.0 { f64::INFINITY } else { spring }
+    };
+    for (coordinate, states, exact) in [
+        (Coordinate::line(-10.0, 10.0, 1.0), 4, [0.5, 1.5, 2.5, 3.5]),
+        // The third energy has the momenta zero and two.
+        (Coordinate::plane(10.0, 1.0), 6, [1.0, 2.0, 3.0, 3.0]),
+    ] {
+        let energies = sampled(coordinate, 90, capped);
+        let values = VibrationPotential::Values {
+            counts: &[90],
+            energies: &energies,
+        };
+        let vibration = Vibration::new(&[coordinate], 1.0).unwrap();
+        check(&vibration.lowest(values, states).unwrap(), &exact, 1e-9);
+    }
+}
+
+#[test]
+fn a_function_with_a_wall_in_a_plane_is_refused() {
+    let disc = Vibration::new(&[Coordinate::plane(5.0, 1.0)], 1.0).unwrap();
+    for beyond in [40.0, f64::INFINITY] {
+        let mut well = at(|q| if q[0] < 3.1 { 0.0 } else { beyond });
+        let reason = refusal(disc.lowest(VibrationPotential::Function(&mut well), 1));
+        assert!(reason.contains("The range is not enough"), "{reason}");
+    }
+}
+
+#[test]
+fn more_levels_than_the_classical_number_are_refused() {
+    let turn = Vibration::new(&[Coordinate::periodic(0.0, 2.0 * PI, 1.0)], 1.0).unwrap();
+    let mut wells = at(|q| 40.0 * (1.0 - (3.0 * q[0]).cos()));
+    let lowest = turn
+        .lowest(VibrationPotential::Function(&mut wells), 3)
+        .unwrap();
+    let above = lowest.levels[2].energy + 1e-3;
+    for (most, is_enough) in [(2, false), (3, true)] {
+        let limited =
+            (turn.clone()).with_options(VibrationOptions::default().with_max_levels(most));
+        let found = limited.below(VibrationPotential::Function(&mut wells), above);
+        if is_enough {
+            assert_eq!(found.unwrap().levels.len(), 3);
+        } else {
+            let reason = refusal(found);
+            assert!(reason.contains("3 levels are below"), "{reason}");
+        }
+    }
+}
+
 #[test]
 fn limits_of_a_grid_are_named() {
     let line = Coordinate::line(-6.0, 6.0, 1.0);

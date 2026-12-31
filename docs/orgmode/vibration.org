@@ -88,7 +88,9 @@ known levels. None of 46,573 levels from a function was off by more than its err
 
 - A potential with a jump, such as a square well, gives about two or three digits, and the
   error says so. Its size comes from the jump, because a level changes at random from
-  grid to grid there.
+  grid to grid there. In a plane a function with a jump or a wall that a wave comes to is
+  refused as if the range were not enough. Energies on a grid can have a wall there, with a
+  large error.
 - The error of $\ln Q$ also holds the levels above the last one, from the classical phase
   space.
 

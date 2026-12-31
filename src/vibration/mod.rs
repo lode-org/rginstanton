@@ -28,7 +28,8 @@
 //!
 //! with Jacobi polynomials `p_k`, whose kinetic energy the Gauss-Legendre points in
 //! `u` integrate exactly. The potential is diagonal at the points. Points with an
-//! energy above `2 K` are left out.
+//! energy above `2 K` are left out. Next to a plane, and in smaller sets of functions,
+//! they stay with the energy `2 K`.
 //!
 //! `K` starts at 2.5 times the energy that is asked for and grows by half until the
 //! levels stay. The number of levels that a potential can have at an energy comes
@@ -49,7 +50,8 @@
 //!
 //! Energies at given points say nothing of the potential between them. Smaller sets of
 //! functions on the same points give the error there, and it holds for a potential that is
-//! smooth between the points.
+//! smooth between the points. Where a wave comes to points with an infinite energy, the
+//! error also has what the place of this wall between the points can change.
 //!
 //! The error of `ln Q` is the mean of these errors over the levels at the temperature,
 //! with the part of `Q` from levels at an end and that of all levels above the last one.
@@ -139,7 +141,9 @@ const SURVEY: [usize; 3] = [1024, 96, 32];
 #[non_exhaustive]
 pub enum VibrationPotential<'a> {
     /// The energies at places, with a place in each row and a coordinate in each
-    /// column. An energy can be infinite, which is a wall.
+    /// column. An energy can be infinite, which is a wall. In a plane a level whose wave
+    /// comes to a wall or a jump is refused, because the points move with the end of the
+    /// range, and what they change there cannot be told from what the end changes.
     ///
     /// The places are chosen here, and the grid grows until the levels stay.
     #[allow(clippy::type_complexity)]
@@ -147,7 +151,9 @@ pub enum VibrationPotential<'a> {
     /// The energies at the points of a [`VibrationGrid`] with these coordinates and `counts`,
     /// in the order of [`VibrationGrid::points`].
     ///
-    /// The grid cannot grow, so the error comes from smaller sets of functions on it.
+    /// The grid cannot grow, so the error comes from smaller sets of functions on it. An
+    /// infinite energy is a wall, also in a plane, and the error is large where a wave
+    /// comes to it.
     Values {
         /// Number of points of each coordinate.
         counts: &'a [usize],
@@ -322,6 +328,8 @@ struct Found {
     ends: Vec<[f64; 2]>,
     /// Mean of what the potential does between the points.
     between: f64,
+    /// The same for a step at the points with an infinite energy.
+    wall: f64,
     /// At all points, times the roots of their weights.
     amplitudes: Option<Vec<f64>>,
 }
@@ -355,6 +363,8 @@ struct Series {
     /// What a jump of the potential between two points can still change. It is zero for a
     /// smooth potential.
     jump: f64,
+    /// What the place of a wall between two given points can still change.
+    wall: f64,
 }
 
 impl Series {
@@ -369,6 +379,10 @@ impl Series {
     /// before it let expect. Where they do not shrink yet, the largest of all changes
     /// decides, made smaller by the root of the growth at each step.
     fn rest(&self, noise: f64) -> f64 {
+        self.rest_by_changes(noise).max(self.wall)
+    }
+
+    fn rest_by_changes(&self, noise: f64) -> f64 {
         if self.is_missing() {
             return f64::INFINITY;
         }
@@ -466,6 +480,7 @@ impl Solved {
                 Series {
                     changes: [&[change], earlier].concat(),
                     jump: if is_rough { own.between } else { 0.0 },
+                    wall: 0.0,
                 }
             })
             .collect()
@@ -1065,7 +1080,16 @@ impl Vibration {
                 self.settle_function(source, classical.lowest, asked, goal, keep_waves)?
             }
         };
-        Ok(settled.only(request))
+        let settled = settled.only(request);
+        // The classical number is an estimate, and equal wells can have more levels.
+        let states: usize = settled.solved.found.iter().map(Found::degeneracy).sum();
+        if request.below.is_finite() && states > self.options.max_levels {
+            return Err(SaddleError::Invalid(format!(
+                "{states} levels are below {:.6e}, and max_levels is {}",
+                request.below, self.options.max_levels
+            )));
+        }
+        Ok(settled)
     }
 
     fn settle_function(
@@ -1303,7 +1327,11 @@ impl Vibration {
             series = finer.series(&coarser, &series);
             coarser = finer;
         }
-        let series = solved.series(&coarser, &series);
+        let mut series = solved.series(&coarser, &series);
+        // All sets of functions have the wall at the same points.
+        for (series, own) in series.iter_mut().zip(&solved.found) {
+            series.wall = own.wall;
+        }
         if series.iter().any(Series::is_missing) {
             return Err(too_few());
         }
@@ -1431,6 +1459,14 @@ impl Vibration {
         let rounding = 4.0 * f64::EPSILON * (highest * (grid.len() as f64).sqrt() + absolute);
 
         let between = misfit(&grid, &potential);
+        let step: Vec<f64> = (energies.iter())
+            .map(|own| if own.is_finite() { 0.0 } else { wall - lowest })
+            .collect();
+        let at_walls = misfit(&grid, &step);
+        let mean = |amplitudes: &[f64], of: &[f64]| {
+            let parts = amplitudes.iter().zip(of).map(|(own, of)| own * own * of);
+            sum2(&parts.collect::<Vec<f64>>())
+        };
 
         let mut found: Vec<Found> = Vec::new();
         let mut limit = asked.request.below - lowest;
@@ -1491,11 +1527,8 @@ impl Vibration {
                     energy: energy + lowest,
                     residual: pairs.residuals[k],
                     ends: self.ends(&grid, &amplitudes),
-                    between: sum2(
-                        &(amplitudes.iter().zip(&between))
-                            .map(|(own, between)| own * own * between)
-                            .collect::<Vec<f64>>(),
-                    ),
+                    between: mean(&amplitudes, &between),
+                    wall: mean(&amplitudes, &at_walls),
                     amplitudes: keep_waves.then_some(amplitudes),
                 });
             }
