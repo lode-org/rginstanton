@@ -38,6 +38,8 @@ potential in those units.
 | =hqtst_rate_from_support_hessians= | Compute the harmonic rate from precomputed Cartesian Hessians supplied on a chosen subset of band images. |
 | =hqtst_rate_ward_interpolated_hessian_supports= | Build support-subset Hessians via molecular Ward rigid-column completion and interpolate them onto the rate ring. |
 | =ward_rigid_frame= | Build the orthonormal mass-weighted rigid/internal basis =(U, Q)= and exact off-stationary Ward columns =C = W U = B Z Σ⁻¹=. |
+| =ward_rigid_frame_with_rank= | Build a =WardFixedFrame= at a caller-chosen =WardRigidRank= of 3, 5, or 6. Rank 3 is the three translations. |
+| =ward_rigid_columns= | Rebuild =C= from a stored =Z Σ⁻¹= and another gradient, without a new decomposition. |
 | =ward_complete_from_internal_hvps= | Reconstruct symmetric mass-weighted and Cartesian Hessians from internal directional derivatives =W Q= and a =WardRigidFrame=. |
 | =ward_cartesian_hessian= | Evaluate internal directional derivatives with a =WardStencil= (=Central=, =FivePointD5=, or =SevenPointD7=) and complete the Hessian. |
 | =ward_cartesian_hessian_with_symmetry= | Same as =ward_cartesian_hessian= with explicit control over rotational symmetry inclusion (=include_rotations=). |
@@ -141,6 +143,28 @@ directional derivatives with a centered =WardStencil= (=Central=,
 =ward_complete_from_internal_hvps=, and report diagnostics on =WardHessian=
 (=rigid_rank=, =min_rigid_singular_value=, =rigid_residual=, =rigid_skew=, and
 =internal_skew=).
+
+=ward_rigid_frame_with_rank= fixes that rank with =WardRigidRank=.
+Rank 3 keeps the three translations, not the leading three singular vectors
+of the six generators.
+Ranks 5 and 6 keep that many leading singular directions of those generators.
+A request above the numerical rank, the count of singular values above
+$\epsilon \cdot 3N \cdot \sigma_{\max}$, is refused.
+The nearly-linear reduction drops a rotation smaller than one hundredth of
+the largest one.
+It stays on =ward_rigid_frame= and does not apply to a fixed rank.
+A fixed rank of 6 that keeps a tiny sixth singular value divides the rotated
+gradient by that singular value, so gradient noise is amplified.
+=WardFixedFrame::combination= is $Z \Sigma^{-1}$.
+Its first three rows are translations along $x$, $y$, and $z$.
+The next three, when present, are the right-handed rotations
+$e_x \times (x - x_{\mathrm{COM}})$, $e_y \times (x - x_{\mathrm{COM}})$,
+and $e_z \times (x - x_{\mathrm{COM}})$.
+=WardFixedFrame::columns= and =ward_rigid_columns= rebuild $C$ for another
+gradient without a new decomposition.
+One atom uses =Masses::coordinates=, because =Masses::molecule= needs two
+atoms.
+A stored factor whose rank exceeds the number of coordinates is refused.
 
 =hqtst_rate_ward_interpolated_hessian_supports= applies Ward completion on a
 caller-selected subset of support images (optionally reusing already-measured

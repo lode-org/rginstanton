@@ -1030,7 +1030,7 @@ dependencies = [
  "rgmin",
  "rgpot-core",
  "rgsaddle",
- "rgsafemath-core 0.14.1",
+ "rgsafemath-core 0.25.0",
  "serde_json",
 ]
 
@@ -1096,9 +1096,9 @@ dependencies = [
 
 [[package]]
 name = "rgsafemath-core"
-version = "0.14.1"
+version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "629127cbcc4c5be13c2b6bc50e96da0e5214993e27314284c12d879bd632c0ce"
+checksum = "43ec77f7911ad9d06700d6acd963b703a9636a9fc014779504ad89495042a2ef"
 dependencies = [
  "ndarray",
 ]

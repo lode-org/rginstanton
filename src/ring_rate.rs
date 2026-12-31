@@ -183,7 +183,10 @@ impl StationaryPoint {
         let (values, vectors) = exact_eigh(inner.view())?;
         let modes = basis.dot(&vectors);
         // The logarithm changes by `tr(W dH)`.
-        let own = |v: &f64| -0.25 * duration / (v.sqrt() * (0.5 * duration * v.sqrt()).tanh());
+        let own = |v: &f64| {
+            -0.25 * duration
+                / (v.sqrt() * rgsafemath_core::tanh_certified(0.5 * duration * v.sqrt()))
+        };
         let width = from_modes(&modes, &values.iter().map(own).collect());
         let bending = motion.bending(shape, &self.position, &hessian)?;
         let mut square = 0.0;
@@ -219,9 +222,10 @@ impl StationaryPoint {
         let vibrations: f64 = curvatures
             .iter()
             .filter(|v| **v > 0.0)
-            .map(|v| 2.0_f64.ln() + log_sinh_positive(0.5 * duration * v.sqrt()))
+            .map(|v| std::f64::consts::LN_2 + log_sinh_positive(0.5 * duration * v.sqrt()))
             .sum();
-        let free = orbit.directions.ncols() as f64 * (2.0 * PI * reduced_planck * duration).ln();
+        let free = orbit.directions.ncols() as f64
+            * rgsafemath_core::ln_certified(2.0 * PI * reduced_planck * duration);
         Ok(orbit.log_volume - 0.5 * free - vibrations)
     }
 }
@@ -382,7 +386,8 @@ impl MetastableWell {
             point.log_partition(&self.motion, self.reduced_planck, duration, unstable)
         };
         let barrier = saddle.energy - self.minimum.energy;
-        Ok(self.equivalent.ln() - (2.0 * PI * duration).ln()
+        Ok(rgsafemath_core::ln_certified(self.equivalent)
+            - rgsafemath_core::ln_certified(2.0 * PI * duration)
             + (partition(saddle, 1)? - partition(&self.minimum, 0)?)
             - duration * barrier / self.reduced_planck)
     }
@@ -464,7 +469,7 @@ impl MetastableWell {
         let family = [FamilyLoop {
             action,
             weight: own.duration,
-            log_jacobian: phase_speed.ln() + moving.orbit.log_volume,
+            log_jacobian: rgsafemath_core::ln_certified(phase_speed) + moving.orbit.log_volume,
             fluctuations: own.clone(),
         }];
         let residuals = chain.apply(moving.planes.view())?;
@@ -498,9 +503,12 @@ impl MetastableWell {
         let rested = self
             .minimum
             .error_of_noise(&self.motion, ring.duration(), noise)?;
-        let log_rate_error = weight.error.hypot(DEVIATIONS * moved.hypot(rested));
+        let log_rate_error = rgsafemath_core::hypot_certified(
+            weight.error,
+            DEVIATIONS * rgsafemath_core::hypot_certified(moved, rested),
+        );
         Ok(RingRate {
-            log_rate: weight.logarithm - partition + self.equivalent.ln(),
+            log_rate: weight.logarithm - partition + rgsafemath_core::ln_certified(self.equivalent),
             log_rate_error,
             error_is_lower_limit: unseen.is_some_and(|change| change > log_rate_error),
             mesh_log_rate,

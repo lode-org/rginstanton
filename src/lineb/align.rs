@@ -176,7 +176,7 @@ pub(crate) fn refuse_fixed_surface<S: PointSurface>(
     let axis = [2.0 / 7.0, 3.0 / 7.0, 6.0 / 7.0];
     let mut copies = Array2::zeros((2, x.len()));
     for (side, sign) in [1.0_f64, -1.0].into_iter().enumerate() {
-        let (sin, cos) = sign.sin_cos();
+        let (sin, cos) = rgsafemath_core::sincos_certified(sign);
         for atom in 0..atoms {
             let r = [0, 1, 2].map(|k| x[3 * atom + k] - com[k]);
             let along: f64 = (0..3).map(|k| axis[k] * r[k]).sum();

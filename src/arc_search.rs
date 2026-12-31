@@ -744,9 +744,10 @@ impl<'a, S: PathSurface + ?Sized> Search<'a, S> {
             ArcDuration::Free => residuals.energy / options.energy_tolerance,
             ArcDuration::Fixed => 0.0,
         };
-        force
-            .hypot(energy)
-            .hypot(residuals.constraint / options.constraint_tolerance)
+        rgsafemath_core::hypot_certified(
+            rgsafemath_core::hypot_certified(force, energy),
+            residuals.constraint / options.constraint_tolerance,
+        )
     }
 
     /// Whether the action changed as the quadratic model of `state` said. A

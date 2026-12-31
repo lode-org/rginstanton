@@ -7,25 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-
-- `MetastableWell::ring_rate_with_beside` gives the rate of `ring_rate` with a `log_rate_error` that knows how a soft vibration changes along itself. It asks once for the Hessians beside the ring, where noise in the forces moves it most. On rings of systems held in place, with a soft bend and noise of 1e-5 to 3e-4 in every force, 156 of 354 rates missed the rate without noise by more than the error of `ring_rate`, and none misses this one. On 360 rings in curved valleys and on free molecules the errors hardly change. With exact forces the error can be up to four times that of `ring_rate` beside a bend of 0.003 rad, because the gradients on the ring can't exclude a small noise.
-- `RingRate::error_is_lower_limit` says when the error of `ring_rate` leaves out something larger than itself: a soft vibration of a system held in place changes along itself, and noise in the forces moves the ring along it. The nodes near the minimum tell how large that change is. On the same rings 153 of the 156 rates that missed have the mark, and none of the 360 in curved valleys. Of the 253 marked rates none had an error that `ring_rate_with_beside` left within a quarter of its size. No other field changes.
-
-### Fixed
-
-- `ArcState::rate` gave rates that were off to one side, by more than their `log_rate_error`, when the forces had noise and a soft vibration decides the rate. The path was off its minimum at a force that the tolerance accepts, and the error covered the links alone.
-  - `optimize_arc` goes on after it has converged until only the noise of the forces is left, as `optimize_ring` does. It then takes one more set of search Hessians beside the path. With noise of 1e-4 the arcs with a very soft bend below take about 350 evaluations on average instead of 175, and 420 Hessians instead of 110. On 624 searches with exact forces and tolerances of 1e-7, the default, and below no digit and no count changed.
-  - `log_rate_error` of `ArcRate` has a part for the noise of the forces. It takes the minimum of the action to be exact.
-  - On arcs beside a very soft bend with noise of 1e-4 in every force, 51 of 72 rates missed the rate without noise by more than their error, and none does now. The mean shift of `ln k` was -0.28 and is -0.007. At 3e-4 1 of 70 misses, where 55 did.
-- `optimize_learned_ring` and `optimize_learned_arc` go on in the same way, with the curvature of the model. With a model 5 % off, 75 of 644 rates of bent molecules missed by more than their error at noise of 1e-5 to 3e-4, and 2 do now. These rings take about 920 evaluations on average at 1e-4 instead of 540.
-- `MetastableWell::ring_rate` gave rates of bent molecules that were off to one side, by more than their `log_rate_error`, when the forces had noise. A soft bend is far from its minimum at a force that a tolerance above the noise accepts, and the rate took its Hessians there.
-  - `optimize_ring` goes on after it has converged until only the noise of the forces is left, in at most eight steps with new Hessians, and more only where `maximum_step` cuts them short. A first path that has already converged takes one set of Hessians, where it took none. On 296 model wells with exact forces, tolerances of 1e-7, the default, and below changed no digit and no call. A tolerance of 1e-3 takes about a sixth more evaluations. With noise of 1e-4 the rings of the molecules below take 256 on average instead of 170.
-  - The step in `ring_rate` that takes the nodes onto the orbit changes the Hessian as the rotations of a molecule ask. With exact forces that moves rates of molecules by less than a tenth of their error, and those of other systems not at all.
-  - `log_rate_error` has a part for the noise of the forces, on the ring and at the well. It can be above 1 for a molecule that is hardly bent, which says that the rate is unknown at this noise. Only the part of the links refuses a rate, because more links do not help against noise. For a system that is held in place this part can be too small where a very soft vibration decides the rate. `error_is_lower_limit` tells where, and `ring_rate_with_beside` closes that gap.
-  - On rings of 30 bent molecules with noise of 1e-4 in every force, 133 of 212 rates missed the rate without noise by more than their error, and 2 of 217 do now. With an exact well the mean shift of `ln k` was -0.29 for bends below 0.1 rad and is -0.01, and the median error fell from 1.4e-2 to 2.0e-3. What is left comes mostly from the minimum of the well: relax it as far as the forces allow.
-
-## [0.10.0] - 2026-12-28
+## [0.10.0] - 2026-12-31
 
 This release takes a harmonic bath out of the rate, in Rust only, and fits each image of a molecule to the one before it by default in Rust and Python.
 
@@ -35,6 +17,11 @@ Rust callers of `optimize_ring`, `optimize_learned_ring` and `optimize_ring_ampl
 
 ### Added
 
+- A caller can fix the rigid rank of a Ward frame with `ward_rigid_frame_with_rank` and a `WardRigidRank`.
+  Rank 3 covers the three translations, and rank 5 or 6 covers the leading singular directions of the six rigid generators, also for a nearly linear molecule.
+  The function refuses a rank above the numerical rank.
+  For another gradient on the same frame, `WardFixedFrame::columns` and `ward_rigid_columns` compute the rigid columns without a second decomposition.
+  The existing `ward_rigid_frame` keeps its own choice of rank and its results.
 - A harmonic bath on a ring: `bound_kernel` gives the imaginary-time kernel that a harmonic bath leaves on the coordinates it couples to, at each frequency of the ring. It takes the products of the bath stiffness with an orthonormal basis that contains the coupling. On a complete basis the kernel is exact, and on a smaller one it lies between two bounds. `log_rate_sensitivity` turns that gap into the largest change of the logarithm of a ring rate, and refuses a ring that is no orbit of the surface with its bath (`RingSample::require_orbit`). `BathModel`, `bound_response`, `ring_matrix`, `project_ring` and `influence` are the parts.
 - The rate over a parabolic barrier that is coupled to a harmonic bath, above the crossover temperature: `log_escape_rate`, `wolynes_factor` and `crossover_temperature`, for the ohmic and the Drude friction of `MemoryFriction`. At and below the crossover they return an error. `log_escape_rate_with_kernel` takes any other bath, and `discretize_drude` gives the oscillators of a Drude bath.
 - `MetastableWell::require_orbit` refuses a ring that is no orbit of the surface, and `require_orbit` does so for the energies and momenta of any path. `RingRate` and `ArcRate` have the field `energy_spread`.
@@ -89,7 +76,11 @@ Rust callers of `optimize_ring`, `optimize_learned_ring` and `optimize_ring_ampl
 
 ### Changed
 
-- The crate needs `rgsafemath-core` 0.14.
+- Route production elementary math through `rgsafemath-core` 0.25 with a clippy guard blocking host float methods outside tests.
+- `mass_metric`, `MassMetric`, `MetricPoint`, `MetricTangent` and `MetricCovector` come from `rgsaddle`, so one metric serves both crates.
+  `weight_point_rows`, `unweight_point_rows`, `weight_force_rows` and `unweight_covector_rows` are public.
+  On a unit metric, `sqrt_at` panics past the last coordinate, where it returned 1.0.
+  The orbits of `RigidMotion` keep the same values.
 - Twelve result structures of the Rust interface are `#[non_exhaustive]`, as those of the ring and arc searches are, so that a later field breaks nobody: `HqtstRate`, `LinebRateOrbit`, `LinebReport`, `LinebTurning`, `WardHessian`, `GoswamiFactor`, `ThermalGoswamiResult`, `HarmonicTail`, `HarmonicLinkEvaluation`, `RestrictedDeterminant`, `LinearPotentialAction` and `TrajectoryPoint`. Read their fields as before. A pattern that takes one apart needs `..`, and code outside the library can no longer build one. Structures that a caller fills in stay open.
 - An omitted `image_hessian_step` is the cube root of machine epsilon times the Cartesian length of the path, the step that the bead Hessian has. It was a mass-weighted length, which changed with the units and with the distance of the molecule from the origin.
 - `MetastableWell::ring_rate` and `ArcState::rate` refuse a path whose energy changes by more than 0.6 of the height that it climbs (0.8 with the force-gradient correction), with an error that asks for more links. With too few links a search converges on paths that the mesh holds and not the surface. On a tilted double well at 0.05 of the crossover temperature, three rings of 32 nodes had the rates `exp(-22.06)`, `exp(-25.02)` and `exp(-27.08)` without an error, where the exact one is `exp(-26.90)`.
@@ -115,6 +106,11 @@ Rust callers of `optimize_ring`, `optimize_learned_ring` and `optimize_ring_ampl
 
 ### Fixed
 
+- `MetastableWell::ring_rate` gave rates of bent molecules that were off to one side, by more than their `log_rate_error`, when the forces had noise. A soft bend is far from its minimum at a force that a tolerance above the noise accepts, and the rate took its Hessians there.
+  - `optimize_ring` goes on after it has converged until only the noise of the forces is left, in at most eight steps with new Hessians, and more only where `maximum_step` cuts them short. A first path that has already converged takes one set of Hessians, where it took none. On 296 model wells with exact forces, tolerances of 1e-7, the default, and below changed no digit and no call. A tolerance of 1e-3 takes about a sixth more evaluations. With noise of 1e-4 the rings of the molecules below take 256 on average instead of 170.
+  - The step in `ring_rate` that takes the nodes onto the orbit changes the Hessian as the rotations of a molecule ask. With exact forces that moves rates of molecules by less than a tenth of their error, and those of other systems not at all.
+  - `log_rate_error` has a part for the noise of the forces, on the ring and at the well. It can be above 1 for a molecule that is hardly bent, which says that the rate is unknown at this noise. Only the part of the links refuses a rate, because more links do not help against noise. For a system that is held in place this part can be too small where a very soft vibration decides the rate.
+  - On rings of 30 bent molecules with noise of 1e-4 in every force, 133 of 212 rates missed the rate without noise by more than their error, and 2 of 217 do now. With an exact well the mean shift of `ln k` was -0.29 for bends below 0.1 rad and is -0.01, and the median error fell from 1.4e-2 to 2.0e-3. What is left comes mostly from the minimum of the well: relax it as far as the forces allow.
 - The rates of a linear molecule no longer count a third rotation when its atoms are a little off the line, as after every search. The rotation took the place of one bend and came with a moment of inertia of almost zero. 0.9.0 and 0.9.1 have this too.
   - For a molecule of three atoms relaxed from a bent start, `ln k` of `MetastableWell::log_transition_state_rate` was off by up to 11, that of the LI-NEB rates by 1.7 to 3.4, and that of `ring_rate` with noise in the forces by 5.5 to 22.3, with an error of at most 1. All three now have the value of the molecule on its line.
   - The Hessians decide: a turn about the axis is as stiff as a bend in a linear molecule, and costs nothing in a bent one. The rates of bent molecules keep every digit. Where noise in the forces hides the shape of a molecule that is bent by a few hundredths of a radian or less, the rate is refused with the reason.
