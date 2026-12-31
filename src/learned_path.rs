@@ -105,8 +105,8 @@ use crate::error::SaddleError;
 use crate::learned_surface::{LearnedSurface, MODEL_TOLERANCE, most_uncertain_nodes};
 use crate::modelled_surface::ModelledSurface;
 use crate::path_search::{
-    PathConstraints, PathSearchCounts, PathSearchStatus, PathSurface, Stepper, evaluate_points,
-    separation, stacked,
+    PathConstraints, PathSearchCounts, PathSearchStatus, PathSurface, Settles, Stepper,
+    evaluate_points, separation, stacked,
 };
 use crate::ring::{RingAction, RingClosure};
 use crate::ring_search::{self, RingSearch, RingSearchOptions, RingState};
@@ -188,6 +188,9 @@ with_setters!(LearnedPathOptions<T> {
 /// remembers are not measured again, so that a search can be taken up where
 /// another one ended.
 ///
+/// A search that has converged goes on until only the noise of the forces is
+/// left, with the curvature of the model and the forces of the surface.
+///
 /// # Errors
 ///
 /// Those of the surface, of the model and of the input. A search that
@@ -200,7 +203,7 @@ pub fn optimize_learned_arc<S, M>(
     constraints: &PathConstraints,
     surface: &ModelledSurface<'_, S, M>,
     options: &LearnedPathOptions<ArcSearchOptions>,
-    observe: impl FnMut(&ArcState),
+    mut observe: impl FnMut(&ArcState),
 ) -> Result<ArcSearch, SaddleError>
 where
     S: PointSurface + ?Sized,
@@ -215,7 +218,19 @@ where
         arc_search::Search::begin(action, constraints, surface, limits, start)?;
     search.strict = true;
     let mut learner = Learner::new(search, surface, options, before);
-    let (state, status) = learner.finish(first, options.search.maximum_iterations, observe)?;
+    let limit = options.search.maximum_iterations;
+    let (mut state, status) = learner.finish(first, limit, &mut observe)?;
+    if status == PathSearchStatus::Converged {
+        state = learner
+            .search
+            .settle_and_look(state, false, limit, |state| {
+                let mut state = state.clone();
+                state.counts.evaluations = surface.evaluations() - before[0];
+                state.counts.batches = surface.batches() - before[1];
+                observe(&state);
+            })?;
+        learner.count(&mut state, 0);
+    }
     Ok(ArcSearch { state, status })
 }
 
@@ -249,11 +264,58 @@ where
     let none = PathConstraints::none(action.nodes() * action.dimension());
     let constraints = constraints.unwrap_or(&none);
     let before = [surface.evaluations(), surface.batches()];
+    let mut found = learned_ring(
+        action,
+        initial,
+        constraints,
+        surface,
+        options,
+        before,
+        &mut observe,
+    )?;
+    if found.converged() {
+        let watch = |state: &RingState| observe(&counted(state, surface, before));
+        found.settle(constraints, Vec::new(), surface, &options.search, watch)?;
+    }
+    found.state = counted(&found.state, surface, before);
+    Ok(found)
+}
+
+/// `state` with the work of `surface` since `before` in its counts.
+fn counted<S, M>(
+    state: &RingState,
+    surface: &ModelledSurface<'_, S, M>,
+    before: [usize; 2],
+) -> RingState
+where
+    S: PointSurface + ?Sized,
+    M: LearnedSurface + PathSurface + ?Sized,
+{
+    let mut state = state.clone();
+    state.counts.evaluations = surface.evaluations() - before[0];
+    state.counts.batches = surface.batches() - before[1];
+    state
+}
+
+/// The search of [`optimize_learned_ring`] to its tolerance.
+fn learned_ring<S, M>(
+    action: &RingAction,
+    initial: &[Array1<f64>],
+    constraints: &PathConstraints,
+    surface: &ModelledSurface<'_, S, M>,
+    options: &LearnedPathOptions<RingSearchOptions>,
+    before: [usize; 2],
+    observe: &mut impl FnMut(&RingState),
+) -> Result<RingSearch, SaddleError>
+where
+    S: PointSurface + ?Sized,
+    M: LearnedSurface + PathSurface + ?Sized,
+{
     let (search, first) =
         ring_search::Search::begin(action, constraints, surface, options.search, initial)?;
     let limit = options.search.maximum_iterations;
     let (state, status) =
-        Learner::new(search, surface, options, before).finish(first, limit, &mut observe)?;
+        Learner::new(search, surface, options, before).finish(first, limit, &mut *observe)?;
     let mut found = RingSearch {
         ring: action.clone(),
         state,
@@ -266,7 +328,7 @@ where
     let limits = options.search.with_full_stationarity(true);
     let (search, first) = ring_search::Search::resume(&ring, constraints, surface, limits, &found)?;
     let mut learner = Learner::new(search, surface, options, before);
-    let (mut state, status) = learner.finish(first, limit, &mut observe)?;
+    let (mut state, status) = learner.finish(first, limit, &mut *observe)?;
     if status == PathSearchStatus::Converged {
         learner.search.look_along(&mut state)?;
     }
@@ -279,17 +341,10 @@ where
     }
     found.state.counts = state.counts;
     // The curvature of the model may lead there where its values do not.
-    let count = |state: &mut RingState| {
-        state.counts.evaluations = surface.evaluations() - before[0];
-        state.counts.batches = surface.batches() - before[1];
-    };
     let watch = |state: &RingState| {
-        let mut state = state.clone();
-        count(&mut state);
-        observe(&state);
+        observe(&counted(state, surface, before));
     };
     found.leave_reference(constraints, Vec::new(), surface, &limits, watch)?;
-    count(&mut found.state);
     Ok(found)
 }
 
