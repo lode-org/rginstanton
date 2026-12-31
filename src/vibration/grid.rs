@@ -325,7 +325,9 @@ impl VibrationGrid {
     /// The matrix acts on the values of a wave times the root of their weights.
     /// These weights are equal on a line and on a periodic coordinate, so it acts
     /// on the values themselves there. In a plane it is that of the angular
-    /// momentum `momentum`, which the other two kinds leave out.
+    /// momentum `momentum`, which the other two kinds leave out. A plane has fewer waves
+    /// of a momentum than points; values that belong to none of them get the largest
+    /// kinetic energy of those waves.
     ///
     /// # Errors
     ///
@@ -371,8 +373,13 @@ impl VibrationGrid {
             }
             Coordinate::Plane { .. } => {
                 let functions = self.plane_functions(coordinate, momentum, hbar, f64::INFINITY)?;
-                let scaled = &functions.values * &functions.kinetic;
-                Ok(scaled.dot(&functions.values.t()))
+                // The points outnumber the functions. What is left over gets the largest
+                // kinetic energy, as with zero it would be a level of the potential alone.
+                let most = functions.kinetic.iter().copied().fold(0.0, f64::max);
+                let scaled = &functions.values * &functions.kinetic.mapv(|own| own - most);
+                let mut matrix = scaled.dot(&functions.values.t());
+                matrix.diag_mut().mapv_inplace(|own| own + most);
+                Ok(matrix)
             }
         }
     }

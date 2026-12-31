@@ -740,6 +740,23 @@ fn a_kinetic_matrix_and_a_slope_are_exact_for_the_waves_of_their_grid() {
 }
 
 #[test]
+fn a_kinetic_matrix_of_a_plane_adds_no_level_below_those_of_its_momentum() {
+    let grid = VibrationGrid::new(&[Coordinate::plane(8.0, 1.0)], &[40]).unwrap();
+    for momentum in 0..6 {
+        let mut matrix = grid.kinetic(0, momentum, 1.0).unwrap();
+        for (i, r) in grid.along(0).unwrap().iter().enumerate() {
+            matrix[[i, i]] += 0.5 * r * r;
+        }
+        let (levels, _) = rgsaddle::faer_eigh(&matrix).unwrap();
+        for step in 0..4 {
+            let exact = (momentum + 1 + 2 * step) as f64;
+            let own = levels[step];
+            assert!((own - exact).abs() < 1e-9, "{momentum}: {own} for {exact}");
+        }
+    }
+}
+
+#[test]
 fn a_wall_and_values_that_are_none_are_told_apart() {
     let line = Vibration::new(&[Coordinate::line(-3.0, 5.0, 1.0)], 1.0).unwrap();
     // A wall at zero leaves the odd levels of the oscillator. The error is large, as the
