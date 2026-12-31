@@ -10,6 +10,8 @@
 //!   [`geodesic`] builds a fixed-energy path that those searches can start from.
 //! - [`learned_path`] and [`optimize_learned_line_neb`] search on a model that
 //!   learns the surface on the way.
+//! - [`vibration`] gives the energy levels of anharmonic vibrations in one to three
+//!   coordinates, and the partition function of their sum.
 //!
 //! The manual is at <https://rginstanton.rgoswami.me/>.
 
@@ -66,6 +68,7 @@ pub mod segment_chain;
 mod sparse_hessian;
 pub mod spectral_bath;
 pub mod spectral_determinant;
+pub mod vibration;
 pub mod weighted_surface;
 pub use arc_newton::{
     ArcDuration, ArcNewtonStep, IndexOneKernel, arc_newton_step, index_one_kernel,
@@ -141,6 +144,10 @@ pub use spectral_bath::{
 };
 pub use spectral_determinant::{
     LogDetPlus, SoftModePartition, scaled_bessel_i0, shifted_log_det_plus, soft_mode_partition,
+};
+pub use vibration::{
+    Coordinate, LogPartition, Vibration, VibrationGrid, VibrationLevel, VibrationLevels,
+    VibrationOptions, VibrationPotential, VibrationStates,
 };
 pub use weighted_surface::WeightedSurface;
 
