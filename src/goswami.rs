@@ -12,7 +12,10 @@
 
 use crate::error::SaddleError;
 use crate::lineb::LinebPath;
-use rgsafemath_core::{exact_sum_f64, log_sinh_positive, log1mexp};
+use rgsafemath_core::{
+    asinh_certified, cos_certified, exact_sum_f64, exp_certified, ln_certified, ln1p_certified,
+    log_sinh_positive, log1mexp, pow_certified, sin_certified,
+};
 
 /// Exact two-moment Abel–Dunham sextic perturbation ratio canceling `(17 a_4² + 20 a_6)`:
 /// `W_2(ε) / W_{2,Eckart} = (3/2) a_4 + (5/16)(17 a_4² + 20 a_6) ε + O(ε²)` while
@@ -165,8 +168,8 @@ pub fn desingularized_turning_quadrature_with_rule(
             let dtheta = std::f64::consts::PI / samples as f64;
             for j in 0..samples {
                 let theta = (j as f64 + 0.5) * dtheta;
-                let s = mid - half_span * theta.cos();
-                let ds = half_span * theta.sin() * dtheta;
+                let s = mid - half_span * cos_certified(theta);
+                let ds = half_span * sin_certified(theta) * dtheta;
                 push_sample(s, ds)?;
             }
         }
@@ -191,13 +194,13 @@ pub fn desingularized_turning_quadrature_with_rule(
                     }
                     let theta = th_mid + th_half * xi;
                     let s = if theta <= std::f64::consts::FRAC_PI_2 {
-                        let sh = (0.5 * theta).sin();
+                        let sh = sin_certified(0.5 * theta);
                         s_left + 2.0 * half_span * sh * sh
                     } else {
-                        let sh = (0.5 * (std::f64::consts::PI - theta)).sin();
+                        let sh = sin_certified(0.5 * (std::f64::consts::PI - theta));
                         s_right - 2.0 * half_span * sh * sh
                     };
-                    let ds = half_span * theta.sin() * (th_half * w);
+                    let ds = half_span * sin_certified(theta) * (th_half * w);
                     push_sample(s, ds)?;
                 }
             }
@@ -293,15 +296,15 @@ fn deep_tunnelling_endpoint_tail_moments(
     } else {
         let sx = x.sqrt();
         let omx = g0_sq / g1_sq;
-        let f_tau = (sx / omx.sqrt()).asinh() / sx;
+        let f_tau = asinh_certified(sx / omx.sqrt()) / sx;
         let f_w = (1.0 - omx * f_tau) / x;
         let f_i3 = (2.0 - 3.0 * omx * f_w) / (4.0 * x);
         (f_tau, f_w, f_i3)
     };
     let sqrt_2 = std::f64::consts::SQRT_2;
     let dtau_tail = (2.0 * end_energy_gap).sqrt() / g1 * f_tau;
-    let dw_tail = sqrt_2 * end_energy_gap.powf(1.5) / g1 * f_w;
-    let di3_tail = 2.0 * sqrt_2 * end_energy_gap.powf(2.5) / g1 * f_i3;
+    let dw_tail = sqrt_2 * pow_certified(end_energy_gap, 1.5) / g1 * f_w;
+    let di3_tail = 2.0 * sqrt_2 * pow_certified(end_energy_gap, 2.5) / g1 * f_i3;
     if !(dw_tail.is_finite() && dtau_tail.is_finite() && di3_tail.is_finite()) {
         return Err(SaddleError::NonFinite("endpoint tail"));
     }
@@ -560,7 +563,7 @@ fn factor(input: &GoswamiInput, path: Option<PathDefect>) -> Result<GoswamiFacto
     let s0_corr_over_hbar = bounce_action_corrected / input.hbar;
     let b0 = 0.5 * s0_corr_over_hbar + alpha_e;
     let d1 = 1.0 - 2.0 * eta_shape;
-    let zero_tol = f64::EPSILON.powf(0.75);
+    let zero_tol = pow_certified(f64::EPSILON, 0.75);
     // (1 − r)/(1 + r) without the cancellation of 1 − r at the top.
     let zeta = delta_e_top / delta_v_barrier / ((1.0 + r) * (1.0 + r));
 
@@ -614,7 +617,7 @@ fn factor(input: &GoswamiInput, path: Option<PathDefect>) -> Result<GoswamiFacto
                 let d_eff = disc.sqrt();
                 let d_minus_2b0 =
                     -(std::f64::consts::PI * std::f64::consts::PI) / (d_eff + 2.0 * b0);
-                let cosh_tail = 2.0 * (-d_eff).exp().ln_1p();
+                let cosh_tail = 2.0 * ln1p_certified(exp_certified(-d_eff));
                 let sinh_tail = if alpha_e <= 16.0 {
                     exact_sum_f64(&[
                         2.0 * alpha_e,
@@ -629,13 +632,17 @@ fn factor(input: &GoswamiInput, path: Option<PathDefect>) -> Result<GoswamiFacto
                 // Thin-barrier analytic continuation: cosh(½ √(4 b_0² − π²))
                 // becomes cos(½ √(π² − 4 b_0²)) when 4 b_0² < π². The sine of the
                 // complement keeps its digits as b_0 → 0, where the cosine cancels.
-                let c = (2.0 * b0 * b0 / (std::f64::consts::PI + (-disc).sqrt())).sin();
+                let c = sin_certified(2.0 * b0 * b0 / (std::f64::consts::PI + (-disc).sqrt()));
                 if c <= 0.0 {
                     return Err(SaddleError::Invalid(
                         "thin-barrier Eckart continuation encountered non-positive cosine".into(),
                     ));
                 }
-                exact_sum_f64(&[2.0 * c.ln(), -2.0 * log_sinh_alpha, -s0_corr_over_hbar])
+                exact_sum_f64(&[
+                    2.0 * ln_certified(c),
+                    -2.0 * log_sinh_alpha,
+                    -s0_corr_over_hbar,
+                ])
             };
             anharmonic_weight * eckart_shift
         } else {
@@ -649,18 +656,18 @@ fn factor(input: &GoswamiInput, path: Option<PathDefect>) -> Result<GoswamiFacto
     let tail_over_hbar = (2.0 * dw_tail_total) / input.hbar;
 
     let (log_one_plus_exp, log_g) = if sigma_eff >= 0.0 {
-        let tail = (-sigma_eff).exp().ln_1p();
+        let tail = ln1p_certified(exp_certified(-sigma_eff));
         (
             exact_sum_f64(&[sigma_eff, tail]),
             exact_sum_f64(&[-tail_over_hbar, -delta_sigma_dunham, -tail]),
         )
     } else {
-        let lp = sigma_eff.exp().ln_1p();
+        let lp = ln1p_certified(exp_certified(sigma_eff));
         (lp, exact_sum_f64(&[s0_raw_over_hbar, -lp]))
     };
-    let g = log_g.exp();
-    let transmission = (-log_one_plus_exp).exp();
-    let primitive_wkb = (-s0_raw_over_hbar).exp();
+    let g = exp_certified(log_g);
+    let transmission = exp_certified(-log_one_plus_exp);
+    let primitive_wkb = exp_certified(-s0_raw_over_hbar);
 
     let orbit_family = if delta_e_top <= NEAR_TOP_ENERGY_FRAC * delta_v_barrier
         || sigma_eff <= NEAR_TOP_SIGMA_MAX
@@ -746,9 +753,9 @@ pub struct ThermalGoswamiResult {
 #[inline]
 fn log_kemble_transmission(sigma: f64) -> f64 {
     if sigma > 0.0 {
-        -sigma - (-sigma).exp().ln_1p()
+        -sigma - ln1p_certified(exp_certified(-sigma))
     } else {
-        -sigma.exp().ln_1p()
+        -ln1p_certified(exp_certified(sigma))
     }
 }
 
@@ -785,7 +792,7 @@ where
         e_min + 0.05 * (e_max - e_min),
         e_max - 0.05 * (e_max - e_min),
     );
-    let log_beta = beta.ln();
+    let log_beta = ln_certified(beta);
 
     let est_kemble = rgmin::laplace_quad::integrate_laplace_1d(
         |e| -beta * (e - barrier_energy) + log_kemble_transmission(w0_of_e(e)),
