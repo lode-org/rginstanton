@@ -562,30 +562,49 @@ fn at_ends(own: &Coordinate, x: f64, widths: [f64; 2]) -> [bool; 2] {
 }
 
 /// Distance of the potential at each point from the cubic through two neighbours on each
-/// side, summed over the coordinates. The two points at an end have none.
+/// side, summed over the coordinates. A period goes on at its start, and the two points at
+/// another end have none.
 fn misfit(grid: &VibrationGrid, potential: &[f64]) -> Vec<f64> {
     let counts = grid.counts();
     let mut misfit = vec![0.0; potential.len()];
-    for axis in 0..counts.len() {
+    for (axis, own) in grid.coordinates().iter().enumerate() {
+        let count = counts[axis];
+        if count < 5 {
+            continue;
+        }
         let behind: usize = counts[axis + 1..].iter().product();
         let places = grid.places(axis);
-        let around = |at: usize| [at - 2, at - 1, at + 1, at + 2];
-        let shares: Vec<[f64; 4]> = (2..counts[axis].saturating_sub(2))
+        let length = own.length();
+        let is_period = matches!(own, Coordinate::Periodic { .. });
+        // The neighbours of each point, with their shares in the cubic.
+        let cubics: Vec<Option<[(usize, f64); 4]>> = (0..count)
             .map(|at| {
-                around(at).map(|own| {
-                    (around(at).iter().filter(|other| **other != own))
-                        .map(|other| (places[at] - places[*other]) / (places[own] - places[*other]))
-                        .product()
-                })
+                if !is_period && !(2..count - 2).contains(&at) {
+                    return None;
+                }
+                let around = [count - 2, count - 1, 1, 2].map(|by| (at + by) % count);
+                let away = around.map(|own| {
+                    let away = places[own] - places[at];
+                    if is_period {
+                        away - length * (away / length).round()
+                    } else {
+                        away
+                    }
+                });
+                Some(std::array::from_fn(|i| {
+                    let share = (0..4).filter(|other| *other != i);
+                    let share = share.map(|other| away[other] / (away[other] - away[i]));
+                    (around[i], share.product())
+                }))
             })
             .collect();
         for (point, misfit) in misfit.iter_mut().enumerate() {
-            let at = point / behind % counts[axis];
-            let Some(shares) = at.checked_sub(2).and_then(|at| shares.get(at)) else {
+            let at = point / behind % count;
+            let Some(cubic) = &cubics[at] else {
                 continue;
             };
             let first = point - at * behind;
-            let cubic: f64 = (around(at).iter().zip(shares))
+            let cubic: f64 = (cubic.iter())
                 .map(|(own, share)| share * potential[first + own * behind])
                 .sum();
             *misfit += (potential[point] - cubic).abs();

@@ -825,6 +825,47 @@ fn a_wall_between_given_points_is_in_the_error() {
 }
 
 #[test]
+fn a_wall_at_the_seam_of_a_period_is_in_the_error() {
+    // A slope that starts at a wall has levels at the zeros of the Airy function. Its wave
+    // comes to this wall only, and the wall before it is 0.6 wide.
+    let zeros = [
+        2.338_107_410_459_767,
+        4.087_949_444_130_97,
+        5.520_559_828_095_551,
+    ];
+    let force = 30.0_f64;
+    let exact = zeros.map(|zero| zero * (0.5 * force * force).cbrt());
+    let turn = Coordinate::periodic(0.0, 2.0 * PI, 1.0);
+    let vibration = Vibration::new(&[turn], 1.0).unwrap();
+    for step in -10..=10 {
+        let wall = 0.01 * f64::from(step);
+        let slope = |x: f64| {
+            let away = (x - wall).rem_euclid(2.0 * PI);
+            if away < 2.0 * PI - 0.6 {
+                force * away
+            } else {
+                f64::INFINITY
+            }
+        };
+        for count in [61, 201] {
+            let energies = sampled(turn, count, slope);
+            let values = VibrationPotential::Values {
+                counts: &[count],
+                energies: &energies,
+            };
+            check(&vibration.lowest(values, 3).unwrap(), &exact, f64::INFINITY);
+        }
+        let mut function = at(|q| slope(q[0]));
+        let function = VibrationPotential::Function(&mut function);
+        check(
+            &vibration.lowest(function, 3).unwrap(),
+            &exact,
+            f64::INFINITY,
+        );
+    }
+}
+
+#[test]
 fn a_wall_that_no_wave_reaches_adds_no_error() {
     let capped = |x: f64| {
         let spring = 0.5 * x * x;
