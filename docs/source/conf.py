@@ -94,5 +94,12 @@ def _write_agent_skills(app, exception):
     )
 
 
+def _inject_color_scheme(app, pagename, templatename, context, doctree):
+    metatags = context.get("metatags", "")
+    if 'name="color-scheme"' not in metatags:
+        context["metatags"] = metatags + '<meta name="color-scheme" content="light dark">\n'
+
+
 def setup(app):
+    app.connect("html-page-context", _inject_color_scheme)
     app.connect("build-finished", _write_agent_skills, priority=950)
