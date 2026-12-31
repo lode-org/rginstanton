@@ -106,8 +106,11 @@ impl Saddle {
         if !(ratio > 1.0 && ratio <= LONGEST) {
             return Ok(None);
         }
-        let stages = (ratio.ln() / STAGE.ln()).ceil().max(1.0);
-        let frequency = |stage: f64| unstable / ratio.powf(stage / stages);
+        let stages = (rgsafemath_core::ln_certified(ratio) / rgsafemath_core::ln_certified(STAGE))
+            .ceil()
+            .max(1.0);
+        let frequency =
+            |stage: f64| unstable / rgsafemath_core::pow_certified(ratio, stage / stages);
         let mut last = frequency(1.0);
         let mut series = self.first(last, surface)?;
         let mut energies = Array1::zeros(TIMES);
@@ -300,7 +303,7 @@ impl Oscillation {
                 Array1::<f64>::zeros(self.position.len()),
                 |sum, (term, row)| {
                     let rate = term as f64 * frequency;
-                    sum - &(&row * (rate * (term as f64 * phase(j)).sin()))
+                    sum - &(&row * (rate * rgsafemath_core::sin_certified(term as f64 * phase(j))))
                 },
             );
             energy - 0.5 * dot(momentum.view(), momentum.view())
@@ -319,15 +322,17 @@ fn phase(j: usize) -> f64 {
 fn cosines(values: ArrayView2<'_, f64>) -> Array2<f64> {
     Array2::from_shape_fn((TIMES, TIMES), |(term, j)| {
         let weight = if term == 0 { 1.0 } else { 2.0 } / TIMES as f64;
-        weight * (term as f64 * phase(j)).cos()
+        weight * rgsafemath_core::cos_certified(term as f64 * phase(j))
     })
     .dot(&values)
 }
 
 /// A cosine series at one phase.
 fn sum(coefficients: ArrayView2<'_, f64>, phase: f64) -> Array1<f64> {
-    Array1::from_shape_fn(coefficients.nrows(), |term| (term as f64 * phase).cos())
-        .dot(&coefficients)
+    Array1::from_shape_fn(coefficients.nrows(), |term| {
+        rgsafemath_core::cos_certified(term as f64 * phase)
+    })
+    .dot(&coefficients)
 }
 
 fn size(values: &Array2<f64>) -> f64 {

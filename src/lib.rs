@@ -13,6 +13,9 @@
 //!
 //! The manual is at <https://rginstanton.rgoswami.me/>.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
+
 pub use rgsaddle::{BandSurface, PointSurface, SaddleError, Spline, SplineEnds, exact_eigh};
 pub use rgsaddle::{
     eigensolve, error, kabsch, linalg, mass_metric, minmode, projection, reparam, spline, spring,

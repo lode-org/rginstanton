@@ -170,8 +170,8 @@ impl RigidMotion {
             // the points of a sphere.
             log_volume += match rotations.len() {
                 0 => 0.0,
-                2 => (4.0 * PI).ln(),
-                _ => (8.0 * PI * PI).ln(),
+                2 => rgsafemath_core::ln_certified(4.0 * PI),
+                _ => rgsafemath_core::ln_certified(8.0 * PI * PI),
             };
             // The rest is `sum_a ln |t_a|` with `t_a = e_a x q`, about the
             // principal axes `e_a`, whose own turn has no first order.
@@ -361,7 +361,7 @@ struct Body {
 impl Body {
     fn new(metric: &MassMetric, path: &[Array1<f64>]) -> Result<Self, SaddleError> {
         let d = metric.len();
-        if d % 3 != 0 || path.is_empty() || path.iter().any(|q| q.len() != d) {
+        if !d.is_multiple_of(3) || path.is_empty() || path.iter().any(|q| q.len() != d) {
             return Err(SaddleError::Shape(format!(
                 "a body of {d} masses needs three coordinates per atom in every node"
             )));
