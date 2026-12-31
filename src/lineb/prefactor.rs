@@ -194,13 +194,14 @@ impl<S: PointSurface> Ring<'_, S> {
         let share = (REACH * extent / far(&moved)).min(1.0);
         moved *= share;
 
+        let beads = self.beads + &moved;
+        let velocity = ln_certified(stretch(&beads) / stretch(self.beads)) / share;
         let Some(soft) = self.soft_directions(widths, &moved, share)? else {
-            return Ok(Some(0.0));
+            return Ok(Some(0.5 * velocity.abs()));
         };
         let Some(Curvature { hessians, noise }) = self.curvature_after(&moved, &soft)? else {
             return Ok(None);
         };
-        let beads = self.beads + &moved;
         let there = links(&hessians);
         let gauges = gauges_at(&beads);
         let Some(normals) = gauges.ok().and_then(|gauges| columns(&gauges)) else {
@@ -215,13 +216,12 @@ impl<S: PointSurface> Ring<'_, S> {
         ) else {
             return Ok(None);
         };
-        let velocity = ln_certified(stretch(&beads) / stretch(self.beads));
         let grown = after - before;
         let clear = (grown.abs() - 2.0 * noise.of_the_change()).max(0.0);
         // A step that was cut goes on with the same change of the curvature, not
         // of its logarithm, which would be far too much for a group that turns.
         let grown = ln1p_certified(expm1_certified(clear) / share).copysign(grown);
-        Ok(Some(0.5 * (velocity / share - grown).abs()))
+        Ok(Some(0.5 * (velocity - grown).abs()))
     }
 
     /// Lengths of the links from one turning point to the other.
@@ -393,5 +393,46 @@ impl<S: PointSurface> Ring<'_, S> {
             return Err(SaddleError::NonFinite("curvature beside the path"));
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct NoForces;
+
+    impl PointSurface for NoForces {
+        fn eval(&self, _: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+            Err(SaddleError::Surface("no forces".into()))
+        }
+    }
+
+    /// Where every replica has the same curvature, the ring grows by a tenth on
+    /// its way to the orbit, and the prefactor with it.
+    #[test]
+    fn a_ring_that_grows_changes_the_prefactor_without_a_change_of_curvature() {
+        const BEADS: usize = 16;
+        let turn = |j: usize| std::f64::consts::TAU * j as f64 / BEADS as f64;
+        let beads = Array2::from_shape_fn((BEADS, 1), |(j, _)| turn(j).cos());
+        let along = Array1::from_shape_fn(BEADS, |j| turn(j).sin() / (0.5 * BEADS as f64).sqrt());
+        let curvature = 0.3;
+        let stiffness = 2.0 - 2.0 * turn(1).cos() + curvature;
+        let masses = Masses::coordinates(Array1::ones(1).view()).unwrap();
+        let ring = Ring {
+            surface: &NoForces,
+            masses: &masses,
+            beads: &beads,
+            kappa: 1.0,
+            stiffness: 1.0,
+            hessians: vec![Array2::from_elem((1, 1), curvature); BEADS],
+            gauges: &[along],
+            force: &(&beads * (-0.1 * stiffness)),
+        };
+        let links = links(&ring.hessians);
+        let (chain, widths) = ring.inverse(&links).unwrap();
+        let change = ring.change((&chain, &widths), |_| Ok(Vec::new()));
+        let change = change.unwrap().unwrap();
+        assert!((change - 1.1_f64.ln()).abs() < 1e-12, "{change}");
     }
 }
