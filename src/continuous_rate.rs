@@ -49,8 +49,8 @@
 
 use ndarray::{Array, Array1, Array2, ArrayView2, Axis, Dimension, s};
 use rgsafemath_core::{
-    exact_sum_f64, exp_certified, expm1_certified, ln_certified, pow_certified, sin_certified,
-    sinh_certified, tanh_certified,
+    cos_certified, exact_sum_f64, exp_certified, expm1_certified, ln_certified, pow_certified,
+    sin_certified, sinh_certified, tanh_certified,
 };
 
 use crate::cyclic_chain::CyclicChain;
@@ -669,7 +669,7 @@ impl ContinuousLoop<'_> {
         };
         // Any start serves that no motion of the loop is orthogonal to.
         let mut way = Array1::from_shape_fn(shares.len() * self.nodes[0].position.len(), |i| {
-            (1.0 + 2.0_f64.sqrt() * i as f64).cos()
+            cos_certified(1.0 + 2.0_f64.sqrt() * i as f64)
         });
         for _ in 0..ROUNDS {
             let mut own = blocks(&way, shares.len());
