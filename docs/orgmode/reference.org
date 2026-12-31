@@ -101,6 +101,22 @@ These entry points are Rust only. [[file:bath.org][A ring coupled to a harmonic 
 | =RingSample::require_orbit= | Refuse a ring that is no orbit of the surface with its bath. |
 | =influence= | Take a Gaussian bath out of a quadratic action. |
 
+* Levels of vibrations
+
+[[file:vibration.org][Levels of anharmonic vibrations]] explains them.
+
+| Rust | Python | C | Purpose |
+|------+--------+---+---------|
+| =Coordinate= | =Coordinate= | =rginstanton_coordinate_t= | Name a line, a period or a plane with its range and its mass. |
+| =Vibration::lowest= | =vibration_levels(…, count)= | =rginstanton_vibration_lowest= | Find the levels of the lowest states. |
+| =Vibration::below= | =vibration_levels(…, below=…)= | =rginstanton_vibration_below= | Find all levels below an energy. |
+| =Vibration::log_partition= | =log_partition= | =rginstanton_vibration_log_partition= | Sum all levels at a temperature. |
+| =VibrationOptions= | keyword arguments | =rginstanton_vibration_options_t= | Set the tolerance, the limits and what is refused. |
+| =VibrationStates= | =VibrationLevels= | =rginstanton_vibration_levels_waves= and others | Take the waves at any place and elements between them. |
+| =VibrationGrid= | =vibration_grid= | =rginstanton_vibration_grid= | Get the points and weights of a grid for energies of your own. |
+| =VibrationGrid::kinetic= | =vibration_kinetic= | =rginstanton_vibration_kinetic= | Get the matrix of the kinetic energy along a coordinate. |
+| =VibrationGrid::derivative= | =vibration_derivative= | =rginstanton_vibration_derivative= | Get the matrix of the first derivative along a line or a period. |
+
 * Rates and their diagnostics
 
 =hqtst_rate= computes bead curvature directly; =hqtst_rate_interpolated_hessian=
