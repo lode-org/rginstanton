@@ -940,7 +940,7 @@ fn weighted_block<S: PointSurface>(
     let mut block = Array2::zeros((dof, dof));
     for column in 0..dof {
         let mut direction = Array1::zeros(dof);
-        direction[column] = masses.inv_sqrt_at(column);
+        direction[column] = masses.inv_sqrt_at(column)?;
         let product = match checked::hessian_vector(surface, cartesian, direction.view())? {
             Some(product) => product,
             None => {

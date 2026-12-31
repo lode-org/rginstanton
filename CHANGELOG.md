@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `mass_metric`, `MassMetric`, `MetricPoint`, `MetricTangent` and `MetricCovector` come from `rgsaddle`, so one metric serves both crates.
+  `weight_point_rows`, `unweight_point_rows`, `weight_force_rows` and `unweight_covector_rows` are public.
+  On a unit metric, `sqrt_at` panics past the last coordinate, where it returned 1.0.
+  The orbits of `RigidMotion` keep the same values.
+
 ### Fixed
 
 - `MetastableWell::ring_rate` gave rates of bent molecules that were off to one side, by more than their `log_rate_error`, when the forces had noise. A soft bend is far from its minimum at a force that a tolerance above the noise accepts, and the rate took its Hessians there.

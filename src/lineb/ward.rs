@@ -348,7 +348,7 @@ pub fn ward_rigid_frame(
     let mut b_mat = Array2::<f64>::zeros((dof, n_gen));
     for atom in 0..atoms {
         let root = masses.sqrt_at(3 * atom);
-        let inv_root = masses.inv_sqrt_at(3 * atom);
+        let inv_root = masses.inv_sqrt_at(3 * atom)?;
         let r = [
             cartesian[3 * atom] - com[0],
             cartesian[3 * atom + 1] - com[1],
@@ -470,7 +470,7 @@ pub fn ward_rigid_frame(
     for j in 0..n_int {
         let mut norm2 = 0.0;
         for row in 0..dof {
-            let z_val = q[(row, j)] * masses.inv_sqrt_at(row);
+            let z_val = q[(row, j)] * masses.inv_sqrt_at(row)?;
             unit_cartesian_dirs[(j, row)] = z_val;
             norm2 += z_val * z_val;
         }
@@ -523,7 +523,7 @@ pub fn ward_complete_from_internal_hvps(
     for j in 0..n_int {
         let scale = frame.cartesian_norms[j];
         for row in 0..dof {
-            wq[(row, j)] = internal_cartesian_hvps[(j, row)] * scale * masses.inv_sqrt_at(row);
+            wq[(row, j)] = internal_cartesian_hvps[(j, row)] * scale * masses.inv_sqrt_at(row)?;
         }
     }
 
@@ -870,8 +870,9 @@ mod tests {
                 let mut w_exact = Array2::zeros((d, d));
                 for i in 0..d {
                     for j in 0..d {
-                        w_exact[(i, j)] =
-                            h_exact[(i, j)] * masses.inv_sqrt_at(i) * masses.inv_sqrt_at(j);
+                        w_exact[(i, j)] = h_exact[(i, j)]
+                            * masses.inv_sqrt_at(i).unwrap()
+                            * masses.inv_sqrt_at(j).unwrap();
                     }
                 }
                 let p_int = frame.q.dot(&frame.q.t());

@@ -15,7 +15,8 @@
 
 pub use rgsaddle::{BandSurface, PointSurface, SaddleError, Spline, SplineEnds, exact_eigh};
 pub use rgsaddle::{
-    eigensolve, error, kabsch, linalg, minmode, projection, reparam, spline, spring, tangent,
+    eigensolve, error, kabsch, linalg, mass_metric, minmode, projection, reparam, spline, spring,
+    tangent,
 };
 #[macro_use]
 mod config;
@@ -45,7 +46,6 @@ pub mod learned_surface;
 pub mod line_neb;
 pub mod lineb;
 pub mod loop_rate;
-pub mod mass_metric;
 pub mod midpoint_action;
 pub mod modelled_surface;
 pub mod orbit_check;
