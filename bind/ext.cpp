@@ -223,7 +223,7 @@ std::string free_motion_warning() {
 }
 
 /** Where the Hessians of a rate come from. */
-enum class HessianSource { measured, given };
+enum class HessianSource { measured, given, relaxed };
 
 /** What the last call did with its ring: nothing, relaxed it, or kept that of
  * the band for a reason. */
@@ -235,10 +235,15 @@ void read_relaxation(LinebResultPy &out) {
 
 /** What the caller can do when the Hessians have most of the error. */
 std::string hessian_remedy(HessianSource source) {
-  if (source == HessianSource::given)
-    return "the Hessians are far from symmetric: take them from forces with less noise or over another step";
-  return "noise in the forces or the step puts the Hessians off: set a longer image_hessian_step against noise, "
-         "a shorter one if it is above a few thousandths of the path, or use forces with less noise";
+  switch (source) {
+    case HessianSource::given:
+      return "the Hessians are far from symmetric: take them from forces with less noise or over another step";
+    case HessianSource::relaxed:
+      return "noise in the forces puts the Hessians at the relaxed ring off: use forces with less noise";
+    default:
+      return "noise in the forces or the step puts the Hessians off: set a longer image_hessian_step against noise, "
+             "a shorter one if it is above a few thousandths of the path, or use forces with less noise";
+  }
 }
 
 std::string path_warning(const LinebResultPy &out, double error, HessianSource source) {
@@ -550,7 +555,9 @@ LinebResultPy lineb_rate_from_hessians_python(
   out.path_error_is_lower_limit = lower_limit;
   read_relaxation(out);
   warn(free_motions);
-  warn(path_warning(out, path_error, HessianSource::given));
+  // A relaxed ring has Hessians of its own in place of those given.
+  const bool relaxed = out.ring_relaxed.value_or(false);
+  warn(path_warning(out, path_error, relaxed ? HessianSource::relaxed : HessianSource::given));
   return out;
 }
 
