@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import warnings
 import zlib
+from functools import partial
 
 import numpy as np
 import pytest
@@ -347,6 +348,43 @@ def test_a_rate_of_a_band_that_has_not_converged_warns() -> None:
     with pytest.warns(RuntimeWarning, match="is no converged instanton"):
         solved = lineb_solve(surface, straight, np.ones(1), 0.4, 1e9, 1e9, beads=32, **options)
     assert solved.log_rate_path_error > 1
+    assert not (converged.path_error_is_lower_limit or solved.path_error_is_lower_limit)
+
+
+def test_a_rate_says_when_the_surface_hides_the_error_of_its_prefactor() -> None:
+    def surface(x: np.ndarray, *, edge: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
+        if (x[:, 1] < edge).any():
+            raise ValueError("no forces beside the path")
+        height = np.cosh(x[:, 0]) ** -2
+        bent = x[:, 1] ** 2 - 0.09
+        slope = [-2 * height * np.tanh(x[:, 0]), bent * x[:, 1] / 9, x[:, 2]]
+        return height + bent**2 / 36 + x[:, 2] ** 2 / 2, np.stack(slope, axis=1)
+
+    positions = np.zeros((21, 3))
+    positions[:, 0] = np.linspace(-1.02, 1.02, 21)
+    positions[:, 1] = 0.45
+    step = 1e-5 * np.eye(3)
+    hessians = np.stack([(surface(x + step)[1] - surface(x - step)[1]) / 2e-5 for x in positions])
+
+    def rate(edge: float) -> LinebResult:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return lineb_rate_from_hessians(
+                partial(surface, edge=edge),
+                positions,
+                np.ones(1),
+                0.4,
+                32,
+                hessians,
+                hbar=0.1,
+                batch_surface=True,
+            )
+
+    whole, alone = rate(0.0), rate(0.42)
+    assert alone.log_rate_over_reactant == whole.log_rate_over_reactant
+    assert alone.log_rate_path_error < whole.log_rate_path_error - 0.2
+    assert alone.path_error_is_lower_limit
+    assert not whole.path_error_is_lower_limit
 
 
 def test_lineb_fixed_endpoint_coefficient() -> None:
@@ -455,11 +493,14 @@ def test_interpolated_hessian_orbit_reuses_each_measured_replica(beads):
     assert result.curvature_evaluations == 2*positions.size
     assert result.bead_evaluations == beads
     assert result.image_hessian_step == 0.005
-    assert result.rate_calls == 2*positions.size+beads
+    # The error of the band may take more, after the orbit.
+    beside = result.rate_calls - 2*positions.size - beads
+    assert beside >= 0
+    orbit = observed[len(observed)-beside-beads:len(observed)-beside]
     assert result.log_rate_over_reactant == plain.log_rate_over_reactant
     assert result.orbit is not None
-    np.testing.assert_array_equal(result.orbit.positions,np.concatenate([row for row, _ in observed[-beads:]]))
-    np.testing.assert_array_equal(result.orbit.gradients,np.concatenate([g for _,g in observed[-beads:]]))
+    np.testing.assert_array_equal(result.orbit.positions,np.concatenate([row for row, _ in orbit]))
+    np.testing.assert_array_equal(result.orbit.gradients,np.concatenate([g for _,g in orbit]))
 
 
 def test_hessian_step_lost_in_rounding_is_an_error():

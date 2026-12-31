@@ -184,7 +184,8 @@ index, sampled orbit, force-clock turning error, rate breakdown, and
 decoupled support-subset Hessian rates (exposed in Python as
 =rginstanton.lineb_rate_from_hessians=). After a rate,
 =rginstanton_lineb_log_rate_path_error= estimates how far it is off because
-the band has not converged.
+the band has not converged, and
+=rginstanton_lineb_path_error_is_lower_limit= whether that is only a lower limit.
 Caller-owned output arrays must stay valid throughout the call.
 The header documents capacities and optional null pointers for each call.
 Use =rginstanton_status_name= and =rginstanton_last_error= to report a

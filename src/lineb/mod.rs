@@ -83,6 +83,7 @@ mod free;
 mod mass;
 mod optimize;
 mod path;
+mod prefactor;
 mod rate;
 mod ward;
 

@@ -439,15 +439,21 @@ const char *rginstanton_lineb_free_motion_names(void);
 
 /** Estimate of how far log_rate_over_reactant of the last LI-NEB call of this
  * thread is off because the band is not the orbit of its temperature, as a band
- * that has not converged on this surface. The forces left on the replicas give
- * the change of the action, without a further evaluation. Above about 0.5 the
+ * that has not converged on this surface. It holds the change of the action and
+ * of the prefactor when the ring takes one step to the orbit. Above about 0.5 the
  * band needs more steps, or more beads if it has converged. NaN without a rate,
- * or where the fluctuations do not resolve the estimate.
- * A small value does not prove the rate right. The estimate leaves out the
- * prefactor, which changes too: a band of a bent molecule was off by 1.5 with an
- * estimate of 0.2. */
+ * or where the fluctuations do not resolve the estimate. The prefactor can take
+ * geometries beside the path, which rate_calls counts.
+ * A small value does not prove the rate right, because one step may not reach the
+ * orbit. */
 #define RGINSTANTON_HAS_LINEB_LOG_RATE_PATH_ERROR 1
 double rginstanton_lineb_log_rate_path_error(void);
+
+/** 1 when that estimate is only a lower limit, and 0 otherwise. It then holds the
+ * action alone, because the change of the prefactor could not be told, as where
+ * the surface fails beside the path. */
+#define RGINSTANTON_HAS_LINEB_PATH_ERROR_IS_LOWER_LIMIT 1
+int32_t rginstanton_lineb_path_error_is_lower_limit(void);
 
 /** Evaluate the harmonic quantum TST rate on an already-converged path using
  * externally supplied Cartesian Hessians at a strictly increasing subset of
