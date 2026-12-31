@@ -133,3 +133,146 @@ def lineb_rate_from_hessians(surface: Callable[..., tuple[numpy.typing.NDArray[n
     """
     Evaluate the harmonic quantum TST rate on a converged path using externally supplied Cartesian Hessians at support_indices (containing 0 and n_images - 1). Each Hessian has the axes of its row in positions. A path that has not converged on this surface gives a RuntimeWarning when log_rate_path_error is above 0.5. No warning is no proof that the rate is right, because that estimate leaves out the prefactor.
     """
+
+class Coordinate:
+    """One coordinate of a vibration with its mass."""
+
+    @staticmethod
+    def line(start: float, end: float, mass: float) -> Coordinate:
+        """A coordinate from start to end, where the waves have to be small."""
+
+    @staticmethod
+    def periodic(start: float, end: float, mass: float) -> Coordinate:
+        """
+        A coordinate whose end is its start again. The mass of an angle is its moment of inertia.
+        """
+
+    @staticmethod
+    def plane(radius: float, mass: float) -> Coordinate:
+        """
+        The distance from the origin of a plane, for a bend in two directions. The potential depends on this distance only.
+        """
+
+    @property
+    def start(self) -> float: ...
+
+    @property
+    def end(self) -> float:
+        """The upper end, or the radius of a plane."""
+
+    @property
+    def mass(self) -> float: ...
+
+    def __repr__(self) -> str: ...
+
+class VibrationLevels:
+    """Levels in ascending order."""
+
+    def __len__(self) -> int: ...
+
+    @property
+    def energies(self) -> NDArray[numpy.float64]:
+        """Energies on the scale of the potential."""
+
+    @property
+    def errors(self) -> NDArray[numpy.float64]:
+        """Estimated error of each energy."""
+
+    @property
+    def range_errors(self) -> NDArray[numpy.float64]:
+        """Part of each error from the ends of the range."""
+
+    @property
+    def momenta(self) -> NDArray[numpy.int64]:
+        """Angular momentum of each level in the plane, or zero."""
+
+    @property
+    def degeneracies(self) -> NDArray[numpy.int64]:
+        """Two for a momentum above zero, and one otherwise."""
+
+    @property
+    def counts(self) -> tuple[int, ...]:
+        """Number of points of each coordinate of the last grid."""
+
+    @property
+    def evaluations(self) -> int:
+        """Places where the potential was taken."""
+
+    @property
+    def waves(self) -> NDArray[numpy.float64] | None:
+        """
+        Waves at the points of vibration_grid(coordinates, counts), a row for each point and a column for each level, or None without states=True. The sum of the squares times the weights is one.
+        """
+
+    def waves_at(self, places: NDArray[numpy.float64]) -> NDArray[numpy.float64]:
+        """
+        The waves at other places, shaped (n_places, n_coordinates). It needs states=True.
+        """
+
+    def elements(self, other: VibrationLevels, diagonal: NDArray[numpy.float64] | None = None) -> NDArray[numpy.float64]:
+        """
+        Elements <i|D|j> with the other levels in the columns. diagonal is D at each point, and without it they are the overlaps. Both need states=True and one grid, which an array of energies gives them.
+        """
+
+class LogPartition:
+    """Partition function of all levels at a temperature."""
+
+    @property
+    def value(self) -> float:
+        """ln Q with the energies on the scale of the potential."""
+
+    @property
+    def error(self) -> float:
+        """Estimated error of ln Q."""
+
+    @property
+    def ground(self) -> float:
+        """Lowest level."""
+
+    @property
+    def ground_error(self) -> float: ...
+
+    @property
+    def states(self) -> int:
+        """Number of states in the sum."""
+
+    @property
+    def end_weight(self) -> float:
+        """Part of Q from levels at an end of the range. The error has it."""
+
+    @property
+    def evaluations(self) -> int:
+        """Places where the potential was taken."""
+
+    @property
+    def density(self) -> NDArray[numpy.float64] | None:
+        """
+        Probability of each point of vibration_grid(coordinates, counts) over its weight, or None without density=True.
+        """
+
+    @property
+    def counts(self) -> tuple[int, ...] | None:
+        """Number of points of each coordinate of the grid of density, or None."""
+
+def vibration_levels(potential: Callable[[numpy.typing.NDArray[numpy.float64]], numpy.typing.NDArray[numpy.float64]] | numpy.typing.NDArray[numpy.float64], coordinates: Sequence[Coordinate], count: int | None = None, *, below: float | None = None, hbar: float = 1.0, states: bool = False, tolerance: float | None = None, end_width: float | None = None, end_error: float | None = None, max_points: int | None = None, max_levels: int | None = None, dense_points: int | None = None) -> VibrationLevels:
+    """
+    Levels of an anharmonic vibration in one to three coordinates: those of the lowest count states, or all below an energy. potential(places) receives (n_places, n_coordinates) and returns the energy of each place, where infinity is a wall. An array has the energies at the points of vibration_grid(coordinates, potential.shape). Units are the caller's, with hbar in them. Each level has an error from finer grids and from ends that come inwards. A level that the ends change by more than end_error (1e-4) of its height raises RuntimeError with the name of the end. end_width (0.05) is the part of the range that comes off for this, once and twice, and then smaller parts at one end after the other where this says too little. The grid grows until each error is within tolerance (1e-9 of the height of the level) or it has max_points (65536). A request for more than max_levels (5000) levels is refused. A grid of more than dense_points (800) has its levels from Lanczos vectors.
+    """
+
+def log_partition(potential: Callable[[numpy.typing.NDArray[numpy.float64]], numpy.typing.NDArray[numpy.float64]] | numpy.typing.NDArray[numpy.float64], coordinates: Sequence[Coordinate], temperature: float, boltzmann: float = 1.0, *, hbar: float = 1.0, density: bool = False, tolerance: float | None = None, end_width: float | None = None, end_error: float | None = None, end_weight: float | None = None, max_points: int | None = None, max_levels: int | None = None, dense_points: int | None = None) -> LogPartition:
+    """
+    ln Q of all levels of a vibration at a temperature, with its error. The error has the errors of the levels, those at an end of the range and all above the last one. tolerance (1e-6) counts in ln Q. More than end_weight (0.01) of Q from levels at an end raises RuntimeError. The other arguments are those of vibration_levels.
+    """
+
+def vibration_grid(coordinates: Sequence[Coordinate], counts: Sequence[int]) -> tuple[numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64]]:
+    """
+    Points (n_points, n_coordinates) of a product grid with the last coordinate fastest, and their weights in an integral. A plane has the weight r dr.
+    """
+
+def vibration_kinetic(coordinate: Coordinate, count: int, momentum: int = 0, hbar: float = 1.0) -> NDArray[numpy.float64]:
+    """
+    Kinetic energy between the points of one coordinate. It acts on a wave times the roots of the weights. momentum counts in a plane only.
+    """
+
+def vibration_derivative(coordinate: Coordinate, count: int) -> NDArray[numpy.float64]:
+    """First derivative between the points of a line or a period."""
