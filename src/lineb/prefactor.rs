@@ -168,8 +168,8 @@ impl<S: PointSurface> Ring<'_, S> {
     /// Size of the change of `ln k` without that of the action, when the ring
     /// relaxes, less the standard deviation that noise in the forces gives it.
     /// `gauges_at` gives the flat directions of the moved ring. `None` where the
-    /// fluctuations do not resolve it, or the surface has no forces beside the
-    /// path.
+    /// fluctuations do not resolve it, the ring shrinks to a point, or the surface
+    /// has no forces beside the path.
     pub(super) fn change(
         &self,
         (chain, widths): (&CyclicChain<'_>, &[Array2<f64>]),
@@ -195,7 +195,11 @@ impl<S: PointSurface> Ring<'_, S> {
         moved *= share;
 
         let beads = self.beads + &moved;
-        let velocity = ln_certified(stretch(&beads) / stretch(self.beads)) / share;
+        let left = stretch(&beads);
+        if left <= 0.0 {
+            return Ok(None);
+        }
+        let velocity = ln_certified(left / stretch(self.beads)) / share;
         let Some(soft) = self.soft_directions(widths, &moved, share)? else {
             return Ok(Some(0.5 * velocity.abs()));
         };
@@ -434,5 +438,43 @@ mod tests {
         let change = ring.change((&chain, &widths), |_| Ok(Vec::new()));
         let change = change.unwrap().unwrap();
         assert!((change - 1.1_f64.ln()).abs() < 1e-12, "{change}");
+    }
+
+    /// A path around a circle is long enough for a step that takes all of it to the
+    /// center. No orbit is left there to compare with. The circle is so small that
+    /// what rounding leaves of the links has no square.
+    #[test]
+    fn a_ring_that_shrinks_to_a_point_has_no_prefactor_to_compare_with() {
+        const BEADS: usize = 16;
+        let turn = |j: usize| std::f64::consts::TAU * j.min(BEADS - j) as f64 / 8.0;
+        let circle = |j: usize| [turn(j).cos(), turn(j).sin()];
+        let beads = Array2::from_shape_fn((BEADS, 2), |(j, k)| 1e-150 * circle(j)[k]);
+        let along = Array1::from_shape_fn(2 * BEADS, |i| {
+            let (j, back) = (i / 2, if i / 2 > BEADS / 2 { -0.25 } else { 0.25 });
+            let still = j % (BEADS / 2) == 0;
+            let [x, y] = circle(j);
+            if still { 0.0 } else { back * [-y, x][i % 2] }
+        });
+        let along = &along / along.dot(&along).sqrt();
+        let curvature = 0.3;
+        let force = Array2::from_shape_fn((BEADS, 2), |(j, k)| {
+            let beside = beads[((j + 1) % BEADS, k)] + beads[((j + BEADS - 1) % BEADS, k)];
+            (2.0 + curvature) * beads[(j, k)] - beside
+        });
+        let masses = Masses::coordinates(Array1::ones(2).view()).unwrap();
+        let ring = Ring {
+            surface: &NoForces,
+            masses: &masses,
+            beads: &beads,
+            kappa: 1.0,
+            stiffness: 1.0,
+            hessians: vec![Array2::eye(2) * curvature; BEADS],
+            gauges: &[along],
+            force: &force,
+        };
+        let links = links(&ring.hessians);
+        let (chain, widths) = ring.inverse(&links).unwrap();
+        let change = ring.change((&chain, &widths), |_| Ok(Vec::new()));
+        assert_eq!(change.unwrap(), None);
     }
 }
