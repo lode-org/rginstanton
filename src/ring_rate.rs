@@ -77,7 +77,7 @@
 use std::f64::consts::PI;
 use std::slice::from_ref;
 
-use ndarray::{Array1, Array2, s};
+use ndarray::{Array1, Array2, ArrayView2, s};
 use rgsafemath_core::log_sinh_positive;
 
 use crate::continuous_rate::{ContinuousLoop, LoopNode};
@@ -87,7 +87,7 @@ use crate::gaussian_segment::{from_modes, symmetric_part, symmetrized};
 use crate::harmonic_reference::PotentialEvaluation;
 use crate::loop_rate::{FamilyLoop, log_family_rate};
 use crate::orbit_check::{refuse_wrong_forces, require_orbit};
-use crate::path_search::{norm, root_mean_square};
+use crate::path_search::{Bend, SETTLED, extent, largest_norm, norm, root_mean_square, stacked};
 use crate::rigid_motion::{RigidMotion, RigidOrbit, Shape};
 use crate::ring::{RingAction, RingClosure, RingEvaluation};
 use crate::ring_fluctuations::{HeldLoop, RingFluctuations};
@@ -98,7 +98,15 @@ use crate::segment_chain::{Inertia, require_reduced_planck};
 const FORCED: f64 = 3.0;
 
 /// Standard deviations by the noise of the forces in the error of a rate.
-const DEVIATIONS: f64 = 3.0;
+pub(crate) const DEVIATIONS: f64 = 3.0;
+
+/// Longest way from a ring to the Hessians beside it, over the extent of the
+/// ring.
+const BESIDE: f64 = 0.1;
+
+/// The differences of exact gradients look like a noise that moves a ring by up
+/// to about this share of its extent.
+const UNCLEAR: f64 = 2e-5;
 
 /// A point of the surface without a force, in mass-weighted coordinates.
 #[derive(Debug, Clone, PartialEq)]
@@ -240,7 +248,8 @@ pub struct RingRate {
     /// along itself is not known from one path, so for a bent molecule this
     /// part has the right size only. For a system that is held in place it
     /// leaves that change out, and is too small where a very soft vibration
-    /// decides the rate.
+    /// decides the rate. [`Self::error_is_lower_limit`] tells where, and
+    /// [`MetastableWell::ring_rate_with_beside`] measures it.
     ///
     /// It can be too small on a ring around a reference with a curvature along
     /// the motion, whose path lies far off the orbit. In a double well whose
@@ -249,6 +258,15 @@ pub struct RingRate {
     /// [`optimize_ring`](crate::optimize_ring) leaves such a reference by
     /// itself.
     pub log_rate_error: f64,
+    /// Whether [`Self::log_rate_error`] is only a lower limit, because noise
+    /// moves the ring along a soft vibration and [`MetastableWell::ring_rate`]
+    /// leaves out how this changes along itself.
+    ///
+    /// The nodes near the minimum tell how large that change is. It is a mark
+    /// where the change is larger than the error, or where no node comes near
+    /// enough to tell. [`MetastableWell::ring_rate_with_beside`] measures the
+    /// change and sets no mark, and neither has an isolated molecule one.
+    pub error_is_lower_limit: bool,
     /// The same rate from the action and the determinant of the links alone.
     /// Its error falls with the square of the time step. The fields below
     /// belong to it.
@@ -271,6 +289,38 @@ pub struct RingRate {
     /// forces on the ring. When it does not, the surface or the reference of
     /// the links hold the molecule, or the coordinates are displacements.
     pub rigid_residual: f64,
+}
+
+/// How the Hessians change from `path` along `way`, which has every node of the
+/// whole ring.
+fn bend_beside(
+    ring: &RingAction,
+    path: &[Array1<f64>],
+    orbit: &ContinuousLoop<'_>,
+    mut way: Vec<Array1<f64>>,
+    beside: impl FnOnce(ArrayView2<'_, f64>) -> Result<Vec<Array2<f64>>, SaddleError>,
+) -> Result<Bend, SaddleError> {
+    let share = (BESIDE * extent(path) / largest_norm(&way)).min(1.0);
+    way.iter_mut().for_each(|way| *way *= share);
+    let points: Vec<_> = path.iter().zip(&way).map(|(q, way)| q + way).collect();
+    let found = beside(stacked(&points).view())?;
+    let d = path[0].len();
+    if found.len() != points.len() || found.iter().any(|hessian| hessian.dim() != (d, d)) {
+        return Err(SaddleError::Shape(format!(
+            "{} points beside a ring need a Hessian of {d} coordinates each",
+            points.len()
+        )));
+    }
+    let found: Vec<_> = found
+        .iter()
+        .map(|hessian| symmetric_part(hessian.view(), "Hessian beside a ring"))
+        .collect::<Result<_, _>>()?;
+    let turns = orbit.nodes.iter().enumerate();
+    let turns = turns.map(|(i, at)| &found[ring.point_of(i)] - &at.hessian);
+    Ok(Bend {
+        turns: turns.collect(),
+        way,
+    })
 }
 
 /// A minimum of the surface that a system leaves by tunnelling or over a
@@ -361,6 +411,40 @@ impl MetastableWell {
         native: &[PotentialEvaluation],
         hessians: &[Array2<f64>],
     ) -> Result<RingRate, SaddleError> {
+        type Nothing = fn(ArrayView2<'_, f64>) -> Result<Vec<Array2<f64>>, SaddleError>;
+        self.rate_of(ring, path, native, hessians, None::<Nothing>)
+    }
+
+    /// [`Self::ring_rate`] with an error that knows how the soft vibrations
+    /// change along themselves.
+    ///
+    /// Noise in the forces moves the ring along its softest vibration, and the
+    /// Hessians on the ring do not tell how these change there. `beside` gives
+    /// the Hessians for each row of points next to the ring, one for each stored
+    /// node, from the same source as `hessians`: another one would add its own
+    /// error. It is called at most once, and not at all when the noise hardly
+    /// moves the ring. Only [`RingRate::log_rate_error`] and its mark
+    /// [`RingRate::error_is_lower_limit`] differ from those of
+    /// [`Self::ring_rate`].
+    pub fn ring_rate_with_beside(
+        &self,
+        ring: &RingAction,
+        path: &[Array1<f64>],
+        native: &[PotentialEvaluation],
+        hessians: &[Array2<f64>],
+        beside: impl FnOnce(ArrayView2<'_, f64>) -> Result<Vec<Array2<f64>>, SaddleError>,
+    ) -> Result<RingRate, SaddleError> {
+        self.rate_of(ring, path, native, hessians, Some(beside))
+    }
+
+    fn rate_of(
+        &self,
+        ring: &RingAction,
+        path: &[Array1<f64>],
+        native: &[PotentialEvaluation],
+        hessians: &[Array2<f64>],
+        beside: Option<impl FnOnce(ArrayView2<'_, f64>) -> Result<Vec<Array2<f64>>, SaddleError>>,
+    ) -> Result<RingRate, SaddleError> {
         let about = RingFluctuations::new(ring, path, hessians, &self.motion)?;
         let moving = &about.held;
         let action = ring.evaluate(path, native)?.action;
@@ -395,16 +479,38 @@ impl MetastableWell {
         let orbit = self.continuous(ring, &about, native, hessians)?;
         let (weight, partition) = (orbit.weight()?, self.log_partition(ring.duration())?);
         let noise = orbit.noise()?;
-        let moved = orbit.error_of_noise(&chain, noise)?;
+        let mut moved = orbit.error_of_noise(&chain, noise, None)?;
+        // An isolated molecule has its bend from the Hessians on the ring.
+        let known = matches!(self.motion, RigidMotion::Molecule(_));
+        let (mut way, mut share) = (Vec::new(), 0.0);
+        if beside.is_some() || !known {
+            way = orbit.way_of_noise(&chain, noise, &means(&momenta, about.nodes.len()))?;
+            share = largest_norm(&way) / extent(path);
+        }
+        let mut unseen = None;
+        if share > SETTLED {
+            if let Some(beside) = beside {
+                let bend = bend_beside(ring, path, &orbit, way, beside)?;
+                // One way tells nothing about the others, so it takes nothing away.
+                moved = moved.max(orbit.error_of_noise(&chain, noise, Some(&bend))?);
+            } else {
+                let (well, rest) = (&self.minimum.position, &self.minimum.hessian);
+                let change = orbit.change_along(&chain, &way, well, rest)?;
+                let unclear = if share > UNCLEAR { f64::INFINITY } else { 0.0 };
+                unseen = Some(change.unwrap_or(unclear));
+            }
+        }
         let rested = self
             .minimum
             .error_of_noise(&self.motion, ring.duration(), noise)?;
+        let log_rate_error = rgsafemath_core::hypot_certified(
+            weight.error,
+            DEVIATIONS * rgsafemath_core::hypot_certified(moved, rested),
+        );
         Ok(RingRate {
             log_rate: weight.logarithm - partition + rgsafemath_core::ln_certified(self.equivalent),
-            log_rate_error: rgsafemath_core::hypot_certified(
-                weight.error,
-                DEVIATIONS * rgsafemath_core::hypot_certified(moved, rested),
-            ),
+            log_rate_error,
+            error_is_lower_limit: unseen.is_some_and(|change| change > log_rate_error),
             mesh_log_rate,
             phase_speed,
             log_determinant_ratio: moves - rests,
