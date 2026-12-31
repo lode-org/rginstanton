@@ -148,7 +148,9 @@ Rank 3 keeps the three translations, not the leading three singular vectors
 of the six generators.
 Ranks 5 and 6 keep that many leading singular directions of those generators.
 A request above the numerical rank, the count of singular values above
-$\epsilon \cdot 3N \cdot \sigma_{\max}$, is refused.
+$\epsilon \cdot 3N \cdot \max(\sigma_{\max}, \lVert M^{1/2} x \rVert)$, is refused.
+The second part is the rounding of the coordinates, which grows with the
+distance from the origin.
 The nearly-linear reduction drops a rotation smaller than one hundredth of
 the largest one.
 It stays on =ward_rigid_frame= and does not apply to a fixed rank.
