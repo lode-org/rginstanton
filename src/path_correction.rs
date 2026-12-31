@@ -120,8 +120,10 @@ impl HarmonicLoop {
             LoopCovariance::Exact { period, times } => {
                 let w = self.well.frequencies[k];
                 let apart = (times[i] - times[j]).abs();
-                0.5 / w * ((-w * apart).exp() + (-w * (period - apart)).exp())
-                    / -(-w * period).exp_m1()
+                0.5 / w
+                    * (rgsafemath_core::exp_certified(-w * apart)
+                        + rgsafemath_core::exp_certified(-w * (period - apart)))
+                    / -rgsafemath_core::expm1_certified(-w * period)
             }
         }
     }
@@ -329,7 +331,10 @@ impl<'a> HarmonicPathCorrection<'a> {
         {
             return Err(SaddleError::NonFinite("response of the harmonic loop"));
         }
-        let mut logarithms: Vec<f64> = rows.iter().map(|v| v.ln()).collect();
+        let mut logarithms: Vec<f64> = rows
+            .iter()
+            .map(|v| rgsafemath_core::ln_certified(*v))
+            .collect();
         let scales = rows.mapv(|v| v.sqrt().recip());
         for ((i, j), value) in response.indexed_iter_mut() {
             *value *= scales[i] * scales[j];
@@ -353,7 +358,7 @@ impl<'a> HarmonicPathCorrection<'a> {
                 continue;
             }
             below += usize::from(value < 0.0);
-            logarithms.push(value.abs().ln());
+            logarithms.push(rgsafemath_core::ln_certified(value.abs()));
         }
         // Each lowering change brings one negative direction to the response
         // that the loop does not have; what is missing went to the loop.

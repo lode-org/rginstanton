@@ -111,8 +111,9 @@ pub use rate::{
 #[cfg(feature = "capi")]
 pub(crate) use rate::{check_interpolated_ring, check_ring};
 pub use ward::{
-    WardHessian, WardRigidFrame, WardStencil, ward_cartesian_hessian,
-    ward_cartesian_hessian_with_symmetry, ward_complete_from_internal_hvps, ward_rigid_frame,
+    WardFixedFrame, WardHessian, WardRigidFrame, WardRigidRank, WardStencil,
+    ward_cartesian_hessian, ward_cartesian_hessian_with_symmetry, ward_complete_from_internal_hvps,
+    ward_rigid_columns, ward_rigid_frame, ward_rigid_frame_with_rank,
 };
 
 use std::sync::atomic::{AtomicUsize, Ordering};

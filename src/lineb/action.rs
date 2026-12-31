@@ -309,7 +309,7 @@ fn assemble_with(
 
 /// `σ_w(Δ)` and `dσ_w/dΔ`.
 fn momentum(gap: f64, width: f64) -> Result<(f64, f64), SaddleError> {
-    let root = gap.hypot(width);
+    let root = rgsafemath_core::hypot_certified(gap, width);
     // `Δ + √(Δ² + w²)` cancels for `Δ < 0`; `w² / (√(Δ² + w²) − Δ)` does not.
     let inner = if gap >= 0.0 {
         gap + root
