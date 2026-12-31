@@ -186,7 +186,7 @@ impl TwoStateQuadraticPrior {
             0.5 * v1 - 0.5 * v2
         };
         let abs_d = d.abs();
-        let r = d.hypot(self.delta);
+        let r = rgsafemath_core::hypot_certified(d, self.delta);
         let v_min = v1.min(v2);
         let (shift, w1, w2) = if r == 0.0 {
             (0.0, 0.5, 0.5)
@@ -513,7 +513,10 @@ impl Pairs {
             let (low, high) = (s.min(t), s.max(t));
             let kind = low * (2 * self.species - low + 1) / 2 + high - low;
             let length = lengths[if lengths.len() == 1 { 0 } else { kind }];
-            let r = (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2]);
+            let r = rgsafemath_core::hypot_certified(
+                rgsafemath_core::hypot_certified(a[0] - b[0], a[1] - b[1]),
+                a[2] - b[2],
+            );
             std::f64::consts::SQRT_2 / (length * r)
         };
         let mut features = Vec::new();
