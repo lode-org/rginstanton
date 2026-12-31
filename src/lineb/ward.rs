@@ -15,7 +15,7 @@
 //!
 //! `W = Q sym(Qᵀ W Q) Qᵀ + Q (Qᵀ C) Uᵀ + U (Qᵀ C)ᵀ Qᵀ + U sym(Uᵀ C) Uᵀ`.
 
-use ndarray::{Array1, Array2, ArrayView1};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
 use super::mass::Masses;
 use crate::checked;
@@ -79,6 +79,127 @@ pub struct WardRigidFrame {
     pub unit_cartesian_dirs: Array2<f64>,
     /// Euclidean norms `‖M^{-1/2} Q_j‖_2` for each internal direction `j`.
     pub cartesian_norms: Vec<f64>,
+}
+
+/// Rigid rank a caller can fix.
+///
+/// [`Self::Three`] is the three translations. [`Self::Five`] and [`Self::Six`]
+/// are the leading singular directions of the six rigid generators. Any other
+/// count is refused by [`TryFrom`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[non_exhaustive]
+pub enum WardRigidRank {
+    /// Three translations.
+    Three,
+    /// Leading five singular directions of the six generators.
+    Five,
+    /// Leading six singular directions of the six generators.
+    Six,
+}
+
+impl WardRigidRank {
+    /// `3`, `5`, or `6`.
+    #[must_use]
+    pub const fn count(self) -> usize {
+        match self {
+            Self::Three => 3,
+            Self::Five => 5,
+            Self::Six => 6,
+        }
+    }
+}
+
+impl TryFrom<usize> for WardRigidRank {
+    type Error = SaddleError;
+
+    /// Rank `3`, `5`, or `6`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SaddleError::Invalid`] when `rank` is not 3, 5, or 6.
+    fn try_from(rank: usize) -> Result<Self, SaddleError> {
+        match rank {
+            3 => Ok(Self::Three),
+            5 => Ok(Self::Five),
+            6 => Ok(Self::Six),
+            _ => Err(SaddleError::Invalid(
+                "Ward rigid rank must be 3, 5, or 6".into(),
+            )),
+        }
+    }
+}
+
+/// A [`WardRigidFrame`] plus the combination that rebuilds its rigid columns.
+///
+/// `combination` is `Z Σ^{-1}` from the thin SVD `T = U Σ Zᵀ` of the same
+/// generator matrix `T`. It has shape `(n_gen, rank)`. The first three rows
+/// are translations along x, y, and z. When `n_gen` is 6, row `3 + a` is the
+/// right-handed rotation `e_a × (x − COM)`: the velocity of a positive
+/// angular velocity about that axis. [`Self::columns`] applies the
+/// combination to another gradient, so the decomposition is not repeated.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct WardFixedFrame {
+    frame: WardRigidFrame,
+    combination: Array2<f64>,
+}
+
+impl WardFixedFrame {
+    /// Frame for the gradient passed to [`ward_rigid_frame_with_rank`].
+    #[must_use]
+    pub fn frame(&self) -> &WardRigidFrame {
+        &self.frame
+    }
+
+    /// Frame by value. The stored combination is dropped.
+    #[must_use]
+    pub fn into_frame(self) -> WardRigidFrame {
+        self.frame
+    }
+
+    /// `Z Σ^{-1}`, shape `(n_gen, rank)`, translations first.
+    ///
+    /// The rotation rows, when present, follow x, y, z and use the
+    /// right-handed cross product `e_a × (x − COM)`.
+    #[must_use]
+    pub fn combination(&self) -> ArrayView2<'_, f64> {
+        self.combination.view()
+    }
+
+    /// Rigid columns `C = B Z Σ^{-1}` for `gradient`.
+    ///
+    /// The geometry and the decomposition stay those of [`Self::frame`].
+    /// Only the gradient changes. A translation-only frame has `C = 0`.
+    /// `gradient` must have [`WardRigidFrame::dof`] entries.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SaddleError::Shape`] when `gradient` does not have the
+    /// frame's length, or `masses` does not have that length.
+    /// Returns [`SaddleError::NonFinite`] when `gradient` is not finite, or
+    /// a column is not finite.
+    /// Returns [`SaddleError::Invalid`] when the masses are not one isotropic
+    /// value per atom.
+    pub fn columns(
+        &self,
+        gradient: ArrayView1<f64>,
+        masses: &Masses,
+    ) -> Result<Array2<f64>, SaddleError> {
+        if gradient.len() != self.frame.dof {
+            return Err(SaddleError::Shape(
+                "Ward rigid columns require a gradient with the frame length".into(),
+            ));
+        }
+        ward_rigid_columns(self.combination.view(), gradient, masses)
+    }
+}
+
+/// Which rank rule `rigid_frame` applies.
+enum RigidSelection {
+    /// [`ward_rigid_frame`], including the nearly-linear reduction.
+    Automatic { include_rotations: bool },
+    /// A caller-chosen rank. The nearly-linear reduction does not apply.
+    Fixed(WardRigidRank),
 }
 
 /// Completed Cartesian and mass-weighted Hessians with Ward diagnostics.
@@ -297,6 +418,202 @@ pub fn ward_rigid_frame(
     masses: &Masses,
     include_rotations: bool,
 ) -> Result<WardRigidFrame, SaddleError> {
+    Ok(rigid_frame(
+        cartesian,
+        gradient,
+        masses,
+        RigidSelection::Automatic { include_rotations },
+    )?
+    .frame)
+}
+
+/// Build a Ward frame at a caller-chosen rigid rank.
+///
+/// [`WardRigidRank::Three`] keeps the three translations and ignores
+/// the rotations. [`WardRigidRank::Five`] and [`WardRigidRank::Six`] keep
+/// that many leading singular directions of the six generators. The numerical
+/// rank is the count of singular values above `ε · 3N · σ_max`. A chosen rank
+/// above that count is refused. The nearly-linear reduction of
+/// [`ward_rigid_frame`] does not apply, so a small but numerically nonzero
+/// rotation stays when the caller asks for rank 6. That sixth column divides
+/// the rotated gradient by that singular value, so a tiny value amplifies
+/// gradient noise.
+///
+/// One atom has three coordinates. [`Masses::molecule`] refuses a single
+/// atom, so pass [`Masses::coordinates`] with the three Cartesian masses.
+/// Rank 5 or 6 is above those three coordinates and is refused.
+///
+/// The returned [`WardFixedFrame`] holds `Z Σ^{-1}` and can rebuild `C`
+/// for another gradient. The factor has shape `(n_gen, rank)`. Its first
+/// three rows are translations along x, y, and z. Rank 3 has `n_gen = 3`.
+/// Rank 5 or 6 has `n_gen = 6`, and those next three rows are the
+/// right-handed rotations `e_x × (x − COM)`, `e_y × (x − COM)`, and
+/// `e_z × (x − COM)`.
+///
+/// # Errors
+///
+/// Returns [`SaddleError::Shape`] when the coordinates, gradient, and masses
+/// disagree, or their common length is not a positive multiple of 3.
+/// Returns [`SaddleError::NonFinite`] when an input or a column is
+/// not finite. Returns [`SaddleError::Invalid`] when a mass is not one value
+/// per atom, the total mass is not positive, or `rank` exceeds the numerical
+/// rank. Returns [`SaddleError::Solver`] when the generator decomposition
+/// fails its reconstruction check. The same geometry checks as
+/// [`ward_rigid_frame`] still apply.
+///
+/// # Examples
+///
+/// ```
+/// use ndarray::array;
+/// use rginstanton::{Masses, WardRigidRank, ward_rigid_frame_with_rank};
+///
+/// let masses = Masses::molecule(&[12.0, 1.0, 16.0])?;
+/// let x = array![-1.1, 0.0, 0.0, 0.1, 0.4, 0.0, 1.5, 0.0, 0.0];
+/// let gradient = array![0.2, -0.1, 0.0, -0.3, 0.4, 0.0, 0.1, -0.3, 0.0];
+/// let chosen = ward_rigid_frame_with_rank(
+///     x.view(),
+///     gradient.view(),
+///     &masses,
+///     WardRigidRank::Five,
+/// )?;
+/// assert_eq!(chosen.frame().rank, 5);
+/// assert_eq!(chosen.combination().dim(), (6, 5));
+/// let translations = ward_rigid_frame_with_rank(
+///     x.view(),
+///     gradient.view(),
+///     &masses,
+///     WardRigidRank::Three,
+/// )?;
+/// assert_eq!(translations.combination().dim(), (3, 3));
+/// let rebuilt = chosen.columns(gradient.view(), &masses)?;
+/// let gap = chosen
+///     .frame()
+///     .c
+///     .iter()
+///     .zip(rebuilt.iter())
+///     .map(|(left, right)| (left - right).abs())
+///     .fold(0.0_f64, f64::max);
+/// assert!(gap == 0.0);
+/// # Ok::<(), rginstanton::SaddleError>(())
+/// ```
+pub fn ward_rigid_frame_with_rank(
+    cartesian: ArrayView1<f64>,
+    gradient: ArrayView1<f64>,
+    masses: &Masses,
+    rank: WardRigidRank,
+) -> Result<WardFixedFrame, SaddleError> {
+    rigid_frame(cartesian, gradient, masses, RigidSelection::Fixed(rank))
+}
+
+/// Rigid columns `C = B Z Σ^{-1}` from a stored combination and a gradient.
+///
+/// `combination` has shape `(3, 3)` for translations, `(6, 5)` for five
+/// directions, or `(6, 6)` for six. The first three rows are translations
+/// along x, y, and z and do not contribute, because `B` is zero there. A
+/// shape `(3, 3)` has only those rows and returns a zero matrix. When the
+/// combination has six rows, the other three are right-handed rotations
+/// about x, y, and z, in that order: row `3 + a` weights `e_a × g`. One atom
+/// is described by [`Masses::coordinates`]. A rank
+/// above the number of coordinates, such as a combination of rank 5 or 6
+/// for a single atom, is refused.
+///
+/// # Errors
+///
+/// Returns [`SaddleError::Shape`] when `gradient` and `masses` disagree,
+/// when that length is not a positive multiple of 3, or when `combination`
+/// is not 3 by 3, 6 by 5, or 6 by 6. Returns
+/// [`SaddleError::NonFinite`] when an input or a column is not finite.
+/// Returns [`SaddleError::Invalid`] when the masses are not one value per
+/// atom, or when `rank` is above the number of coordinates.
+///
+/// # Examples
+///
+/// ```
+/// use ndarray::{array, Array2};
+/// use rginstanton::{Masses, ward_rigid_columns};
+///
+/// let masses = Masses::coordinates(array![1.0, 1.0, 1.0].view())?;
+/// let combination = Array2::<f64>::eye(3);
+/// let gradient = array![0.2, -0.1, 0.4];
+/// let columns = ward_rigid_columns(combination.view(), gradient.view(), &masses)?;
+/// assert!(columns.iter().all(|value| *value == 0.0));
+/// # Ok::<(), rginstanton::SaddleError>(())
+/// ```
+pub fn ward_rigid_columns(
+    combination: ArrayView2<f64>,
+    gradient: ArrayView1<f64>,
+    masses: &Masses,
+) -> Result<Array2<f64>, SaddleError> {
+    let dof = gradient.len();
+    let (n_gen, rank) = combination.dim();
+    if dof < 3 || !dof.is_multiple_of(3) || dof != masses.dof() {
+        return Err(SaddleError::Shape(
+            "Ward rigid columns require 3N gradient components and masses".into(),
+        ));
+    }
+    if !matches!((n_gen, rank), (3, 3) | (6, 5) | (6, 6)) {
+        return Err(SaddleError::Shape(
+            "Ward generator combination must have shape 3x3, 6x5, or 6x6".into(),
+        ));
+    }
+    if rank > dof {
+        return Err(SaddleError::Invalid(
+            "Ward rigid rank is above the number of coordinates".into(),
+        ));
+    }
+    if gradient.iter().any(|value| !value.is_finite()) {
+        return Err(SaddleError::NonFinite("Ward rigid column gradient"));
+    }
+    if combination.iter().any(|value| !value.is_finite()) {
+        return Err(SaddleError::NonFinite("Ward generator combination"));
+    }
+    let atoms = dof / 3;
+    for atom in 0..atoms {
+        let root = masses.sqrt_at(3 * atom);
+        if masses.sqrt_at(3 * atom + 1) != root || masses.sqrt_at(3 * atom + 2) != root {
+            return Err(SaddleError::Invalid(
+                "Ward rigid columns require one isotropic atomic mass per atom".into(),
+            ));
+        }
+    }
+
+    let mut c = Array2::<f64>::zeros((dof, rank));
+    if n_gen == 6 {
+        for atom in 0..atoms {
+            let inv_root = masses.inv_sqrt_at(3 * atom)?;
+            let force = [
+                gradient[3 * atom],
+                gradient[3 * atom + 1],
+                gradient[3 * atom + 2],
+            ];
+            for axis in 0..3 {
+                let rotated = cross_axis(axis, force);
+                for col in 0..rank {
+                    let weight = inv_root * combination[(3 + axis, col)];
+                    for (component, value) in rotated.iter().enumerate() {
+                        c[(3 * atom + component, col)] += weight * value;
+                    }
+                }
+            }
+        }
+    }
+    if c.iter().any(|value| !value.is_finite()) {
+        return Err(SaddleError::NonFinite("Ward rigid column"));
+    }
+    Ok(c)
+}
+
+fn rigid_frame(
+    cartesian: ArrayView1<f64>,
+    gradient: ArrayView1<f64>,
+    masses: &Masses,
+    selection: RigidSelection,
+) -> Result<WardFixedFrame, SaddleError> {
+    let include_rotations = match selection {
+        RigidSelection::Automatic { include_rotations } => include_rotations,
+        RigidSelection::Fixed(WardRigidRank::Three) => false,
+        RigidSelection::Fixed(WardRigidRank::Five | WardRigidRank::Six) => true,
+    };
     let dof = cartesian.len();
     if dof < 3 || !dof.is_multiple_of(3) || dof != gradient.len() || dof != masses.dof() {
         return Err(SaddleError::Shape(
@@ -385,10 +702,25 @@ pub fn ward_rigid_frame(
     let independent = sigma_all.iter().take_while(|&&sv| sv > tol).count();
     let turns = t_mat.columns().into_iter().skip(3);
     let size = turns.map(|turn| turn.dot(&turn).sqrt()).fold(0.0, f64::max);
-    let rank = if independent == 6 && sigma_all[5] < NEARLY_LINEAR * size {
-        5
-    } else {
-        independent
+    // A caller-chosen rank stays at that count. The nearly-linear reduction
+    // belongs to the default rule only.
+    let rank = match selection {
+        RigidSelection::Automatic { .. } => {
+            if independent == 6 && sigma_all[5] < NEARLY_LINEAR * size {
+                5
+            } else {
+                independent
+            }
+        }
+        RigidSelection::Fixed(chosen) => {
+            let wanted = chosen.count();
+            if wanted > independent {
+                return Err(SaddleError::Invalid(
+                    "requested Ward rigid rank exceeds the numerical rank".into(),
+                ));
+            }
+            wanted
+        }
     };
     if include_rotations && atoms >= 2 {
         if rank != 5 && rank != 6 {
@@ -451,19 +783,35 @@ pub fn ward_rigid_frame(
     }
 
     let sigma = sigma_all[..rank].to_vec();
-    let mut c = Array2::<f64>::zeros((dof, rank));
-    for row in 0..dof {
+    // The default frame keeps the historical product `(B Z) / Σ`. A fixed
+    // rank stores `Z Σ^{-1}` and builds `C` from that product once, which is
+    // the product `columns` repeats for another gradient.
+    let (c, combination) = if matches!(selection, RigidSelection::Fixed(_)) {
+        let mut combination = Array2::<f64>::zeros((n_gen, rank));
         for col in 0..rank {
-            let mut acc = 0.0;
+            let inv_sigma = 1.0 / sigma[col];
             for k in 0..n_gen {
-                acc += b_mat[(row, k)] * z_mat[(k, col)];
+                combination[(k, col)] = z_mat[(k, col)] * inv_sigma;
             }
-            c[(row, col)] = acc / sigma[col];
         }
-    }
-    if c.iter().any(|v| !v.is_finite()) {
-        return Err(SaddleError::NonFinite("Ward rigid completion column"));
-    }
+        let c = ward_rigid_columns(combination.view(), gradient, masses)?;
+        (c, combination)
+    } else {
+        let mut c = Array2::<f64>::zeros((dof, rank));
+        for row in 0..dof {
+            for col in 0..rank {
+                let mut acc = 0.0;
+                for k in 0..n_gen {
+                    acc += b_mat[(row, k)] * z_mat[(k, col)];
+                }
+                c[(row, col)] = acc / sigma[col];
+            }
+        }
+        if c.iter().any(|v| !v.is_finite()) {
+            return Err(SaddleError::NonFinite("Ward rigid completion column"));
+        }
+        (c, Array2::<f64>::zeros((0, 0)))
+    };
 
     let mut unit_cartesian_dirs = Array2::<f64>::zeros((n_int, dof));
     let mut cartesian_norms = vec![0.0; n_int];
@@ -484,15 +832,18 @@ pub fn ward_rigid_frame(
         }
     }
 
-    Ok(WardRigidFrame {
-        dof,
-        rank,
-        u,
-        q,
-        sigma,
-        c,
-        unit_cartesian_dirs,
-        cartesian_norms,
+    Ok(WardFixedFrame {
+        frame: WardRigidFrame {
+            dof,
+            rank,
+            u,
+            q,
+            sigma,
+            c,
+            unit_cartesian_dirs,
+            cartesian_norms,
+        },
+        combination,
     })
 }
 
