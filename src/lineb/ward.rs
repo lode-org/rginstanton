@@ -432,8 +432,10 @@ pub fn ward_rigid_frame(
 /// [`WardRigidRank::Three`] keeps the three translations and ignores
 /// the rotations. [`WardRigidRank::Five`] and [`WardRigidRank::Six`] keep
 /// that many leading singular directions of the six generators. The numerical
-/// rank is the count of singular values above `ε · 3N · σ_max`. A chosen rank
-/// above that count is refused. The nearly-linear reduction of
+/// rank is the count of singular values above `ε · 3N · max(σ_max, ‖M^{1/2} x‖)`.
+/// The second part is the rounding of the coordinates, so a straight molecule
+/// far from the origin has rank 5 too. A chosen rank above that count is
+/// refused. The nearly-linear reduction of
 /// [`ward_rigid_frame`] does not apply, so a small but numerically nonzero
 /// rotation stays when the caller asks for rank 6. That sixth column divides
 /// the rotated gradient by that singular value, so a tiny value amplifies
@@ -713,8 +715,15 @@ fn rigid_frame(
             }
         }
         RigidSelection::Fixed(chosen) => {
+            // A straight molecule far from the origin is straight only to the
+            // rounding of its coordinates, which grows with that distance.
+            let reach = (0..dof)
+                .map(|i| (masses.sqrt_at(i) * cartesian[i]).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            let rounding = tol.max(f64::EPSILON * (dof as f64) * reach);
             let wanted = chosen.count();
-            if wanted > independent {
+            if sigma_all.len() < wanted || sigma_all[wanted - 1] <= rounding {
                 return Err(SaddleError::Invalid(
                     "requested Ward rigid rank exceeds the numerical rank".into(),
                 ));

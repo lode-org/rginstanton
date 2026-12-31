@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A caller can fix the rigid rank of a Ward frame with `ward_rigid_frame_with_rank` and a `WardRigidRank`.
   Rank 3 covers the three translations, and rank 5 or 6 covers the leading singular directions of the six rigid generators, also for a nearly linear molecule.
-  The function refuses a rank above the numerical rank.
+  The function refuses a rank above the numerical rank, so rank 6 for a straight molecule, also far from the origin.
   For another gradient on the same frame, `WardFixedFrame::columns` and `ward_rigid_columns` compute the rigid columns without a second decomposition.
   The existing `ward_rigid_frame` keeps its own choice of rank and its results.
 
