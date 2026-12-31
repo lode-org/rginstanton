@@ -137,7 +137,7 @@ impl RingSpread {
         self.orbit
             .iter()
             .zip(&self.thermal)
-            .map(|(orbit, thermal)| orbit.hypot(*thermal))
+            .map(|(orbit, thermal)| rgsafemath_core::hypot_certified(*orbit, *thermal))
             .collect()
     }
 }

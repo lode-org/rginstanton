@@ -840,10 +840,10 @@ fn finish(
         free_motions,
         log_rate_path_error,
         log_rate_over_reactant: log_rate,
-        rate_over_reactant: if log_rate > f64::MAX.ln() {
+        rate_over_reactant: if log_rate > rgsafemath_core::ln_certified(f64::MAX) {
             f64::INFINITY
         } else {
-            log_rate.exp()
+            rgsafemath_core::exp_certified(log_rate)
         },
         evaluations: work.curvature + work.beads + work.motions,
         motion_evaluations: work.motions,
@@ -916,10 +916,13 @@ fn log_rate(
         ));
     }
     let beta_hbar = beta_n * hbar;
-    let log_rate = -0.5 * (2.0 * std::f64::consts::PI * beta_n * hbar * hbar).ln() - beta_hbar.ln()
-        + 0.5 * length_sq.ln()
+    let log_beta_hbar = rgsafemath_core::ln_certified(beta_hbar);
+    let log_rate = -0.5
+        * rgsafemath_core::ln_certified(2.0 * std::f64::consts::PI * beta_n * hbar * hbar)
+        - log_beta_hbar
+        + 0.5 * rgsafemath_core::ln_certified(length_sq)
         - 0.5 * log_abs_det
-        - modes as f64 * beta_hbar.ln()
+        - modes as f64 * log_beta_hbar
         - bead_action;
     if !log_rate.is_finite() {
         return Err(SaddleError::NonFinite("instanton rate"));
@@ -979,7 +982,7 @@ fn difference_step(path: &LinebPath<impl Sized>) -> Result<f64, SaddleError> {
                 .into(),
         ));
     }
-    Ok(length * f64::EPSILON.cbrt())
+    Ok(length * rgsafemath_core::cbrt_certified(f64::EPSILON))
 }
 
 /// The directions in which the action of the ring is flat. `block` applies the
@@ -1082,7 +1085,7 @@ fn summarize_spectrum<'a>(
                 "a kept ring-polymer eigenvalue vanishes or is nonfinite".into(),
             ));
         }
-        log_abs_det += value.abs().ln();
+        log_abs_det += rgsafemath_core::ln_certified(value.abs());
         negative_modes += usize::from(value < 0.);
     }
     if !log_abs_det.is_finite() {
@@ -1125,7 +1128,7 @@ fn deflated_log_abs_det(
         length,
     )?;
     let mut spectrum = summarize_spectrum(values.iter())?;
-    spectrum.log_abs_det += (length - gauges.len()) as f64 * scale.ln();
+    spectrum.log_abs_det += (length - gauges.len()) as f64 * rgsafemath_core::ln_certified(scale);
     Ok(spectrum)
 }
 
@@ -1271,7 +1274,7 @@ fn ring_spectrum(
             (spectrum, response)
         }
     };
-    spectrum.log_abs_det += kept as f64 * kappa.ln();
+    spectrum.log_abs_det += kept as f64 * rgsafemath_core::ln_certified(kappa);
     Ok((spectrum, response))
 }
 
@@ -1390,7 +1393,10 @@ fn bordered_ring(
         {
             return Ok(None);
         }
-        result.log_abs_det -= metric.iter().map(|v| v.ln()).sum::<f64>();
+        result.log_abs_det -= metric
+            .iter()
+            .map(|v| rgsafemath_core::ln_certified(*v))
+            .sum::<f64>();
     }
     Ok(Some((result, response)))
 }

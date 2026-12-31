@@ -48,7 +48,10 @@
 //! links of the mesh.
 
 use ndarray::{Array, Array1, Array2, ArrayView2, Axis, Dimension, s};
-use rgsafemath_core::exact_sum_f64;
+use rgsafemath_core::{
+    exact_sum_f64, exp_certified, expm1_certified, ln_certified, pow_certified, sin_certified,
+    sinh_certified, tanh_certified,
+};
 
 use crate::cyclic_chain::CyclicChain;
 use crate::error::SaddleError;
@@ -201,7 +204,11 @@ fn stretch(z: f64) -> f64 {
     if half < 1e-4 {
         return 1.0 + z / 12.0;
     }
-    let part = if z > 0.0 { half.sinh() } else { half.sin() };
+    let part = if z > 0.0 {
+        sinh_certified(half)
+    } else {
+        sin_certified(half)
+    };
     (part / half).powi(2)
 }
 
@@ -249,7 +256,7 @@ impl ContinuousLoop<'_> {
         let rate = power * (q.dot(&well.dot(q)) / q.dot(q)).sqrt();
         // An end in the well itself has no rate and leaves nothing out.
         if rate > 0.0 {
-            (0.5 * rate * step).tanh() / rate
+            tanh_certified(0.5 * rate * step) / rate
         } else {
             0.0
         }
@@ -391,7 +398,7 @@ impl ContinuousLoop<'_> {
                 Ok(GaussianSegment {
                     a: end(j, h),
                     l: Array2::eye(d) / h,
-                    log_det_l: -(d as f64) * h.ln(),
+                    log_det_l: -(d as f64) * ln_certified(h),
                     duration: h,
                     minimum_caustic_distance: f64::INFINITY,
                     right_a: Some(end(self.neighbours(j)[1], h)),
@@ -661,10 +668,10 @@ impl ContinuousLoop<'_> {
         }
         let chain = CyclicChain::new(&bridges, None, Some(held.view()))?;
         // Every held direction is longer over more nodes.
-        let share = 0.5 * planes.ncols() as f64 * (self.nodes.len() as f64).ln();
+        let share = 0.5 * planes.ncols() as f64 * ln_certified(self.nodes.len() as f64);
         let factors = [
             -self.action(&velocity)? / self.reduced_planck,
-            speed.ln() + log_volume - share,
+            ln_certified(speed) + log_volume - share,
             chain.determinant().log_gaussian(self.reduced_planck, 1)? + share,
         ];
         if factors.iter().any(|v| !v.is_finite()) {
@@ -728,11 +735,11 @@ impl ContinuousLoop<'_> {
 
         let mut nodes = Vec::new();
         let (mut time, mut step) = (first, first);
-        while time < 0.5 * rest && (-slowest * (time - step)).exp() > FALLEN {
+        while time < 0.5 * rest && exp_certified(-slowest * (time - step)) > FALLEN {
             let modes = frequencies.iter().zip(from.iter().zip(&to));
             let modes = modes.map(|(w, (from, to))| {
-                let fall = |t: f64| (-w * t).exp() * -(-2.0 * w * (rest - t)).exp_m1();
-                (from * fall(time) + to * fall(rest - time)) / -(-2.0 * w * rest).exp_m1()
+                let fall = |t: f64| exp_certified(-w * t) * -expm1_certified(-2.0 * w * (rest - t));
+                (from * fall(time) + to * fall(rest - time)) / -expm1_certified(-2.0 * w * rest)
             });
             let position = vectors.dot(&modes.collect::<Array1<f64>>());
             let along = start.dot(&position) / square;
@@ -833,7 +840,7 @@ impl ContinuousLoop<'_> {
         let error = mesh + beside_size * (1.0 + 2.0 * beside_size);
         if error > LARGEST_ERROR {
             let advice = if mesh > 0.5 * error {
-                let factor = (2.0 * mesh / LARGEST_ERROR).powf(0.25).clamp(1.0, 2.0);
+                let factor = pow_certified(2.0 * mesh / LARGEST_ERROR, 0.25).clamp(1.0, 2.0);
                 format!("use about {:.0} links", (links as f64 * factor).ceil())
             } else {
                 "use a longer arc, which ends closer to the well".into()
