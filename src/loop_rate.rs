@@ -502,7 +502,7 @@ impl ArcState {
         let partition: f64 = well.frequencies.iter().map(partition).sum();
         Ok(ArcRate {
             log_rate: weight.logarithm - partition,
-            log_rate_error: weight.error.hypot(DEVIATIONS * moved),
+            log_rate_error: rgsafemath_core::hypot_certified(weight.error, DEVIATIONS * moved),
             mesh_log_rate,
             phase_speed,
             log_determinant_ratio: own - resting,
