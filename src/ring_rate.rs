@@ -111,7 +111,12 @@ pub struct StationaryPoint {
 impl StationaryPoint {
     fn shape(&self, motion: &RigidMotion, hessian: &Array2<f64>) -> Result<Shape, SaddleError> {
         let path = from_ref(&self.position);
-        motion.shape(path, |v| hessian.dot(v), "a stationary point")
+        motion.shape(
+            path,
+            |v| hessian.dot(v),
+            |_| 0.0,
+            crate::rigid_motion::Holder::Point,
+        )
     }
 
     /// Orthonormal directions across the rigid motions, one per column, the

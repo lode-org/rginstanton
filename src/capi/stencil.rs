@@ -1,13 +1,18 @@
 use super::status_of;
 use crate::SaddleError;
-use crate::lineb::HqtstRate;
+use crate::lineb::{HqtstRate, RingRelaxation};
 use std::cell::{Cell, RefCell};
 use std::ffi::{CString, c_char};
 thread_local! {
     static ENERGY_NOISE: Cell<f64> = const { Cell::new(f64::NAN) };
     static FREE_MOLECULE: Cell<bool> = const { Cell::new(false) };
+    static PATH_ERROR_IS_LOWER_LIMIT: Cell<bool> = const { Cell::new(false) };
     static FREE_MOTIONS: Cell<i32> = const { Cell::new(0) };
     static LOG_RATE_PATH_ERROR: Cell<f64> = const { Cell::new(f64::NAN) };
+    static LOG_RATE_HESSIAN_ERROR: Cell<f64> = const { Cell::new(f64::NAN) };
+    static LOG_RATE_NOISE_SHIFT: Cell<f64> = const { Cell::new(f64::NAN) };
+    static RING_RELAXED: Cell<i32> = const { Cell::new(0) };
+    static RING_KEPT: RefCell<CString> = RefCell::new(c_string(""));
     static FREE_MOTION_NAMES: RefCell<CString> = RefCell::new(c_string(""));
     static LAST_ERROR: RefCell<CString> = RefCell::new(c_string(""));
 }
@@ -41,6 +46,17 @@ pub(super) fn set_energy_noise(noise: Option<f64>) {
 pub(super) fn set_rate_checks(rate: Option<&HqtstRate>) {
     let path_error = rate.and_then(|rate| rate.log_rate_path_error);
     LOG_RATE_PATH_ERROR.set(path_error.unwrap_or(f64::NAN));
+    let hessian_error = rate.and_then(|rate| rate.log_rate_hessian_error);
+    LOG_RATE_HESSIAN_ERROR.set(hessian_error.unwrap_or(f64::NAN));
+    LOG_RATE_NOISE_SHIFT.set(rate.map_or(f64::NAN, |rate| rate.log_rate_noise_shift));
+    PATH_ERROR_IS_LOWER_LIMIT.set(rate.is_some_and(|rate| rate.path_error_is_lower_limit));
+    let (relaxed, kept) = match rate.and_then(|rate| rate.relaxation.as_ref()) {
+        None => (0, ""),
+        Some(RingRelaxation::Relaxed { .. }) => (1, ""),
+        Some(RingRelaxation::Kept(reason)) => (-1, reason.as_str()),
+    };
+    RING_RELAXED.set(relaxed);
+    RING_KEPT.set(c_string(kept));
     FREE_MOLECULE.set(rate.is_some_and(|rate| rate.free_molecule));
     // Six at most.
     FREE_MOTIONS.set(rate.map_or(0, |rate| rate.free_motions.count as i32));
@@ -71,12 +87,49 @@ pub extern "C" fn rginstanton_lineb_free_motion_names() -> *const c_char {
 }
 
 /// Estimate of how far the log rate of the last LI-NEB call of this thread is
-/// off because its band is not the orbit of its temperature. NaN without one.
-/// It covers the action and not the prefactor, so a small value does not prove
-/// the rate right: see [`crate::HqtstRate::log_rate_path_error`].
+/// off because its band is not the orbit of its temperature or its Hessians have
+/// an error. Infinite where the band is too far from it to tell, NaN without one.
+/// A small value does not prove the rate right: see [`crate::HqtstRate::log_rate_path_error`].
 #[unsafe(no_mangle)]
 pub extern "C" fn rginstanton_lineb_log_rate_path_error() -> f64 {
     LOG_RATE_PATH_ERROR.get()
+}
+
+/// The part of that estimate that comes from the Hessians. NaN without one: see
+/// [`crate::HqtstRate::log_rate_hessian_error`].
+#[unsafe(no_mangle)]
+pub extern "C" fn rginstanton_lineb_log_rate_hessian_error() -> f64 {
+    LOG_RATE_HESSIAN_ERROR.get()
+}
+
+/// What the log rate of the last LI-NEB call of this thread lost because noise in
+/// the Hessians raises it on average. NaN without a rate: see
+/// [`crate::HqtstRate::log_rate_noise_shift`].
+#[unsafe(no_mangle)]
+pub extern "C" fn rginstanton_lineb_log_rate_noise_shift() -> f64 {
+    LOG_RATE_NOISE_SHIFT.get()
+}
+
+/// 1 when that estimate leaves something out, because the change of the prefactor
+/// or the error of a long step of the Hessians could not be told, and 0 otherwise.
+#[unsafe(no_mangle)]
+pub extern "C" fn rginstanton_lineb_path_error_is_lower_limit() -> i32 {
+    i32::from(PATH_ERROR_IS_LOWER_LIMIT.get())
+}
+
+/// What the option `RGINSTANTON_LINEB_RELAX_RING` did in the last LI-NEB call of
+/// this thread: 1 when its rate is that of the relaxed ring, -1 when the ring did
+/// not relax and the rate is that of the band, and 0 without the option or a rate.
+#[unsafe(no_mangle)]
+pub extern "C" fn rginstanton_lineb_ring_relaxed() -> i32 {
+    RING_RELAXED.get()
+}
+
+/// Why the ring did not relax, or an empty text. Valid until the next LI-NEB call
+/// of this thread.
+#[unsafe(no_mangle)]
+pub extern "C" fn rginstanton_lineb_ring_kept_reason() -> *const c_char {
+    RING_KEPT.with(|slot| slot.borrow().as_ptr())
 }
 
 /// Standard deviation of the noise in the energies that decided how finely the
