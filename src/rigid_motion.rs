@@ -72,6 +72,27 @@ const STIFFNESS: f64 = 0.1;
 /// count as held there.
 const SOFTEST: f64 = 0.01;
 
+/// What a molecule belongs to whose [`Shape`] is asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Holder {
+    Point,
+    Ring,
+    Band,
+    /// A ring that came to rest from a band.
+    RelaxedRing,
+}
+
+impl std::fmt::Display for Holder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Point => "a stationary point",
+            Self::Ring => "a ring",
+            Self::Band => "the band",
+            Self::RelaxedRing => "the relaxed ring",
+        })
+    }
+}
+
 /// How the atoms of all nodes of a path lie.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Shape {
@@ -309,13 +330,15 @@ impl RigidMotion {
     ///
     /// Noise in the second derivatives themselves can. `noise` is the standard
     /// deviation that it gives the stiffness against a direction, and an answer
-    /// that twice of it could turn into the other one is an error.
+    /// that twice of it could turn into the other one is an error. A relaxed ring
+    /// has its band to fall back on, so it is an error there too when noise could
+    /// have made a bent molecule of one that leaves the answer open.
     pub(crate) fn shape(
         &self,
         path: &[Array1<f64>],
         stiffness: impl Fn(&Array1<f64>) -> Array1<f64>,
         noise: impl Fn(&Array1<f64>) -> f64,
-        what: &str,
+        holder: Holder,
     ) -> Result<Shape, SaddleError> {
         let Self::Molecule(metric) = self else {
             return Ok(Shape::Bent);
@@ -346,11 +369,15 @@ impl RigidMotion {
         let could_be_bent = turned.abs() - turn_noise <= TURNS * (bent + bend_noise);
         let could_be_line = turned + turn_noise >= BENDS * (bent - bend_noise)
             && turned - turn_noise <= BENDS.recip() * (bent + bend_noise);
+        let could_be_open = holder == Holder::RelaxedRing
+            && turned.abs() + turn_noise > TURNS * (bent - bend_noise);
         let by_noise = turn_noise + bend_noise > 0.0
-            && ((could_be_bent && !is_bent) || (could_be_line && !is_line));
+            && ((could_be_bent && !is_bent)
+                || (could_be_line && !is_line)
+                || (could_be_open && is_bent));
         if by_noise {
             return Err(SaddleError::Invalid(format!(
-                "noise in the forces hides in the Hessians whether the molecule of {what} is linear, and so how many rotations it has. Take the Hessians over a longer step, or from forces with less noise"
+                "noise in the forces hides in the Hessians whether the molecule of {holder} is linear, and so how many rotations it has. Take the Hessians over a longer step, or from forces with less noise"
             )));
         }
         if is_bent {
@@ -360,7 +387,7 @@ impl RigidMotion {
             return Ok(Shape::Line);
         }
         Err(SaddleError::Invalid(format!(
-            "it is open whether the molecule of {what} is linear, and so how many rotations it has: a turn about its axis is {ratio:.2} times as stiff as its bend, where a linear molecule has 1 and a bent one 0. Relax it further, or put its atoms on one line if it is linear"
+            "it is open whether the molecule of {holder} is linear, and so how many rotations it has: a turn about its axis is {ratio:.2} times as stiff as its bend, where a linear molecule has 1 and a bent one 0. Relax it further, or put its atoms on one line if it is linear"
         )))
     }
 }
@@ -760,6 +787,29 @@ mod tests {
             let expected = 1.5 * mass.ln() + moment.ln() + (4.0 * PI).ln();
             assert!((found.log_volume - expected).abs() < 1e-14);
         }
+    }
+
+    /// The turn about the axis is a twentieth as stiff as the bend.
+    #[test]
+    fn a_relaxed_ring_is_bent_only_where_noise_leaves_it_no_choice() {
+        let mut path = straight([1.0, 0.0, 0.0]);
+        for node in &mut path {
+            node[4] += 1e-3;
+            *node = weighted(node);
+        }
+        let stiffness = |v: &Array1<f64>| {
+            let each = [1.0, 1.0, 0.05];
+            Array1::from_shape_fn(v.len(), |i| each[i % 3] * v[i])
+        };
+        let motion = RigidMotion::Molecule(metric());
+        let shape = |noise: f64, holder| {
+            let found = motion.shape(&path, stiffness, |v| noise * v.dot(v), holder);
+            found.map_err(|error| error.to_string())
+        };
+        assert_eq!(shape(0.08, Holder::Band), Ok(Shape::Bent));
+        assert_eq!(shape(0.05, Holder::RelaxedRing), Ok(Shape::Bent));
+        let open = shape(0.08, Holder::RelaxedRing).unwrap_err();
+        assert!(open.contains("the relaxed ring is linear"), "{open}");
     }
 
     /// Bent by a small angle, a molecule has a short third rotation, whose

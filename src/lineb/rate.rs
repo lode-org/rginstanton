@@ -61,7 +61,7 @@ use crate::gaussian_segment::GaussianSegment;
 use crate::linalg::numerical_hvp;
 use crate::minmode::PointSurface;
 use crate::path_search::check_difference;
-use crate::rigid_motion::{RigidMotion, Shape};
+use crate::rigid_motion::{Holder, RigidMotion, Shape};
 use crate::sparse_hessian::lanczos_spectrum;
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
 use crate::spline::Spline;
@@ -520,7 +520,7 @@ fn hqtst_rate_observed<S: PointSurface>(
         kappa,
         block,
         noise,
-        "the band",
+        Holder::Band,
     )?;
     let spectrum = deflated_log_abs_det(beads * dof, &gauges, kappa, |vector| {
         let mut out = Array1::zeros(vector.len());
@@ -1388,7 +1388,7 @@ fn relaxed<S: PointSurface>(
         1.0,
         |bead, v| block(bead).dot(v),
         &uneven,
-        "the relaxed ring",
+        Holder::RelaxedRing,
     );
     let (gauges, shape) = match known {
         Ok(known) => known,
@@ -2016,7 +2016,7 @@ fn interpolated_rate_on_supports<S: PointSurface>(
         kappa,
         block,
         &uneven,
-        "the band",
+        Holder::Band,
     )?;
     let modes = beads * dof - gauges.len();
     let force = replica_force(path, &replicas, kappa, |bead| gradients.row(bead))?;
@@ -2542,15 +2542,14 @@ fn cartesian_length(path: &LinebPath<impl Sized>) -> f64 {
 }
 
 /// The directions in which the action of the ring is flat. `block` applies the
-/// second derivatives by one replica, with those of its two springs. `what` the
-/// molecule belongs to is for the errors.
+/// second derivatives by one replica, with those of its two springs.
 fn gauge_modes(
     beads: &Array2<f64>,
     masses: &Masses,
     kappa: f64,
     block: impl Fn(usize, &ArrayView1<f64>) -> Array1<f64>,
     noise: &Uneven,
-    what: &str,
+    holder: Holder,
 ) -> Result<(Vec<Array1<f64>>, Shape), SaddleError> {
     let mut shape = Shape::Bent;
     if masses.atoms.is_some() {
@@ -2568,7 +2567,7 @@ fn gauge_modes(
         };
         let motion = RigidMotion::Molecule(masses.metric().clone());
         let noise = |v: &Array1<f64>| noise.noise_along(v, count);
-        shape = motion.shape(&ring, stiffness, noise, what)?;
+        shape = motion.shape(&ring, stiffness, noise, holder)?;
     }
     Ok((flat_directions(beads, masses, shape)?, shape))
 }

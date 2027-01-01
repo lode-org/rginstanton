@@ -57,7 +57,7 @@ use crate::error::SaddleError;
 use crate::gaussian_segment::{GaussianSegment, exceeds};
 use crate::learned_surface::require_covariance;
 use crate::path_search::{blocks, flat, norm};
-use crate::rigid_motion::{RigidMotion, RigidOrbit, Shape};
+use crate::rigid_motion::{Holder, RigidMotion, RigidOrbit, Shape};
 use crate::ring::{RingAction, RingClosure};
 use crate::segment_chain::{magnitude, require_reduced_planck};
 
@@ -205,7 +205,7 @@ impl RingFluctuations {
         let nodes = ring.ring(path)?;
         let count = nodes.len();
         let links = ring.fluctuation_links(hessians)?;
-        let shape = motion.shape(&nodes, |v| stiffness(&links, v), |_| 0.0, "a ring")?;
+        let shape = motion.shape(&nodes, |v| stiffness(&links, v), |_| 0.0, Holder::Ring)?;
         let orbit = motion.orbit_as(&nodes, shape)?;
         let rigid = &orbit.directions;
         let across: Vec<_> = (0..count)
