@@ -151,8 +151,8 @@ pub struct HqtstRate {
     /// path is not the orbit of its temperature, as a band that has not
     /// converged. It is the change of the action, over `ℏ`, and that of the
     /// prefactor when the ring takes two Newton steps to the orbit, and more where
-    /// the second changes more than half of what the first does, with a third of
-    /// what half of the replicas change. Above about 0.5 the band needs more steps,
+    /// the second changes more than half of what the first does, with
+    /// [`Self::log_rate_replica_error`]. Above about 0.5 the band needs more steps,
     /// or more replicas if it has converged. `None` where the fluctuations do not
     /// resolve it.
     ///
@@ -201,6 +201,17 @@ pub struct HqtstRate {
     /// symmetric ones only for a molecule that moves and turns freely. `None` where
     /// the fluctuations do not resolve it or the molecule has [`Self::free_motions`].
     pub log_rate_hessian_error: Option<f64>,
+    /// The part of [`Self::log_rate_path_error`] that comes from the number of
+    /// replicas. It is what this number changes for the vibrations at each replica,
+    /// and a third of what half of the replicas change beyond that. For an odd number
+    /// it is the first alone, and [`Self::path_error_is_lower_limit`] is true. `None`
+    /// where the fluctuations do not resolve it or the molecule has
+    /// [`Self::free_motions`].
+    ///
+    /// A partition function of the reactant with the same number of replicas has
+    /// nearly the same error from the stiff vibrations that both share, so this part
+    /// leaves `ln k` with it.
+    pub log_rate_replica_error: Option<f64>,
     /// What [`Self::log_rate_over_reactant`] lost because noise in the Hessians
     /// raises it on average. A soft vibration that the noise makes softer raises
     /// `ln k` by more than one that it makes stiffer lowers it. This is of the second
@@ -1486,13 +1497,17 @@ fn relaxed<S: PointSurface>(
             motions: 0,
         },
     )?;
-    // The band has the same noise and step in its error. With another number of
-    // rotations its rate is off by far more than that.
+    // The band has the same noise, step and number of replicas in its error. With
+    // another number of rotations its rate is off by far more than that.
+    let apart = |rate: &HqtstRate| {
+        let replicas = rate.log_rate_replica_error.unwrap_or(0.0);
+        rate.log_rate_path_error.map(|error| error - replicas)
+    };
     let before = match band.negative_modes {
-        1 if shape == start.shape => band.log_rate_path_error.unwrap_or(f64::INFINITY),
+        1 if shape == start.shape => apart(band).unwrap_or(f64::INFINITY),
         _ => f64::INFINITY,
     };
-    match rate.log_rate_path_error {
+    match apart(&rate) {
         None => return Ok(Err("the error of its rate is not resolved".into())),
         Some(f64::INFINITY) => {
             return Ok(Err(
@@ -2191,6 +2206,8 @@ struct Left {
     way: Option<Way>,
     /// The error of the number of replicas, where it can be told.
     replicas: Option<f64>,
+    /// Whether that leaves out all but the vibrations.
+    vibrations_alone: bool,
     /// Twice the standard deviation of `ln k` by the noise in the Hessians.
     noise: Option<f64>,
     /// The same with noise that only a shift of the molecule shows.
@@ -2224,7 +2241,10 @@ impl Left {
 
     fn is_whole(&self) -> bool {
         let parts = [self.replicas, self.noise, self.shift, self.step];
-        self.way.is_some() && parts.iter().all(Option::is_some) && !self.hidden
+        self.way.is_some()
+            && parts.iter().all(Option::is_some)
+            && !self.hidden
+            && !self.vibrations_alone
     }
 
     /// The error of `ln k`, infinite for a band that is too far from the orbit to
@@ -2261,8 +2281,57 @@ impl Left {
     }
 }
 
-/// How much `ln k` changes when the sums over the ring take every second replica. Its
-/// error falls with the square of their number, so it is a third of this. Every rigid
+/// How much the replicas `own` raise `ln k` by because they are not enough for the
+/// vibrations at each of them. `softer` is the spring of all replicas over theirs.
+///
+/// A ring of `P` replicas counts a vibration of frequency `ω` as
+/// `P asinh(βℏω / 2P)` in place of `βℏω / 2`.
+fn short_of_replicas(stiffness: &[Vec<f64>], own: impl Iterator<Item = usize>, softer: f64) -> f64 {
+    own.flat_map(|bead| &stiffness[bead])
+        .filter(|value| **value > 0.0)
+        .map(|value| {
+            let half = 0.5 * (value * softer).sqrt();
+            half - rgsafemath_core::asinh_certified(half)
+        })
+        .sum()
+}
+
+/// The error of `ln k` by the number of replicas, and whether it is that of the
+/// vibrations alone. It falls with the square of this number only where a replica is
+/// short against every vibration, and a third of what half of the replicas change is
+/// too little for stiff ones. What the vibrations at each replica are short of is
+/// known, so only the rest counts like that, with the factor by which a third is too
+/// little for the vibrations.
+fn replica_error(
+    hessians: &[Array2<f64>],
+    fewer: Option<f64>,
+    noise: f64,
+) -> Result<(f64, bool), SaddleError> {
+    let count = hessians.len();
+    let distinct = (0..=count / 2)
+        .map(|bead| {
+            Ok(crate::eigensolve::exact_eigh(hessians[bead].view())?
+                .0
+                .to_vec())
+        })
+        .collect::<Result<Vec<_>, SaddleError>>()?;
+    let at = |bead: usize| bead.min(count - bead);
+    let all = short_of_replicas(&distinct, (0..count).map(at), 1.0);
+    let Some(fewer) = fewer else {
+        return Ok((all, true));
+    };
+    let halved = short_of_replicas(&distinct, (0..count).step_by(2).map(at), 4.0) - all;
+    let factor = if halved > 0.0 {
+        (3.0 * all / halved).max(1.0)
+    } else {
+        1.0
+    };
+    // Noise in the Hessians puts both sums off and is in the error already.
+    let rest = ((fewer + halved).abs() - noise).max(0.0);
+    Ok((all + factor * rest / 3.0, false))
+}
+
+/// How much `ln k` changes when the sums over the ring take every second replica. Every rigid
 /// motion is that of a free ring, whose factor of one over the number of replicas is
 /// left out. `None` where the fluctuations do not resolve it.
 fn fewer_replicas<S: PointSurface>(
@@ -2314,6 +2383,7 @@ fn ring_left<S: PointSurface>(
         response,
         way: None,
         replicas: None,
+        vibrations_alone: false,
         noise: None,
         noise_seen: None,
         shift: None,
@@ -2340,9 +2410,9 @@ fn ring_left<S: PointSurface>(
         left.noise = Some(noise).filter(|noise| noise.is_finite());
         left.shift = Some(shift).filter(|shift| shift.is_finite());
     }
-    // Noise in the Hessians puts both sums off and is in the error already.
     let fewer = fewer_replicas(path, ring, energies, period, shape);
-    left.replicas = fewer.map(|change| (change.abs() - left.noise.unwrap_or(0.0)).max(0.0) / 3.0);
+    let (replicas, alone) = replica_error(&ring.hessians, fewer, left.noise.unwrap_or(0.0))?;
+    (left.replicas, left.vibrations_alone) = (Some(replicas), alone);
     left.step = match second.on(ring.surface) {
         StepCheck::NotNeeded => Some(0.0),
         StepCheck::Excess(excess, long) => {
@@ -2484,6 +2554,9 @@ fn finish(
         log_rate_path_error,
         path_error_is_lower_limit: lower_limit,
         log_rate_hessian_error: from_hessians.filter(|_| log_rate_path_error.is_some()),
+        log_rate_replica_error: left
+            .and_then(|left| left.replicas)
+            .filter(|_| log_rate_path_error.is_some()),
         log_rate_noise_shift: shift,
         log_rate_over_reactant: log_rate,
         rate_over_reactant: if log_rate > rgsafemath_core::ln_certified(f64::MAX) {
@@ -3136,6 +3209,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn replicas_short_of_a_stiff_vibration_miss_what_a_harmonic_ring_does() {
+        // `ln 2 sinh(P asinh(x / P))` against `ln 2 sinh(x)`, far from a turn down.
+        let (half, missing) = (40.0_f64, |count: f64| 40.0 - count * (40.0 / count).asinh());
+        for count in [16, 17] {
+            let value = (2.0 * half / count as f64).powi(2);
+            let hessians = vec![ndarray::array![[value, 0.0], [0.0, -0.1]]; count];
+            let right = missing(count as f64);
+            let fewer = (count % 2 == 0).then(|| right - missing(count as f64 / 2.0));
+            let (told, alone) = replica_error(&hessians, fewer, 0.0).unwrap();
+            assert!((told - right).abs() < 1e-9, "{told} {right}");
+            assert_eq!(alone, count % 2 == 1);
+            let third = fewer.map_or(0.0, |change| change.abs() / 3.0);
+            assert!(third < 0.9 * right);
+        }
+    }
+
+    #[test]
     fn the_shift_by_noise_is_the_second_order_of_the_determinant() {
         let (count, dof) = (6, 3);
         let kappa = 1.0;
@@ -3330,6 +3420,7 @@ mod tests {
                 response: 0.0,
                 way,
                 replicas: Some(0.01),
+                vibrations_alone: false,
                 noise: Some(noise),
                 noise_seen: None,
                 shift: Some(0.0),
@@ -3369,6 +3460,7 @@ mod tests {
                 response: 0.0,
                 way: None,
                 replicas: None,
+                vibrations_alone: false,
                 noise: Some(noise),
                 noise_seen: None,
                 shift: Some(shift),

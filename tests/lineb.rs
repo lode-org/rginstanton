@@ -2863,7 +2863,9 @@ fn a_rate_tells_how_far_a_soft_bend_puts_its_prefactor_off() {
             "{off}, {told}"
         );
         assert!(finer.log_rate_path_error.unwrap() < 0.002, "{finer:?}");
-        assert!(rate(&beside, &right, 33).unwrap().path_error_is_lower_limit);
+        assert!(exact.log_rate_replica_error.unwrap() <= told);
+        let odd = rate(&beside, &right, 33).unwrap();
+        assert!(odd.path_error_is_lower_limit && odd.log_rate_replica_error.unwrap() > 0.0);
         let rate_there = rate(&beside, &loose, 32).unwrap();
         let off = (at_one_period(&rate_there) - at_one_period(&exact)).abs();
         let told = rate_there.log_rate_path_error.unwrap();

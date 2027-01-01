@@ -89,7 +89,7 @@ class LinebResult:
     @property
     def log_rate_path_error(self) -> float | None:
         """
-        Estimate of how far log_rate_over_reactant is off because the band is not the orbit of its temperature or its Hessians have an error. Above 0.5 it gives a RuntimeWarning. It holds the change of the action and of the prefactor when the ring takes two steps to the orbit, the error of the number of beads, and log_rate_hessian_error. It is infinite where the band is too far from the orbit to tell. A small value and no warning do not prove the rate right, because two steps may not reach the orbit. None without a rate or where it can't be told.
+        Estimate of how far log_rate_over_reactant is off because the band is not the orbit of its temperature or its Hessians have an error. Above 0.5 it gives a RuntimeWarning. It holds the change of the action and of the prefactor when the ring takes two steps to the orbit, log_rate_replica_error, and log_rate_hessian_error. It is infinite where the band is too far from the orbit to tell. A small value and no warning do not prove the rate right, because two steps may not reach the orbit. None without a rate or where it can't be told.
         """
 
     @property
@@ -102,6 +102,12 @@ class LinebResult:
     def log_rate_hessian_error(self) -> float | None:
         """
         The part of log_rate_path_error that comes from the Hessians, by noise in the forces and by the image_hessian_step. For the default step it holds the size of what was taken out. More steps of the band don't help against it. Where noise could turn a direction of the ring down, this direction counts 1.3 or more. Of Hessians that the caller gives, only the noise can be told, and from symmetric ones only for a molecule that moves and turns freely. None where it can't be told.
+        """
+
+    @property
+    def log_rate_replica_error(self) -> float | None:
+        """
+        The part of log_rate_path_error that comes from the number of beads. A reactant partition function with the same number of beads has nearly the same error from the stiff vibrations that both share, so this part leaves ln k with it. For an odd number of beads only the vibrations count, and path_error_is_lower_limit is True. None where it can't be told.
         """
 
     @property

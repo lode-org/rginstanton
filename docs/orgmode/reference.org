@@ -206,7 +206,8 @@ decoupled support-subset Hessian rates (exposed in Python as
 the band has not converged, infinite where it is too far off to tell, and
 =rginstanton_lineb_path_error_is_lower_limit= whether that is only a lower limit.
 =rginstanton_lineb_log_rate_hessian_error= is the part of it that comes from noise in the
-Hessians and from their step.
+Hessians and from their step, and
+=rginstanton_lineb_log_rate_replica_error= the part that comes from the number of beads.
 =rginstanton_lineb_log_rate_noise_shift= is what the rate lost because this noise raises
 it on average.
 With ~RGINSTANTON_LINEB_RELAX_RING~ in the options,

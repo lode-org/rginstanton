@@ -118,6 +118,7 @@ struct LinebResultPy {
   std::optional<double> energy_noise;
   std::optional<double> log_rate_path_error;
   std::optional<double> log_rate_hessian_error;
+  std::optional<double> log_rate_replica_error;
   std::optional<double> log_rate_noise_shift;
   bool path_error_is_lower_limit = false;
   std::optional<bool> ring_relaxed;
@@ -206,7 +207,7 @@ std::string hessian_remedy(HessianSource source) {
   }
 }
 
-std::string path_warning(const LinebResultPy &out, double error, HessianSource source) {
+std::string path_warning(const LinebResultPy &out, double error, HessianSource source, std::int64_t beads) {
   const bool kept = out.ring_relaxed && !*out.ring_relaxed;
   const std::string reason = "the ring did not relax, because " + out.ring_kept_reason;
   if (!(error > 0.5)) return kept ? reason + ": log_rate_over_reactant is that of the band" : std::string();
@@ -221,6 +222,9 @@ std::string path_warning(const LinebResultPy &out, double error, HessianSource s
                           (out.path_error_is_lower_limit ? " or more" : "");
   if (out.log_rate_hessian_error.value_or(0.0) > 0.5 * error)
     return off + " because " + hessian_remedy(source) + (kept ? ". " + reason : std::string());
+  if (out.log_rate_replica_error.value_or(0.0) > 0.5 * error)
+    return off + " because " + std::to_string(beads) + " beads are few for its vibrations: use more beads, and an even number of them, "
+           "or a reactant partition function with as many, which has nearly the same error from the vibrations that both share" + (kept ? ". " + reason : std::string());
   if (out.ring_relaxed && *out.ring_relaxed)
     return off + " although the ring is relaxed: use more beads or forces with less noise";
   return "the band is no converged instanton of this surface, and " + off +
@@ -366,6 +370,7 @@ LinebResultPy lineb_solve_python(nb::callable fn, Matrix positions, Vector atom_
   const std::string free_motions = free_motion_warning();
   const double path_error = rginstanton_lineb_log_rate_path_error();
   const double hessian_error = rginstanton_lineb_log_rate_hessian_error();
+  const double replica_error = rginstanton_lineb_log_rate_replica_error();
   const bool lower_limit = rginstanton_lineb_path_error_is_lower_limit() != 0;
   if (ctx.has_error()) {
     try {
@@ -413,10 +418,11 @@ LinebResultPy lineb_solve_python(nb::callable fn, Matrix positions, Vector atom_
   if (!std::isnan(energy_noise)) out.energy_noise = energy_noise;
   if (!std::isnan(path_error)) out.log_rate_path_error = path_error;
   if (!std::isnan(hessian_error)) out.log_rate_hessian_error = hessian_error;
+  if (!std::isnan(replica_error)) out.log_rate_replica_error = replica_error;
   out.path_error_is_lower_limit = lower_limit;
   read_rate_details(out);
   warn(free_motions);
-  warn(path_warning(out, path_error, HessianSource::measured));
+  warn(path_warning(out, path_error, HessianSource::measured, beads));
   return out;
 }
 
@@ -495,6 +501,7 @@ LinebResultPy lineb_rate_from_hessians_python(
   const std::string free_motions = free_motion_warning();
   const double path_error = rginstanton_lineb_log_rate_path_error();
   const double hessian_error = rginstanton_lineb_log_rate_hessian_error();
+  const double replica_error = rginstanton_lineb_log_rate_replica_error();
   const bool lower_limit = rginstanton_lineb_path_error_is_lower_limit() != 0;
   rethrow_if_it_counts(ctx, status);
   if (status != RGINSTANTON_OK) {
@@ -520,12 +527,13 @@ LinebResultPy lineb_rate_from_hessians_python(
   if (!std::isnan(energy_noise)) out.energy_noise = energy_noise;
   if (!std::isnan(path_error)) out.log_rate_path_error = path_error;
   if (!std::isnan(hessian_error)) out.log_rate_hessian_error = hessian_error;
+  if (!std::isnan(replica_error)) out.log_rate_replica_error = replica_error;
   out.path_error_is_lower_limit = lower_limit;
   read_rate_details(out);
   warn(free_motions);
   // A relaxed ring has Hessians of its own in place of those given.
   const bool relaxed = out.ring_relaxed.value_or(false);
-  warn(path_warning(out, path_error, relaxed ? HessianSource::relaxed : HessianSource::given));
+  warn(path_warning(out, path_error, relaxed ? HessianSource::relaxed : HessianSource::given, beads));
   return out;
 }
 
@@ -603,11 +611,13 @@ NB_MODULE(_core, m) {
       .def_ro("energy_noise", &LinebResultPy::energy_noise,
               "Standard deviation of the noise in the energies where it decided how finely half_period was measured, or None.")
       .def_ro("log_rate_path_error", &LinebResultPy::log_rate_path_error,
-              "Estimate of how far log_rate_over_reactant is off because the band is not the orbit of its temperature or its Hessians have an error. Above 0.5 it gives a RuntimeWarning. It holds the change of the action and of the prefactor when the ring takes two steps to the orbit, the error of the number of beads, and log_rate_hessian_error. It is infinite where the band is too far from the orbit to tell. A small value and no warning do not prove the rate right, because two steps may not reach the orbit. None without a rate or where it can't be told.")
+              "Estimate of how far log_rate_over_reactant is off because the band is not the orbit of its temperature or its Hessians have an error. Above 0.5 it gives a RuntimeWarning. It holds the change of the action and of the prefactor when the ring takes two steps to the orbit, log_rate_replica_error, and log_rate_hessian_error. It is infinite where the band is too far from the orbit to tell. A small value and no warning do not prove the rate right, because two steps may not reach the orbit. None without a rate or where it can't be told.")
       .def_ro("path_error_is_lower_limit", &LinebResultPy::path_error_is_lower_limit,
               "Whether log_rate_path_error leaves something out, because the change of the prefactor, the error of an odd number of beads or that of the image_hessian_step could not be told, as where the surface fails beside the path, or because noise in the Hessians hides how stiff a direction of the ring is.")
       .def_ro("log_rate_hessian_error", &LinebResultPy::log_rate_hessian_error,
               "The part of log_rate_path_error that comes from the Hessians, by noise in the forces and by the image_hessian_step. For the default step it holds the size of what was taken out. More steps of the band don't help against it. Where noise could turn a direction of the ring down, this direction counts 1.3 or more. Of Hessians that the caller gives, only the noise can be told, and from symmetric ones only for a molecule that moves and turns freely. None where it can't be told.")
+      .def_ro("log_rate_replica_error", &LinebResultPy::log_rate_replica_error,
+              "The part of log_rate_path_error that comes from the number of beads. A reactant partition function with the same number of beads has nearly the same error from the stiff vibrations that both share, so this part leaves ln k with it. For an odd number of beads only the vibrations count, and path_error_is_lower_limit is True. None where it can't be told.")
       .def_ro("log_rate_noise_shift", &LinebResultPy::log_rate_noise_shift,
               "What log_rate_over_reactant lost because noise in the Hessians raises it on average. A soft vibration that the noise makes softer raises ln k by more than one that it makes stiffer lowers it. Its size also counts in log_rate_hessian_error. 0 below 1e-4, and where the noise is too large to tell it, so that only the error holds it. None without a rate.")
       .def_ro("ring_relaxed", &LinebResultPy::ring_relaxed,
