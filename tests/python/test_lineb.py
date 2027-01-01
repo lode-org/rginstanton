@@ -312,6 +312,30 @@ def test_a_rate_names_the_motions_that_a_surface_leaves_free() -> None:
     assert [warning.filename for warning in seen] == [__file__]
 
 
+@pytest.mark.parametrize("away", [0.0, 1e-3, 2.0])
+def test_springs_hold_atoms_that_meet_in_one_point(away: float) -> None:
+    springs = np.array([1.0, 0.7, 0.9, 1.2, 0.8])
+
+    def surface(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        along, off = x[:, 0], x[:, 1:] - [0, 0, away, 0, 0]
+        height = np.cosh(along) ** -2
+        slope = -2 * height * np.tanh(along)
+        return height + (springs * off**2).sum(1) / 2, np.column_stack([slope, springs * off])
+
+    seed = np.zeros((13, 6))
+    seed[:, 0] = np.linspace(-1.03, 1.03, 13)
+    seed[:, 3] = away
+    for more in ({}, {"interpolated_hessian": True}, {"relax_ring": True}):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            rate = lineb_solve(
+                surface, seed, np.ones(2), 0.4, 1e-3, 1e-3,
+                endpoint_kappa=0.2, beads=32, batch_surface=True, max_steps=3000, **more,
+            )
+        assert rate.negative_modes == 1
+        assert rate.log_rate_hessian_error is not None
+
+
 def test_a_rate_does_not_fail_where_only_a_moved_copy_does() -> None:
     with warnings.catch_warnings():
         warnings.simplefilter("error")
