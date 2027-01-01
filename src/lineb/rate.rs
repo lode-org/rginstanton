@@ -822,23 +822,27 @@ impl Measured {
         }
         let roots = masses.metric().sqrt_vector();
         let (mut square, mut count) = (0.0, 0.0);
+        let (mut torques, mut full) = (0.0, 0.0);
         for &(image, position, gradient) in ends {
             let atoms = position.len() / 3;
             let middle = [0, 1, 2].map(|k| position.slice(s![k..;3]).sum() / atoms as f64);
             let arm = Array1::from_shape_fn(position.len(), |i| position[i] - middle[i % 3]);
             let turned = [0, 1, 2].map(|axis| (turned(&arm, axis), turned(&gradient, axis)));
-            // Something outside turns a molecule whose forces have a torque.
-            let torque: f64 = turned.iter().map(|(by, _)| by.dot(&gradient).powi(2)).sum();
-            if torque.sqrt() > TORQUE * l2(arm.view()) * l2(gradient) {
-                return;
-            }
+            torques += turned
+                .iter()
+                .map(|(by, _)| by.dot(&gradient).powi(2))
+                .sum::<f64>();
+            full += arm.dot(&arm) * gradient.dot(&gradient);
             for (by, force) in &turned {
                 let given = self.hessians[image].dot(&(by * &roots)) * &roots;
                 square += (given - force).pow2().sum();
                 count += by.dot(by) * by.len() as f64;
             }
         }
-        if count > 0.0 {
+        // Something outside turns a molecule whose forces have a torque. Where the force
+        // itself is small, noise has one too, so the ends count together.
+        let free = torques.sqrt() <= TORQUE * full.sqrt();
+        if free && count > 0.0 {
             let each = (square / count).sqrt();
             for seen in &mut self.uneven.seen {
                 see(seen, each, &roots);
@@ -3091,6 +3095,39 @@ mod tests {
         let mut faint = Uneven::at_each((0..=count / 2).map(uneven).collect());
         faint.scale(1e-3);
         assert_eq!(faint.shift(&chain, &widths).unwrap().0, 0.0);
+    }
+
+    #[test]
+    fn a_torque_by_noise_at_a_small_force_hides_no_noise_at_the_other_end() {
+        let position = ndarray::array![-1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        // Two atoms with a bond along x that pulls by `force`, and noise across it that
+        // no shift of both shows.
+        let hessian = |force: f64, noise: f64| {
+            let pair = [1.0, 0.5 * force + noise, 0.5 * force];
+            Array2::from_shape_fn((6, 6), |(i, j)| {
+                let sign = if i / 3 == j / 3 { 1.0 } else { -1.0 };
+                sign * pair[i % 3] * f64::from(u8::from(i % 3 == j % 3))
+            })
+        };
+        let gradient =
+            |force: f64, across: f64| ndarray::array![-force, -across, 0.0, force, across, 0.0];
+        let masses = Masses::molecule(&[1.0, 1.0]).unwrap();
+        let seen = |noise: f64, far: f64, near: f64| {
+            let mut measured = Measured::at_each([hessian(0.5, noise), hessian(1e-3, noise)]);
+            measured.look_for_noise(&masses);
+            let (one, two) = (gradient(0.5, far), gradient(1e-3, near));
+            let ends = [
+                (0, position.view(), one.view()),
+                (1, position.view(), two.view()),
+            ];
+            measured.look_for_noise_in_turns(&masses, &ends);
+            let size = |seen: &Array2<f64>| seen.pow2().sum().sqrt();
+            measured.uneven.seen.iter().map(size).collect::<Vec<_>>()
+        };
+        let by_noise = seen(0.01, 0.0, 1e-4);
+        assert!(by_noise.iter().all(|seen| *seen > 0.01), "{by_noise:?}");
+        assert!(seen(0.0, 0.0, 1e-4).iter().all(|seen| *seen < 1e-3));
+        assert_eq!(seen(0.01, 0.05, 0.0), [0.0; 2]);
     }
 
     #[test]
