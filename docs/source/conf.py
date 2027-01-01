@@ -12,7 +12,7 @@ html_theme_options = {"accent_color": "indigo"}
 html_extra_path = ["_headers", "_routes.json"]
 
 # Escape closes the menu of the header, and a long identifier breaks after a separator.
-html_js_files = ["nav-dismiss.js", "code-breaks.js"]
+html_js_files = ["nav-dismiss.js", "code-breaks.js", ("js/webmcp.js", {"defer": "defer"})]
 
 meerkat_nav_links = [
     {"title": "Versions", "url": "https://github.com/lode-org/rginstanton/tags"},
@@ -104,7 +104,10 @@ def _write_agent_skills(app, exception):
 def _inject_color_scheme(app, pagename, templatename, context, doctree):
     metatags = context.get("metatags", "")
     if 'name="color-scheme"' not in metatags:
-        context["metatags"] = metatags + '<meta name="color-scheme" content="light dark">\n'
+        metatags += '<meta name="color-scheme" content="light dark">\n'
+    if 'type="text/markdown"' not in metatags:
+        metatags += '<link rel="alternate" type="text/markdown" href="/llms.txt" title="LLMs summary">\n'
+    context["metatags"] = metatags
 
 
 def setup(app):
