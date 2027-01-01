@@ -3,7 +3,10 @@
 //! A band that meets its tolerance still leaves a force on the replicas. The
 //! Newton step `x = −A⁻¹ ∇S` takes the ring from there to the orbit of its
 //! temperature. A soft vibration, such as the bend of a nearly straight
-//! molecule, moves far on this step, and its curvature is then another one.
+//! molecule, moves far on this step, and its curvature is then another one. What
+//! a second step changes tells how the later ones go on. A step that is long
+//! against the path says little about where the orbit is, and nothing is told
+//! then.
 //!
 //! The Hessians on the moved ring are not known. Those along the path tell how
 //! fast the curvature changes with distance, and the inverse of the fluctuation
@@ -11,7 +14,7 @@
 //! these is the surface asked again.
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, s};
-use rgsafemath_core::{expm1_certified, ln_certified, ln1p_certified};
+use rgsafemath_core::ln_certified;
 
 use super::mass::Masses;
 use crate::checked;
@@ -79,6 +82,54 @@ pub(super) fn links(hessians: &[Array2<f64>]) -> Vec<GaussianSegment> {
 pub(super) fn columns(gauges: &[Array1<f64>]) -> Option<Array2<f64>> {
     let views: Vec<_> = gauges.iter().map(|gauge| gauge.view()).collect();
     ndarray::stack(Axis(1), &views).ok()
+}
+
+/// The way of a ring to the orbit of its temperature.
+#[derive(Debug, PartialEq)]
+pub(super) enum Way {
+    /// Too long for the curvature here to tell where it ends.
+    Far,
+    /// Sizes of changes of `ln k`.
+    Near {
+        /// By the prefactor in the first Newton step.
+        first: f64,
+        /// By the prefactor in the second one.
+        second: f64,
+        /// By the action in the second one.
+        action: f64,
+    },
+}
+
+/// The step that takes the gradient `force` of the action away.
+fn newton_step(
+    chain: &CyclicChain<'_>,
+    force: &Array2<f64>,
+) -> Result<Option<Array2<f64>>, SaddleError> {
+    let shape = |e: ndarray::ShapeError| SaddleError::Shape(e.to_string());
+    let source = force.to_shape((force.len(), 1)).map_err(shape)?;
+    let Ok(moved) = chain.solve(source.view()) else {
+        return Ok(None);
+    };
+    let moved = -moved
+        .values
+        .to_shape(force.dim())
+        .map_err(shape)?
+        .to_owned();
+    Ok(Some(moved).filter(is_finite))
+}
+
+fn is_finite(rows: &Array2<f64>) -> bool {
+    rows.iter().all(|value| value.is_finite())
+}
+
+/// Takes the part of `force` along the columns of `gauges` out, one replica a row.
+fn take_out(force: &mut Array2<f64>, gauges: ArrayView2<'_, f64>) {
+    for gauge in gauges.columns() {
+        let along: f64 = gauge.iter().zip(force.iter()).map(|(g, f)| g * f).sum();
+        for (f, g) in force.iter_mut().zip(gauge) {
+            *f -= along * g;
+        }
+    }
 }
 
 fn length(v: ArrayView1<'_, f64>) -> f64 {
@@ -164,67 +215,129 @@ impl<S: PointSurface> Ring<'_, S> {
         Some(0.5 * change.abs()).filter(|change| change.is_finite())
     }
 
-    /// Size of the change of `ln k` without that of the action, when the ring
-    /// relaxes, less the standard deviation that noise in the forces gives it.
-    /// `gauges_at` gives the flat directions of the moved ring. `None` where the
-    /// fluctuations do not resolve it, the ring shrinks to a point, or the surface
-    /// has no forces beside the path.
-    pub(super) fn change(
+    /// What the first two Newton steps of the ring to its orbit change `ln k` by,
+    /// less the standard deviation that noise in the forces gives it. `shown` is
+    /// that of `ln k` by the noise that the Hessians show. `gauges_at` gives the
+    /// flat directions of a moved ring. `None` where the fluctuations do not
+    /// resolve it, the ring shrinks to a point, or the surface has no forces
+    /// beside the path.
+    pub(super) fn way(
         &self,
         (chain, widths): (&CyclicChain<'_>, &[Array2<f64>]),
+        shown: f64,
         gauges_at: impl Fn(&Array2<f64>) -> Result<Vec<Array1<f64>>, SaddleError>,
-    ) -> Result<Option<f64>, SaddleError> {
-        let (count, dof) = self.beads.dim();
-        let source = self.force.to_shape((count * dof, 1));
-        let source = source.map_err(|e| SaddleError::Shape(e.to_string()))?;
-        let Ok(moved) = chain.solve(source.view()) else {
+    ) -> Result<Option<Way>, SaddleError> {
+        let extent: f64 = self.links_of_the_path().iter().sum();
+        let is_far = |moved: &Array2<f64>| {
+            let each = moved.outer_iter().map(length);
+            each.fold(0.0_f64, f64::max) > REACH * extent
+        };
+        let Some(moved) = newton_step(chain, self.force)? else {
             return Ok(None);
         };
-        let mut moved = -moved
-            .values
-            .to_shape((count, dof))
-            .map_err(|e| SaddleError::Shape(e.to_string()))?
-            .to_owned();
-        let far = |moved: &Array2<f64>| {
-            let each = moved.outer_iter().map(length);
-            each.fold(0.0_f64, f64::max)
+        if is_far(&moved) {
+            return Ok(Some(Way::Far));
+        }
+        let beads = self.beads + &moved;
+        let Some(stretched) = self.stretched(&beads) else {
+            return Ok(None);
         };
-        let extent: f64 = self.links_of_the_path().iter().sum();
-        let share = (REACH * extent / far(&moved)).min(1.0);
-        moved *= share;
+        let Some(soft) = self.soft_directions(widths, &moved)? else {
+            return Ok(Some(Way::Near {
+                first: 0.5 * stretched.abs(),
+                second: 0.0,
+                action: 0.0,
+            }));
+        };
+        let Some(here) = self.curvature(self.beads, &soft)? else {
+            return Ok(None);
+        };
+        let moved_to = |beads: &Array2<f64>| -> Result<Option<(Curvature, Array2<f64>)>, _> {
+            let Some(there) = self.curvature(beads, &soft)? else {
+                return Ok(None);
+            };
+            let gauges = gauges_at(beads).ok().and_then(|gauges| columns(&gauges));
+            Ok(gauges.map(|gauges| (self.changed(&here, &there, &soft), gauges)))
+        };
+        // A long step makes the differences uneven without any noise. They are no
+        // noisier than the Hessians, whose step is no longer, but each stands for
+        // several replicas and two of them make a change.
+        let several = self.beads.nrows() as f64 / self.measured_at().len() as f64;
+        let most = 2.0 * shown * (2.0 * several).sqrt();
+        let change = |to: &CyclicChain<'_>, noise: &Noise, stretched: f64| {
+            let grown = to.determinant().log_abs_det? - chain.determinant().log_abs_det?;
+            let noise = noise.of_the_change().min(most);
+            let clear = (grown.abs() - 2.0 * noise).max(0.0);
+            Some(0.5 * (stretched - clear.copysign(grown)))
+        };
+
+        let Some((after, gauges)) = moved_to(&beads)? else {
+            return Ok(None);
+        };
+        let there = links(&after.hessians);
+        let Ok(there) = CyclicChain::new(&there, None, Some(gauges.view())) else {
+            return Ok(None);
+        };
+        let Some(first) = change(&there, &after.noise, stretched) else {
+            return Ok(None);
+        };
+        let Some(mut force) = self.force_at(&beads)? else {
+            return Ok(None);
+        };
+        take_out(&mut force, gauges.view());
+        let Some(next) = newton_step(&there, &force)? else {
+            return Ok(None);
+        };
+        let action = 0.5 * self.stiffness * (&force * &next).sum();
+        let moved = moved + next;
+        if is_far(&moved) {
+            return Ok(Some(Way::Far));
+        }
 
         let beads = self.beads + &moved;
-        let left = stretch(&beads);
-        if left <= 0.0 {
+        let (Some(stretched), Some((after, gauges))) = (self.stretched(&beads), moved_to(&beads)?)
+        else {
             return Ok(None);
+        };
+        let there = links(&after.hessians);
+        let Ok(there) = CyclicChain::new(&there, None, Some(gauges.view())) else {
+            return Ok(None);
+        };
+        let Some(both) = change(&there, &after.noise, stretched) else {
+            return Ok(None);
+        };
+        Ok(Some(Way::Near {
+            first: first.abs(),
+            second: (both - first).abs(),
+            action: action.abs(),
+        }))
+    }
+
+    /// The change of the logarithm of the squared links. `None` at a point.
+    fn stretched(&self, beads: &Array2<f64>) -> Option<f64> {
+        let left = stretch(beads);
+        (left > 0.0).then(|| ln_certified(left / stretch(self.beads)))
+    }
+
+    /// The gradient of the action at `beads`, in units of the spring. `None` where the
+    /// surface has no forces there.
+    fn force_at(&self, beads: &Array2<f64>) -> Result<Option<Array2<f64>>, SaddleError> {
+        let (count, dof) = beads.dim();
+        let mut places = Array2::zeros((count / 2 + 1, dof));
+        for (mut place, bead) in places.outer_iter_mut().zip(beads.outer_iter()) {
+            place.assign(&self.masses.to_cartesian(bead)?);
         }
-        let velocity = ln_certified(left / stretch(self.beads)) / share;
-        let Some(soft) = self.soft_directions(widths, &moved, share)? else {
-            return Ok(Some(0.5 * velocity.abs()));
-        };
-        let Some(Curvature { hessians, noise }) = self.curvature_after(&moved, &soft)? else {
+        let Ok(measured) = checked::eval_batch(self.surface, places.view()) else {
             return Ok(None);
         };
-        let there = links(&hessians);
-        let gauges = gauges_at(&beads);
-        let Some(normals) = gauges.ok().and_then(|gauges| columns(&gauges)) else {
-            return Ok(None);
-        };
-        let Ok(relaxed) = CyclicChain::new(&there, None, Some(normals.view())) else {
-            return Ok(None);
-        };
-        let (Some(before), Some(after)) = (
-            chain.determinant().log_abs_det,
-            relaxed.determinant().log_abs_det,
-        ) else {
-            return Ok(None);
-        };
-        let grown = after - before;
-        let clear = (grown.abs() - 2.0 * noise.of_the_change()).max(0.0);
-        // A step that was cut goes on with the same change of the curvature, not
-        // of its logarithm, which would be far too much for a group that turns.
-        let grown = ln1p_certified(expm1_certified(clear) / share).copysign(grown);
-        Ok(Some(0.5 * (velocity - grown).abs()))
+        let mut force = Array2::zeros((count, dof));
+        for (bead, mut row) in force.outer_iter_mut().enumerate() {
+            let near = &beads.row((bead + 1) % count) + &beads.row((bead + count - 1) % count);
+            let gradient = measured[bead.min(count - bead)].1.view();
+            let pull = self.masses.weighted_force(gradient)?;
+            row.assign(&(&beads.row(bead) * 2.0 - near - pull / self.kappa));
+        }
+        Ok(Some(force).filter(is_finite))
     }
 
     /// Lengths of the links from one turning point to the other.
@@ -235,14 +348,12 @@ impl<S: PointSurface> Ring<'_, S> {
     }
 
     /// The directions at each replica along which its curvature has to be known
-    /// after the step `moved`, a `share` of the whole one. `widths` are the
-    /// diagonal blocks of the inverse operator. `None` where the change can't
-    /// matter.
+    /// after the step `moved`. `widths` are the diagonal blocks of the inverse
+    /// operator. `None` where the change can't matter.
     fn soft_directions(
         &self,
         widths: &[Array2<f64>],
         moved: &Array2<f64>,
-        share: f64,
     ) -> Result<Option<Vec<Soft>>, SaddleError> {
         let (count, dof) = self.beads.dim();
         let links = self.links_of_the_path();
@@ -278,10 +389,10 @@ impl<S: PointSurface> Ring<'_, S> {
             });
         }
         let all: f64 = worth.iter().sum();
-        if all.is_nan() || all < WORTH * share {
+        if all.is_nan() || all < WORTH {
             return Ok(None);
         }
-        let enough = |own: &&f64| **own > WORTH_EACH * share;
+        let enough = |own: &&f64| **own > WORTH_EACH;
         let asked = worth.iter().filter(enough).count();
         for soft in &mut soft {
             soft.directions = soft.directions.slice(s![.., ..asked]).to_owned();
@@ -289,17 +400,39 @@ impl<S: PointSurface> Ring<'_, S> {
         Ok(Some(soft))
     }
 
-    /// The Hessians after the step `moved`. `None` where
-    /// the surface has no forces beside the path.
-    fn curvature_after(
-        &self,
-        moved: &Array2<f64>,
-        soft: &[Soft],
-    ) -> Result<Option<Curvature>, SaddleError> {
-        let count = self.beads.nrows();
-        let half = count / 2;
+    /// The distinct replicas at which the curvature is measured.
+    fn measured_at(&self) -> Vec<usize> {
+        let half = self.beads.nrows() / 2;
         let mut at: Vec<usize> = (0..half).step_by(half.div_ceil(PARTS)).collect();
         at.push(half);
+        at
+    }
+
+    /// The Hessians at these replicas of `beads` times the soft directions. `None`
+    /// where the surface has no forces there.
+    fn curvature(
+        &self,
+        beads: &Array2<f64>,
+        soft: &[Soft],
+    ) -> Result<Option<Vec<Array2<f64>>>, SaddleError> {
+        let mut found = Vec::new();
+        for j in self.measured_at() {
+            let Ok(products) = self.products(
+                &beads.row(j).to_owned(),
+                soft[j].directions.view(),
+                &soft[j].steps,
+            ) else {
+                return Ok(None);
+            };
+            found.push(products);
+        }
+        Ok(Some(found))
+    }
+
+    /// The Hessians of the ring with what the products with the soft directions change.
+    fn changed(&self, before: &[Array2<f64>], after: &[Array2<f64>], soft: &[Soft]) -> Curvature {
+        let count = self.beads.nrows();
+        let at = self.measured_at();
         let mut changes = Vec::with_capacity(at.len());
         let mut noise = Noise::default();
         for (i, &j) in at.iter().enumerate() {
@@ -309,15 +442,7 @@ impl<S: PointSurface> Ring<'_, S> {
                 steps,
             } = &soft[j];
             // The same differences at both places leave out their own error.
-            let here = self.beads.row(j).to_owned();
-            let there = &here + &moved.row(j);
-            let (Ok(here), Ok(there)) = (
-                self.products(&here, directions.view(), steps),
-                self.products(&there, directions.view(), steps),
-            ) else {
-                return Ok(None);
-            };
-            let columns = (there - here) / self.kappa;
+            let columns = (&after[i] - &before[i]) / self.kappa;
             let within = directions.t().dot(&columns);
             let weight = (0..count).map(|bead| self.part(bead, i, &at)).sum();
             noise.add(&within, widths, steps, weight);
@@ -332,10 +457,10 @@ impl<S: PointSurface> Ring<'_, S> {
             }
             hessian
         });
-        Ok(Some(Curvature {
+        Curvature {
             hessians: hessians.collect(),
             noise,
-        }))
+        }
     }
 
     /// The part of the curvature measured at the replica `at[i]` that `bead` takes.
@@ -434,9 +559,12 @@ mod tests {
         };
         let links = links(&ring.hessians);
         let (chain, widths) = ring.inverse(&links).unwrap();
-        let change = ring.change((&chain, &widths), |_| Ok(Vec::new()));
-        let change = change.unwrap().unwrap();
-        assert!((change - 1.1_f64.ln()).abs() < 1e-12, "{change}");
+        let change = ring.way((&chain, &widths), 0.0, |_| Ok(Vec::new()));
+        let Some(Way::Near { first, second, .. }) = change.unwrap() else {
+            panic!("no way to the orbit");
+        };
+        assert!((first - 1.1_f64.ln()).abs() < 1e-12, "{first}");
+        assert_eq!(second, 0.0);
     }
 
     /// A path around a circle is long enough for a step that takes all of it to the
@@ -473,7 +601,91 @@ mod tests {
         };
         let links = links(&ring.hessians);
         let (chain, widths) = ring.inverse(&links).unwrap();
-        let change = ring.change((&chain, &widths), |_| Ok(Vec::new()));
+        let change = ring.way((&chain, &widths), 0.0, |_| Ok(Vec::new()));
         assert_eq!(change.unwrap(), None);
+    }
+
+    /// Two directions that mix off the path. A difference of `exact` forces over a
+    /// long step sees less of it along one than along the other, as noise would do.
+    struct Mixing {
+        exact: bool,
+    }
+
+    impl Mixing {
+        const SOFT: f64 = 0.05;
+        const WAVES: f64 = 15.0;
+    }
+
+    impl PointSurface for Mixing {
+        fn eval(&self, q: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+            let (x, y) = (q[1], q[2]);
+            let orbit = 2.0 * (std::f64::consts::TAU / 16.0).cos() - 2.0;
+            let phase = Self::WAVES * x;
+            let gradient = vec![
+                orbit * q[0],
+                Self::SOFT * x + 0.1 * (1.0 - phase.cos()) * y,
+                Self::SOFT * y + 0.1 * (x - phase.sin() / Self::WAVES),
+            ];
+            Ok((0.0, Array1::from(gradient)))
+        }
+
+        fn hessian_vector(
+            &self,
+            q: ArrayView1<f64>,
+            v: ArrayView1<f64>,
+        ) -> Result<Option<Array1<f64>>, SaddleError> {
+            let phase = Self::WAVES * q[1];
+            let mixed = 0.1 * (1.0 - phase.cos());
+            let own = Self::SOFT + 0.1 * Self::WAVES * phase.sin() * q[2];
+            let product = vec![
+                0.3 * v[0],
+                own * v[1] + mixed * v[2],
+                mixed * v[1] + Self::SOFT * v[2],
+            ];
+            Ok(self.exact.then(|| Array1::from(product)))
+        }
+    }
+
+    #[test]
+    fn a_long_step_is_no_noise_where_the_hessians_show_none() {
+        const BEADS: usize = 16;
+        let turn = |j: usize| std::f64::consts::TAU * j as f64 / BEADS as f64;
+        let place = |j: usize, k: usize| if k == 0 { turn(j).cos() } else { 0.0 };
+        let beads = Array2::from_shape_fn((BEADS, 3), |(j, k)| place(j, k));
+        let along = Array1::from_shape_fn(3 * BEADS, |i| match i % 3 {
+            0 => turn(i / 3).sin() / (0.5 * BEADS as f64).sqrt(),
+            _ => 0.0,
+        });
+        let masses = Masses::coordinates(Array1::ones(3).view()).unwrap();
+        let hessian = |j: usize| {
+            let soft = Mixing::SOFT + 0.02 * turn(j).cos().powi(2);
+            Array2::from_diag(&Array1::from(vec![0.3, soft, soft]))
+        };
+        let pull = |k: usize| if k == 0 { 0.0 } else { -0.1 * Mixing::SOFT };
+        let first = |exact: bool, shown: f64| {
+            let ring = Ring {
+                surface: &Mixing { exact },
+                masses: &masses,
+                beads: &beads,
+                kappa: 1.0,
+                stiffness: 1.0,
+                hessians: (0..BEADS).map(hessian).collect(),
+                gauges: std::slice::from_ref(&along),
+                force: &Array2::from_shape_fn((BEADS, 3), |(_, k)| pull(k)),
+            };
+            let links = links(&ring.hessians);
+            let (chain, widths) = ring.inverse(&links).unwrap();
+            let way = ring.way((&chain, &widths), shown, |_| Ok(vec![along.clone()]));
+            match way.unwrap() {
+                Some(Way::Near { first, .. }) => first,
+                way => panic!("{way:?}"),
+            }
+        };
+        let right = first(true, f64::INFINITY);
+        let [none, little, much] = [0.0, 0.02, 10.0].map(|shown| first(false, shown));
+        assert!(
+            right > none && none > little && little > much && none > much + 0.2,
+            "{right}, {none}, {little}, {much}"
+        );
     }
 }
