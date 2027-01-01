@@ -37,3 +37,10 @@ jobs:
     with:
       systems: linux-x86_64 macos-arm64 windows-x86_64
       from-sdist: true
+
+  rgbind-sync:
+    if: github.event.action != 'closed'
+    uses: OmniPotentRPC/rgpot/.github/workflows/py-rgbind-sync.yml@aec4f2147cd2ac63bec1d6bd353d7d6f5d39625e # v4.1.1
+    with:
+      vendored-path: include/rgbind/rgbind.hpp
+      rgpot-ref: aec4f2147cd2ac63bec1d6bd353d7d6f5d39625e
