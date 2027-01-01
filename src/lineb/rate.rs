@@ -61,7 +61,7 @@ use crate::gaussian_segment::GaussianSegment;
 use crate::linalg::numerical_hvp;
 use crate::minmode::PointSurface;
 use crate::path_search::check_difference;
-use crate::rigid_motion::{RigidMotion, Shape};
+use crate::rigid_motion::{Holder, RigidMotion, Shape};
 use crate::sparse_hessian::lanczos_spectrum;
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
 use crate::spline::Spline;
@@ -260,8 +260,12 @@ pub enum RingRelaxation {
 /// band. All together takes two to three times the evaluations of the rate
 /// alone.
 ///
-/// When the ring does not come to rest as a saddle with one direction down, or
-/// the surface fails on the way, the rate and its error are those of the band
+/// A molecule that is bent on the band can come to rest on a line, and the rate
+/// then has two rotations of it in place of three.
+///
+/// When the ring does not come to rest as a saddle with one direction down, when
+/// its Hessians leave open whether the molecule is linear, or when the surface
+/// fails on the way, the rate and its error are those of the band
 /// and [`HqtstRate::relaxation`] tells why. The orbit is the ring that the rate
 /// belongs to.
 pub fn hqtst_rate_relaxed<S: PointSurface>(
@@ -510,7 +514,14 @@ fn hqtst_rate_observed<S: PointSurface>(
     let block =
         |bead: usize, v: &ArrayView1<f64>| blocks[bead.min(beads - bead)].dot(v) + 2.0 * kappa * v;
     let noise = &measured.uneven;
-    let (gauges, shape) = gauge_modes(&replicas.weighted, &path.masses, kappa, block, noise)?;
+    let (gauges, shape) = gauge_modes(
+        &replicas.weighted,
+        &path.masses,
+        kappa,
+        block,
+        noise,
+        Holder::Band,
+    )?;
     let spectrum = deflated_log_abs_det(beads * dof, &gauges, kappa, |vector| {
         let mut out = Array1::zeros(vector.len());
         for bead in 0..beads {
@@ -610,6 +621,7 @@ fn hqtst_rate_observed<S: PointSurface>(
             let wide = at(middle, 2.0 * step.length).map(|products| halves(products.block));
             measured.correct(middle, 2, wide);
         }
+        measured.look_for_noise(&path.masses);
         Ok(measured)
     })?;
     with_one_down(found, wrong)
@@ -629,7 +641,7 @@ struct Start<'a> {
 
 /// The rate of the stationary ring next to that of `band`, or `band` with the
 /// reason why there is none. `measure` gives the mass-weighted Hessians at the
-/// distinct replicas.
+/// distinct replicas, with their noise looked for where they were measured.
 fn relax_rate<S: PointSurface>(
     surface: &S,
     path: &LinebPath<impl Sized>,
@@ -1363,7 +1375,27 @@ fn relaxed<S: PointSurface>(
         .map(|bead| half.hessians[own(bead)].clone())
         .collect();
     let energies: Vec<_> = (0..beads).map(|bead| half.energies[own(bead)]).collect();
-    let gauges = flat_directions(&places, masses, shape)?;
+    let unknown = || (Uneven::at_each(Vec::new()), StepCheck::NotNeeded);
+    let (uneven, check) = last.take().unwrap_or_else(unknown);
+    let block = |bead: usize| {
+        let mut block = hessians[bead].clone();
+        block.diag_mut().mapv_inplace(|value| value + 2.0);
+        block
+    };
+    // A bent molecule can come to rest on a line, which has one rotation less.
+    let known = gauge_modes(
+        &places,
+        masses,
+        1.0,
+        |bead, v| block(bead).dot(v),
+        &uneven,
+        Holder::RelaxedRing,
+    );
+    let (gauges, shape) = match known {
+        Ok(known) => known,
+        Err(SaddleError::Invalid(reason)) => return Ok(Err(reason)),
+        Err(error) => return Err(error),
+    };
     let links = links(&hessians);
     let chain = CyclicChain::new(&links, None, columns(&gauges).as_ref().map(|g| g.view()))?;
     let determinant = chain.determinant();
@@ -1388,11 +1420,6 @@ fn relaxed<S: PointSurface>(
             row += &(&places.row(bead) - &places.row(near));
         }
     }
-    let block = |bead: usize| {
-        let mut block = hessians[bead].clone();
-        block.diag_mut().mapv_inplace(|value| value + 2.0);
-        block
-    };
     let response = held_response(block, &gauges, &force);
     let ring = Ring {
         surface: counted,
@@ -1404,8 +1431,6 @@ fn relaxed<S: PointSurface>(
         gauges: &gauges,
         force: &force,
     };
-    let unknown = || (Uneven::at_each(Vec::new()), StepCheck::NotNeeded);
-    let (uneven, check) = last.take().unwrap_or_else(unknown);
     // A given step is as wrong on the band as here.
     let known = SecondStep::known(check);
     let second = match known.on(counted) {
@@ -1446,9 +1471,10 @@ fn relaxed<S: PointSurface>(
             motions: 0,
         },
     )?;
-    // The band has the same noise and step in its error.
+    // The band has the same noise and step in its error. With another number of
+    // rotations its rate is off by far more than that.
     let before = match band.negative_modes {
-        1 => band.log_rate_path_error.unwrap_or(f64::INFINITY),
+        1 if shape == start.shape => band.log_rate_path_error.unwrap_or(f64::INFINITY),
         _ => f64::INFINITY,
     };
     match rate.log_rate_path_error {
@@ -1502,6 +1528,8 @@ fn hessians_along<S: PointSurface>(
             let middle = middle_of(places);
             measured.correct(middle, 2, at(middle, 2.0 * step.length));
         }
+        // Between these places the Hessians are interpolated, and so is their noise.
+        measured.look_for_noise(masses);
         Ok(measured)
     };
     if places.nrows() <= most.max(4) {
@@ -1985,7 +2013,14 @@ fn interpolated_rate_on_supports<S: PointSurface>(
     let mut uneven = uneven.along(&support_knots, &replicas.parameter);
     let blocks = interpolated_blocks(&hessians, &support_knots, &replicas.parameter, dof, kappa)?;
     let block = |bead: usize, v: &ArrayView1<f64>| blocks[bead].dot(v);
-    let (gauges, shape) = gauge_modes(&replicas.weighted, &path.masses, kappa, block, &uneven)?;
+    let (gauges, shape) = gauge_modes(
+        &replicas.weighted,
+        &path.masses,
+        kappa,
+        block,
+        &uneven,
+        Holder::Band,
+    )?;
     let modes = beads * dof - gauges.len();
     let force = replica_force(path, &replicas, kappa, |bead| gradients.row(bead))?;
     let (spectrum, response) = ring_spectrum(&blocks, kappa, gauges.clone(), &force)?;
@@ -2517,6 +2552,7 @@ fn gauge_modes(
     kappa: f64,
     block: impl Fn(usize, &ArrayView1<f64>) -> Array1<f64>,
     noise: &Uneven,
+    holder: Holder,
 ) -> Result<(Vec<Array1<f64>>, Shape), SaddleError> {
     let mut shape = Shape::Bent;
     if masses.atoms.is_some() {
@@ -2534,7 +2570,7 @@ fn gauge_modes(
         };
         let motion = RigidMotion::Molecule(masses.metric().clone());
         let noise = |v: &Array1<f64>| noise.noise_along(v, count);
-        shape = motion.shape(&ring, stiffness, noise, "the band")?;
+        shape = motion.shape(&ring, stiffness, noise, holder)?;
     }
     Ok((flat_directions(beads, masses, shape)?, shape))
 }
@@ -3128,6 +3164,46 @@ mod tests {
         assert!(by_noise.iter().all(|seen| *seen > 0.01), "{by_noise:?}");
         assert!(seen(0.0, 0.0, 1e-4).iter().all(|seen| *seen < 1e-3));
         assert_eq!(seen(0.01, 0.05, 0.0), [0.0; 2]);
+    }
+
+    /// Two atoms in a field of the fourth power, which pulls more the further out
+    /// they are.
+    #[cfg(feature = "lineb-interpolated-hessian")]
+    struct Outside;
+
+    #[cfg(feature = "lineb-interpolated-hessian")]
+    impl PointSurface for Outside {
+        fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+            let (bond, sum) = (x[3] - x[0] - 2.0, x[0] + x[3]);
+            let mut gradient = Array1::zeros(6);
+            gradient[0] = sum.powi(3) - bond;
+            gradient[3] = sum.powi(3) + bond;
+            Ok((0.5 * bond * bond + 0.25 * sum.powi(4), gradient))
+        }
+    }
+
+    #[cfg(feature = "lineb-interpolated-hessian")]
+    #[test]
+    fn interpolated_hessians_have_the_noise_of_the_measured_ones() {
+        let masses = Masses::molecule(&[1.0, 1.0]).unwrap();
+        let places = Array2::from_shape_fn((10, 6), |(i, k)| match k {
+            0 => 0.1 * i as f64 - 1.0,
+            3 => 0.1 * i as f64 + 1.0,
+            _ => 0.0,
+        });
+        let step = Step {
+            length: 1e-3,
+            ours: false,
+        };
+        let seen = |places: &Array2<f64>, most: usize| {
+            let measured = hessians_along(&Outside, &masses, places, step, most).unwrap();
+            let size = |seen: &Array2<f64>| seen.pow2().sum().sqrt();
+            measured.uneven.seen.iter().map(size).collect::<Vec<_>>()
+        };
+        let along = seen(&places, 4);
+        let measured = seen(&places.select(Axis(0), &[0, 3, 6, 9]), 4);
+        assert_eq!(along, measured);
+        assert!(measured[3] > 2.0 * measured[2] && measured[2] > 2.0 * measured[1]);
     }
 
     #[test]
