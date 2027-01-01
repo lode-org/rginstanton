@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `log_rate_replica_error` of `HqtstRate` and of the Python result is the part of `log_rate_path_error` that comes from the number of replicas, and `rginstanton_lineb_log_rate_replica_error()` in C, with the macro `RGINSTANTON_HAS_LINEB_LOG_RATE_REPLICA_ERROR`.
+
+### Fixed
+
+- `log_rate_path_error` was too small for stiff vibrations, such as the stretch of an N-H bond, because it took a third of what half of the replicas change. An odd number of replicas had no such part at all. A model of NH3 was off by 1.62 at 31 replicas with an error of 0.02, and by 0.53 at 56 with an error of 0.48, both without a warning.
+  - What too few replicas do to the vibrations now comes from the Hessians of the replicas, without new evaluations. No rate of a band changes. An odd number of replicas has this part alone, and `path_error_is_lower_limit` stays true.
+  - On 94 rates of molecules like NH3 and of bent ones, with 8 to 129 replicas, 27 were off by more than 0.5 without a warning, and none is now. With an even number 34 of 47 were off by more than their error, and none is now. With an odd number it was 42 of 47 and is 23, so take an even number.
+  - With `relax_ring=True` a relaxed ring is no longer turned down because of this part alone, which the band has as well. Its rate then counts, where that of the band did.
+  - The warning of Python names the number of beads when most of the error comes from it, and asks for more, and for an even number. It said to relax the band further.
+
 ## [0.11.0] - 2027-01-01
 
 ### Added

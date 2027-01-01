@@ -456,7 +456,7 @@ const char *rginstanton_lineb_free_motion_names(void);
  * thread is off because the band is not the orbit of its temperature, as a band
  * that has not converged on this surface, or because its Hessians have an error.
  * It holds the change of the action and of the prefactor when the ring takes two
- * steps to the orbit, the error of the number of beads, and
+ * steps to the orbit, rginstanton_lineb_log_rate_replica_error(), and
  * rginstanton_lineb_log_rate_hessian_error(). It is infinite where the band is
  * too far from the orbit to tell: RGINSTANTON_LINEB_RELAX_RING then takes the
  * rate from the orbit itself. Above about 0.5 the band needs more steps, or more
@@ -484,6 +484,13 @@ double rginstanton_lineb_log_rate_path_error(void);
  * NaN where it can't be told. */
 #define RGINSTANTON_HAS_LINEB_LOG_RATE_HESSIAN_ERROR 1
 double rginstanton_lineb_log_rate_hessian_error(void);
+
+/** The part of that estimate that comes from the number of beads. A reactant
+ * partition function with the same number of beads has nearly the same error from
+ * the stiff vibrations that both share, so this part leaves ln k with it. NaN
+ * where it can't be told. */
+#define RGINSTANTON_HAS_LINEB_LOG_RATE_REPLICA_ERROR 1
+double rginstanton_lineb_log_rate_replica_error(void);
 
 /** What log_rate_over_reactant of the last LI-NEB call of this thread lost because
  * noise in the Hessians raises it on average, to the second order in the noise.

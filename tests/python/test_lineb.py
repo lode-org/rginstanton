@@ -509,6 +509,36 @@ def ammonia() -> tuple[object, np.ndarray, np.ndarray, float]:
     return surface, seed.reshape(13, 12), masses, height / 2
 
 
+@pytest.mark.parametrize("relax_ring", [False, True])
+def test_few_beads_for_a_stiff_bond_count_in_the_error(relax_ring: bool) -> None:
+    surface, seed, masses, energy = ammonia()
+    units = {"hbar": 0.0646541, "boltzmann": 8.617333e-5, "molecular": True, "batch_surface": True}
+    band = lineb_solve(surface, seed, masses, energy, 1e-3, 1e-3, beads=0, max_steps=3000, **units).positions
+    shifts = 1e-3 * np.eye(12)
+    hessians = np.stack([(surface(x + shifts)[1] - surface(x - shifts)[1]) / 2e-3 for x in band])
+
+    def rate(beads: int) -> LinebResult:
+        return lineb_rate_from_hessians(
+            surface, band, masses, energy, beads, hessians, relax_ring=relax_ring, **units
+        )
+
+    def value(rate: LinebResult, beads: int) -> float:
+        return rate.log_rate_over_reactant + 6 * np.log(beads)
+
+    near, right = (value(rate(beads), beads) for beads in (256, 512))
+    right += (right - near) / 3
+    for beads in (31, 32, 56):
+        with pytest.warns(RuntimeWarning, match=f"because {beads} beads are few for its vibrations: use more beads, and an even number of them"):
+            few = rate(beads)
+        off = value(few, beads) - right
+        assert off > 0.5
+        assert 0.98 < few.log_rate_replica_error / off < 1.02
+        assert few.log_rate_replica_error <= few.log_rate_path_error
+        assert few.path_error_is_lower_limit == (beads % 2 == 1)
+        if beads % 2 == 0:
+            assert off < few.log_rate_path_error
+
+
 def test_noise_that_turns_more_than_one_direction_down_stops_the_rate() -> None:
     surface, seed, masses, energy = ammonia()
     units = {"hbar": 0.0646541, "boltzmann": 8.617333e-5, "molecular": True, "batch_surface": True}

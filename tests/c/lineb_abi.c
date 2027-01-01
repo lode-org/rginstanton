@@ -384,6 +384,9 @@ int main(void) {
     if (!(from_hessians > 0.) || !(from_hessians < 1e-2) ||
         !(rginstanton_lineb_log_rate_path_error() >= from_hessians))
       return fail("error of a long Hessian step", RGINSTANTON_SOLVER);
+    const double from_beads = rginstanton_lineb_log_rate_replica_error();
+    if (!(from_beads > 0.) || !(rginstanton_lineb_log_rate_path_error() >= from_beads))
+      return fail("error of the number of beads", RGINSTANTON_SOLVER);
     if (rginstanton_lineb_log_rate_noise_shift() != 0.)
       return fail("shift of a rate without noise", RGINSTANTON_SOLVER);
     if (!observed) plain_result = result;
@@ -513,7 +516,7 @@ int main(void) {
   double path_error = 0.;
   for (int32_t relaxed = 0; relaxed < 2; ++relaxed) {
     const rginstanton_status_t path = rginstanton_lineb_solve(
-        &cfg, N_IMAGES, N_ATOMS, pos, masses, 0, 0.25, 2000, relaxed ? 32 : 0,
+        &cfg, N_IMAGES, N_ATOMS, pos, masses, 0, 0.25, 2000, relaxed ? 64 : 0,
         surface, NULL, out_pos, &result);
     const double error = rginstanton_lineb_log_rate_path_error();
     if (path != RGINSTANTON_OK || (relaxed ? !(error < 0.1) : !isnan(error)) ||
@@ -536,7 +539,7 @@ int main(void) {
     curvature[i * DOF * DOF] = 4. * s * s - 6. * s * s * s * s;
   }
   const rginstanton_status_t bowed = rginstanton_lineb_rate_from_hessians(
-      &cfg, N_IMAGES, N_ATOMS, wide, masses, 0, 0.25, 32, N_IMAGES, every, curvature,
+      &cfg, N_IMAGES, N_ATOMS, wide, masses, 0, 0.25, 64, N_IMAGES, every, curvature,
       surface, NULL, 0, &result, NULL, NULL);
   if (bowed != RGINSTANTON_OK || !(rginstanton_lineb_log_rate_path_error() > 10. * path_error)) {
     fprintf(stderr, "bowed band: %s, path error %g after %g, %s\n", rginstanton_status_name(bowed),
@@ -548,7 +551,7 @@ int main(void) {
   if (rginstanton_lineb_ring_relaxed() != 0 || *rginstanton_lineb_ring_kept_reason())
     return fail("ring relaxed without the option", bowed);
   const rginstanton_status_t eased = rginstanton_lineb_rate_from_hessians(
-      &cfg, N_IMAGES, N_ATOMS, wide, masses, 0, 0.25, 32, N_IMAGES, every, curvature,
+      &cfg, N_IMAGES, N_ATOMS, wide, masses, 0, 0.25, 64, N_IMAGES, every, curvature,
       surface, NULL, RGINSTANTON_LINEB_RELAX_RING, &result, NULL, NULL);
   if (eased != RGINSTANTON_OK || rginstanton_lineb_ring_relaxed() != 1 ||
       *rginstanton_lineb_ring_kept_reason() ||
