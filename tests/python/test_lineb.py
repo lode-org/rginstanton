@@ -445,7 +445,7 @@ def test_a_rate_says_what_the_step_and_noise_of_its_hessians_do() -> None:
             surface, right.positions, np.ones(1), 0.4, 32, hessians, hbar=0.1, batch_surface=True
         )
 
-    with pytest.warns(RuntimeWarning, match="the Hessians are far from symmetric"):
+    with pytest.warns(RuntimeWarning, match="the Hessians have noise: take them from forces with less noise"):
         assert rate(raw).log_rate_hessian_error > 0.5
     assert rate((raw + raw.transpose(0, 2, 1)) / 2).log_rate_hessian_error == 0
 
@@ -531,6 +531,32 @@ def test_noise_in_the_hessians_does_not_raise_the_rate_on_average() -> None:
     assert abs(np.mean(off)) < 0.08
     assert all(abs(o) < r.log_rate_hessian_error for o, r in zip(off, rates, strict=True))
     assert all(t < r.log_rate_hessian_error for t, r in zip(taken, rates, strict=True))
+
+
+def test_symmetric_hessians_of_a_molecule_show_their_noise() -> None:
+    surface, seed, masses, energy = ammonia()
+    units = {"hbar": 0.0646541, "boltzmann": 8.617333e-5, "molecular": True, "batch_surface": True}
+    band = lineb_solve(surface, seed, masses, energy, 1e-3, 1e-3, beads=0, max_steps=3000, **units).positions
+    shifts = 1e-3 * np.eye(12)
+    exact = np.stack([(surface(x + shifts)[1] - surface(x - shifts)[1]) / 2e-3 for x in band])
+    exact = (exact + exact.transpose(0, 2, 1)) / 2
+    still = np.eye(12) - np.kron(np.ones((4, 4)) / 4, np.eye(3))
+
+    def rate(hessians: np.ndarray, at: np.ndarray = band) -> LinebResult:
+        return lineb_rate_from_hessians(surface, at, masses, energy, 32, hessians, **units)
+
+    right = rate(exact)
+    assert right.log_rate_hessian_error < 1e-4
+    draw = np.random.default_rng(5)
+    for _ in range(5):
+        noise = 0.7 * draw.normal(size=exact.shape)
+        raw, symmetric = exact + noise, exact + (noise + noise.transpose(0, 2, 1)) / 2
+        for hessians in (raw, symmetric, still @ symmetric @ still):
+            with pytest.warns(RuntimeWarning, match="the Hessians have noise"):
+                found = rate(hessians)
+            off = abs(found.log_rate_over_reactant - right.log_rate_over_reactant)
+            assert off < found.log_rate_hessian_error < 3
+            assert found.log_rate_noise_shift > 0
 
 
 def test_a_ring_without_one_direction_down_has_no_rate() -> None:

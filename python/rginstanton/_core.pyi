@@ -101,7 +101,7 @@ class LinebResult:
     @property
     def log_rate_hessian_error(self) -> float | None:
         """
-        The part of log_rate_path_error that comes from the Hessians, by noise in the forces and by the image_hessian_step. For the default step it holds the size of what was taken out. More steps of the band don't help against it. Where noise could turn a direction of the ring down, this direction counts 1.3 or more. Of Hessians that the caller gives, only the noise can be told, and not that either when they are already symmetric. None where it can't be told.
+        The part of log_rate_path_error that comes from the Hessians, by noise in the forces and by the image_hessian_step. For the default step it holds the size of what was taken out. More steps of the band don't help against it. Where noise could turn a direction of the ring down, this direction counts 1.3 or more. Of Hessians that the caller gives, only the noise can be told, and from symmetric ones only for a molecule that moves and turns freely. None where it can't be told.
         """
 
     @property

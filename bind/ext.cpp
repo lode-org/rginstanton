@@ -240,7 +240,7 @@ void read_rate_details(LinebResultPy &out) {
 std::string hessian_remedy(HessianSource source) {
   switch (source) {
     case HessianSource::given:
-      return "the Hessians are far from symmetric: take them from forces with less noise or over another step";
+      return "the Hessians have noise: take them from forces with less noise or over another step";
     case HessianSource::relaxed:
       return "noise in the forces puts the Hessians at the relaxed ring off: use forces with less noise";
     default:
@@ -642,7 +642,7 @@ NB_MODULE(_core, m) {
       .def_ro("path_error_is_lower_limit", &LinebResultPy::path_error_is_lower_limit,
               "Whether log_rate_path_error leaves something out, because the change of the prefactor or the error of the image_hessian_step could not be told, as where the surface fails beside the path, or because noise in the Hessians hides how stiff a direction of the ring is.")
       .def_ro("log_rate_hessian_error", &LinebResultPy::log_rate_hessian_error,
-              "The part of log_rate_path_error that comes from the Hessians, by noise in the forces and by the image_hessian_step. For the default step it holds the size of what was taken out. More steps of the band don't help against it. Where noise could turn a direction of the ring down, this direction counts 1.3 or more. Of Hessians that the caller gives, only the noise can be told, and not that either when they are already symmetric. None where it can't be told.")
+              "The part of log_rate_path_error that comes from the Hessians, by noise in the forces and by the image_hessian_step. For the default step it holds the size of what was taken out. More steps of the band don't help against it. Where noise could turn a direction of the ring down, this direction counts 1.3 or more. Of Hessians that the caller gives, only the noise can be told, and from symmetric ones only for a molecule that moves and turns freely. None where it can't be told.")
       .def_ro("log_rate_noise_shift", &LinebResultPy::log_rate_noise_shift,
               "What log_rate_over_reactant lost because noise in the Hessians raises it on average. A soft vibration that the noise makes softer raises ln k by more than one that it makes stiffer lowers it. Its size also counts in log_rate_hessian_error. 0 below 1e-4, and where the noise is too large to tell it, so that only the error holds it. None without a rate.")
       .def_ro("ring_relaxed", &LinebResultPy::ring_relaxed,
