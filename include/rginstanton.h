@@ -476,7 +476,8 @@ double rginstanton_lineb_log_rate_path_error(void);
  * where it is above the noise. For a given image_hessian_step above 1e-4 of the
  * length of the path, the Hessian in the middle of the path is measured once more
  * over twice the step, which rate_calls counts. Of Hessians that the caller gives
- * only the noise can be told, and not that either when they are already symmetric.
+ * only the noise can be told, and from symmetric ones only for a molecule that
+ * moves and turns freely.
  * NaN where it can't be told. */
 #define RGINSTANTON_HAS_LINEB_LOG_RATE_HESSIAN_ERROR 1
 double rginstanton_lineb_log_rate_hessian_error(void);

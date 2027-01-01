@@ -38,7 +38,7 @@
 use std::cell::{OnceCell, RefCell};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, s};
+use ndarray::{Array1, Array2, ArrayBase, ArrayView1, ArrayView2, Axis, Data, Ix1, s};
 
 use super::action::l2;
 use super::free::{FreeMotions, Replicas, free_motions};
@@ -190,9 +190,9 @@ pub struct HqtstRate {
     /// Noise also raises `ln k` on average, and the size of this counts here too. See
     /// [`Self::log_rate_noise_shift`].
     ///
-    /// Of Hessians that the caller gives, only the noise can be told, and not even
-    /// that when they are already symmetric. `None` where the fluctuations do not
-    /// resolve it or the molecule has [`Self::free_motions`].
+    /// Of Hessians that the caller gives, only the noise can be told, and from
+    /// symmetric ones only for a molecule that moves and turns freely. `None` where
+    /// the fluctuations do not resolve it or the molecule has [`Self::free_motions`].
     pub log_rate_hessian_error: Option<f64>,
     /// What [`Self::log_rate_over_reactant`] lost because noise in the Hessians
     /// raises it on average. A soft vibration that the noise makes softer raises
@@ -505,7 +505,7 @@ fn hqtst_rate_observed<S: PointSurface>(
     if step.ours && differences {
         measured.correct(middle, 2, wide(&counted));
     }
-    measured.look_for_noise(&path.masses)?;
+    measured.look_for_noise(&path.masses);
     let blocks = &measured.hessians;
     let block =
         |bead: usize, v: &ArrayView1<f64>| blocks[bead.min(beads - bead)].dot(v) + 2.0 * kappa * v;
@@ -787,37 +787,101 @@ impl Measured {
         self.step = StepCheck::TakenOut(excess, long);
     }
 
-    /// Finds the noise of Hessians that were made symmetric. A molecule feels no
+    /// Finds the noise of Hessians that were made symmetric. A free molecule feels no
     /// force when all of its atoms move by one vector, so the force that a Hessian
     /// gives then is noise.
-    fn look_for_noise(&mut self, masses: &Masses) -> Result<(), SaddleError> {
+    fn look_for_noise(&mut self, masses: &Masses) {
         let Some(atoms) = masses.atoms else {
-            return Ok(());
+            return;
         };
         let roots = masses.metric().sqrt_vector();
         for (hessian, seen) in self.hessians.iter().zip(&mut self.uneven.seen) {
             let mut square = 0.0;
             for axis in 0..3 {
-                let shift =
-                    Array1::from_shape_fn(
-                        roots.len(),
-                        |i| {
-                            if i % 3 == axis { roots[i] } else { 0.0 }
-                        },
-                    );
+                let along = |i: usize| if i % 3 == axis { roots[i] } else { 0.0 };
+                let shift = Array1::from_shape_fn(roots.len(), along);
                 square += (hessian.dot(&shift) * &roots).pow2().sum();
             }
             let each = (square / (3 * atoms * roots.len()) as f64).sqrt();
-            let shown = Array2::from_shape_fn(hessian.dim(), |(i, j)| {
-                let sign = f64::from(u8::from(i > j)) - f64::from(u8::from(i < j));
-                sign * each / (roots[i] * roots[j])
-            });
-            // Noise that both show has about one size in the two.
-            if shown.pow2().sum() > 4.0 * seen.pow2().sum() {
-                *seen = shown;
+            see(seen, each, &roots);
+        }
+    }
+
+    /// The same with the turns of the molecule, for Hessians that the caller took the
+    /// noise of a shift out of. `ends` has the images at which the gradient is known,
+    /// each with its Cartesian position and gradient. When the molecule turns, its
+    /// force turns with it, and what else a Hessian gives is noise.
+    #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
+    fn look_for_noise_in_turns(
+        &mut self,
+        masses: &Masses,
+        ends: &[(usize, ArrayView1<'_, f64>, ArrayView1<'_, f64>)],
+    ) {
+        if masses.atoms.is_none() {
+            return;
+        }
+        let roots = masses.metric().sqrt_vector();
+        let (mut square, mut count) = (0.0, 0.0);
+        let (mut torques, mut full) = (0.0, 0.0);
+        for &(image, position, gradient) in ends {
+            let atoms = position.len() / 3;
+            let middle = [0, 1, 2].map(|k| position.slice(s![k..;3]).sum() / atoms as f64);
+            let arm = Array1::from_shape_fn(position.len(), |i| position[i] - middle[i % 3]);
+            let turned = [0, 1, 2].map(|axis| (turned(&arm, axis), turned(&gradient, axis)));
+            torques += turned
+                .iter()
+                .map(|(by, _)| by.dot(&gradient).powi(2))
+                .sum::<f64>();
+            full += arm.dot(&arm) * gradient.dot(&gradient);
+            for (by, force) in &turned {
+                let given = self.hessians[image].dot(&(by * &roots)) * &roots;
+                square += (given - force).pow2().sum();
+                count += by.dot(by) * by.len() as f64;
             }
         }
-        Ok(())
+        // Something outside turns a molecule whose forces have a torque. Where the force
+        // itself is small, noise has one too, so the ends count together.
+        let free = torques.sqrt() <= TORQUE * full.sqrt();
+        if free && count > 0.0 {
+            let each = (square / count).sqrt();
+            for seen in &mut self.uneven.seen {
+                see(seen, each, &roots);
+            }
+        }
+    }
+}
+
+/// The net torque of a molecule that turns freely, over the product of its size and
+/// its force.
+#[cfg(any(test, feature = "lineb-interpolated-hessian"))]
+const TORQUE: f64 = 1e-2;
+
+/// Each atom's vector in `of` turned about `axis` by a small angle, over that angle.
+#[cfg(any(test, feature = "lineb-interpolated-hessian"))]
+fn turned(of: &ArrayBase<impl Data<Elem = f64>, Ix1>, axis: usize) -> Array1<f64> {
+    let (next, last) = ((axis + 1) % 3, (axis + 2) % 3);
+    Array1::from_shape_fn(of.len(), |i| {
+        let atom = i - i % 3;
+        if i % 3 == next {
+            -of[atom + last]
+        } else if i % 3 == last {
+            of[atom + next]
+        } else {
+            0.0
+        }
+    })
+}
+
+/// Takes noise of the size `each` in the Cartesian entries for that of a Hessian,
+/// where it is clearly more than what is not symmetric in it. Noise that both show
+/// has about one size in the two.
+fn see(seen: &mut Array2<f64>, each: f64, roots: &Array1<f64>) {
+    let shown = Array2::from_shape_fn(seen.dim(), |(i, j)| {
+        let sign = f64::from(u8::from(i > j)) - f64::from(u8::from(i < j));
+        sign * each / (roots[i] * roots[j])
+    });
+    if shown.pow2().sum() > 4.0 * seen.pow2().sum() {
+        *seen = shown;
     }
 }
 
@@ -1884,15 +1948,6 @@ fn interpolated_rate_on_supports<S: PointSurface>(
         .iter()
         .map(|&idx| curve.knots()[idx])
         .collect();
-    let mut measured = images.measured;
-    measured.look_for_noise(&path.masses)?;
-    let Measured {
-        hessians,
-        uneven,
-        step: found,
-    } = measured;
-    let mut uneven = uneven.along(&support_knots, &replicas.parameter);
-    let blocks = interpolated_blocks(&hessians, &support_knots, &replicas.parameter, dof, kappa)?;
     let mut coordinates = Array2::zeros(replicas.weighted.dim());
     for (mut point, row) in coordinates.outer_iter_mut().zip(replicas.weighted.rows()) {
         point.assign(&path.masses.to_cartesian(row)?);
@@ -1907,6 +1962,28 @@ fn interpolated_rate_on_supports<S: PointSurface>(
         gradients.row_mut(i).assign(&gradient);
         energies.push(energy);
     }
+    let mut measured = images.measured;
+    measured.look_for_noise(&path.masses);
+    if images.step.is_none() {
+        let near = 1e-9 * curve.knots().last().copied().unwrap_or(0.0);
+        let ends = (0..=beads / 2).filter_map(|bead| {
+            let at = replicas.parameter[bead];
+            let image = support_knots
+                .iter()
+                .position(|knot| (knot - at).abs() < near)?;
+            Some((image, coordinates.row(bead), gradients.row(bead)))
+        });
+        measured.look_for_noise_in_turns(&path.masses, &ends.collect::<Vec<_>>());
+        // The caller may have made them symmetric.
+        measured.uneven.matrices = measured.uneven.seen.clone();
+    }
+    let Measured {
+        hessians,
+        uneven,
+        step: found,
+    } = measured;
+    let mut uneven = uneven.along(&support_knots, &replicas.parameter);
+    let blocks = interpolated_blocks(&hessians, &support_knots, &replicas.parameter, dof, kappa)?;
     let block = |bead: usize, v: &ArrayView1<f64>| blocks[bead].dot(v);
     let (gauges, shape) = gauge_modes(&replicas.weighted, &path.masses, kappa, block, &uneven)?;
     let modes = beads * dof - gauges.len();
@@ -3018,6 +3095,39 @@ mod tests {
         let mut faint = Uneven::at_each((0..=count / 2).map(uneven).collect());
         faint.scale(1e-3);
         assert_eq!(faint.shift(&chain, &widths).unwrap().0, 0.0);
+    }
+
+    #[test]
+    fn a_torque_by_noise_at_a_small_force_hides_no_noise_at_the_other_end() {
+        let position = ndarray::array![-1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        // Two atoms with a bond along x that pulls by `force`, and noise across it that
+        // no shift of both shows.
+        let hessian = |force: f64, noise: f64| {
+            let pair = [1.0, 0.5 * force + noise, 0.5 * force];
+            Array2::from_shape_fn((6, 6), |(i, j)| {
+                let sign = if i / 3 == j / 3 { 1.0 } else { -1.0 };
+                sign * pair[i % 3] * f64::from(u8::from(i % 3 == j % 3))
+            })
+        };
+        let gradient =
+            |force: f64, across: f64| ndarray::array![-force, -across, 0.0, force, across, 0.0];
+        let masses = Masses::molecule(&[1.0, 1.0]).unwrap();
+        let seen = |noise: f64, far: f64, near: f64| {
+            let mut measured = Measured::at_each([hessian(0.5, noise), hessian(1e-3, noise)]);
+            measured.look_for_noise(&masses);
+            let (one, two) = (gradient(0.5, far), gradient(1e-3, near));
+            let ends = [
+                (0, position.view(), one.view()),
+                (1, position.view(), two.view()),
+            ];
+            measured.look_for_noise_in_turns(&masses, &ends);
+            let size = |seen: &Array2<f64>| seen.pow2().sum().sqrt();
+            measured.uneven.seen.iter().map(size).collect::<Vec<_>>()
+        };
+        let by_noise = seen(0.01, 0.0, 1e-4);
+        assert!(by_noise.iter().all(|seen| *seen > 0.01), "{by_noise:?}");
+        assert!(seen(0.0, 0.0, 1e-4).iter().all(|seen| *seen < 1e-3));
+        assert_eq!(seen(0.01, 0.05, 0.0), [0.0; 2]);
     }
 
     #[test]
