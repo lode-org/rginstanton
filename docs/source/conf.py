@@ -8,8 +8,8 @@ extensions = ["sphinxcontrib.bibtex", "meerkat.sphinx_site"]
 
 html_theme_options = {"accent_color": "indigo"}
 
-# Cloudflare Pages reads _headers at the root of the site.
-html_extra_path = ["_headers"]
+# Cloudflare Pages reads _headers and _routes.json at the root of the site.
+html_extra_path = ["_headers", "_routes.json"]
 
 # Escape closes the menu of the header, and a long identifier breaks after a separator.
 html_js_files = ["nav-dismiss.js", "code-breaks.js"]
@@ -81,15 +81,22 @@ def _write_agent_skills(app, exception):
         encoding="utf-8",
     )
     (out_dir / ".well-known" / "security.txt").write_text(
-        "\n".join(
-            [
-                "Contact: mailto:rgoswami@ieee.org",
-                "Expires: 2027-12-31T23:59:59.000Z",
-                "Preferred-Languages: en",
-                f"Canonical: {base_url}/.well-known/security.txt",
-                "",
-            ]
-        ),
+        "-----BEGIN PGP SIGNED MESSAGE-----\n"
+        "Hash: SHA512\n"
+        "\n"
+        "Contact: mailto:rgoswami@ieee.org\n"
+        "Expires: 2027-12-31T23:59:59Z\n"
+        "Encryption: openpgp4fpr:74b1f67d8e43a94a755407689ccce36402cb49a6\n"
+        "Preferred-Languages: en\n"
+        "Canonical: https://rginstanton.rgoswami.me/.well-known/security.txt\n"
+        "\n"
+        "-----BEGIN PGP SIGNATURE-----\n"
+        "\n"
+        "iHUEARYKAB0WIQTLWnIjE7Jxfx+YNxaG0nKo6W94UwUCazcYogAKCRCG0nKo6W94\n"
+        "U2jdAP967SDcCuCLLTIcF6LvN0zdUtIGF9qWuXjCr+LwGmkz5QEA9iHCrFi3PnCW\n"
+        "3XPK1hPVjoyNVr7Quq9y6yWDazRsVQg=\n"
+        "=k/KN\n"
+        "-----END PGP SIGNATURE-----\n",
         encoding="utf-8",
     )
 
