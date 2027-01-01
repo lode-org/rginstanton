@@ -1351,6 +1351,14 @@ impl<'a, S> SecondStep<'a, S> {
 
 type Relaxation = Result<(HqtstRate, LinebRateOrbit), String>;
 
+/// Whether a relaxed ring is less certain than its band. Each has its whole error and
+/// the part of it that comes from the number of replicas. Both have as many of them,
+/// so a ring that is worse by this part alone is none the less the better one.
+fn is_less_certain((whole, replicas): (f64, f64), band: Option<(f64, f64)>) -> bool {
+    let (whole_band, replicas_band) = band.unwrap_or((f64::INFINITY, 0.0));
+    whole > whole_band && whole - replicas > (whole_band - replicas_band).max(SMALL_ERROR)
+}
+
 fn relaxed<S: PointSurface>(
     counted: &crate::lineb::Counted<'_, S>,
     path: &LinebPath<impl Sized>,
@@ -1497,27 +1505,28 @@ fn relaxed<S: PointSurface>(
             motions: 0,
         },
     )?;
-    // The band has the same noise, step and number of replicas in its error. With
-    // another number of rotations its rate is off by far more than that.
-    let apart = |rate: &HqtstRate| {
-        let replicas = rate.log_rate_replica_error.unwrap_or(0.0);
-        rate.log_rate_path_error.map(|error| error - replicas)
+    let errors = |rate: &HqtstRate| {
+        let whole = rate.log_rate_path_error?;
+        Some((whole, rate.log_rate_replica_error.unwrap_or(0.0)))
     };
+    // With another number of rotations the rate of the band is off by far more than
+    // its error.
     let before = match band.negative_modes {
-        1 if shape == start.shape => apart(band).unwrap_or(f64::INFINITY),
-        _ => f64::INFINITY,
+        1 if shape == start.shape => errors(band),
+        _ => None,
     };
-    match apart(&rate) {
+    match errors(&rate) {
         None => return Ok(Err("the error of its rate is not resolved".into())),
-        Some(f64::INFINITY) => {
+        Some((f64::INFINITY, _)) => {
             return Ok(Err(
                 "it is still too far from rest to tell the error of its rate".into(),
             ));
         }
-        Some(error) if error > before.max(SMALL_ERROR) => {
+        Some(there) if is_less_certain(there, before) => {
             return Ok(Err(format!(
-                "ln k would be uncertain by {error:.2} there, {noise:.2} of it from the noise in its \
-                 Hessians"
+                "ln k would be uncertain by {:.2} there, {noise:.2} of it from the noise in its \
+                 Hessians",
+                there.0
             )));
         }
         Some(_) => {}
@@ -3223,6 +3232,18 @@ mod tests {
             let third = fewer.map_or(0.0, |change| change.abs() / 3.0);
             assert!(third < 0.9 * right);
         }
+    }
+
+    #[test]
+    fn a_relaxed_ring_is_less_certain_only_beyond_its_replicas() {
+        let band = Some((1.9, 0.3));
+        assert!(is_less_certain((2.1, 0.3), band));
+        // Worse by the replicas alone, and better as a whole.
+        assert!(!is_less_certain((2.1, 0.6), band));
+        assert!(!is_less_certain((1.7, 0.05), band));
+        // Small errors, and a band whose own error does not hold.
+        assert!(!is_less_certain((1.09, 1.0), Some((1.01, 1.0))));
+        assert!(!is_less_certain((2.1, 0.3), None));
     }
 
     #[test]
