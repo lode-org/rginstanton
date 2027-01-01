@@ -167,14 +167,17 @@ pub struct HqtstRate {
     pub log_rate_path_error: Option<f64>,
     /// Whether [`Self::log_rate_path_error`] is there but leaves something out,
     /// because the change of the prefactor or the error of a long step of the
-    /// Hessians could not be told.
+    /// Hessians could not be told, or noise hides how stiff a direction of the ring is.
     pub path_error_is_lower_limit: bool,
     /// The part of [`Self::log_rate_path_error`] that comes from the Hessians, by
     /// noise in the forces and by a step that is too long. More steps of the band
     /// don't help against it.
     ///
     /// The noise is twice its standard deviation. A Hessian is symmetric, so what
-    /// is not in the measured one tells it.
+    /// is not in the measured one tells it. Each of the softest directions of the ring
+    /// counts with the logarithm of its stiffness at two standard deviations. Where
+    /// three could turn it down it counts at least 1.3, and
+    /// [`Self::path_error_is_lower_limit`] is true.
     ///
     /// The default step is 3e-3 of the length of the path. The Hessian of the
     /// middle image or replica is measured once more over twice the step, and the
@@ -184,10 +187,23 @@ pub struct HqtstRate {
     /// Above 1e-4 of the path its whole error counts here, from the same second
     /// Hessian.
     ///
+    /// Noise also raises `ln k` on average, and the size of this counts here too. See
+    /// [`Self::log_rate_noise_shift`].
+    ///
     /// Of Hessians that the caller gives, only the noise can be told, and not even
     /// that when they are already symmetric. `None` where the fluctuations do not
     /// resolve it or the molecule has [`Self::free_motions`].
     pub log_rate_hessian_error: Option<f64>,
+    /// What [`Self::log_rate_over_reactant`] lost because noise in the Hessians
+    /// raises it on average. A soft vibration that the noise makes softer raises
+    /// `ln k` by more than one that it makes stiffer lowers it. This is of the second
+    /// order in the noise, which the Hessians show by what is not symmetric in them.
+    ///
+    /// Its size also counts in [`Self::log_rate_hessian_error`]. It is zero below
+    /// 1e-4, and where it is above 0.25 and above twice the standard deviation of
+    /// `ln k` by the noise. The noise is then too large to tell it, and only the
+    /// error holds it.
+    pub log_rate_noise_shift: f64,
     /// Log flux with the chosen gauge directions projected out. Free molecules
     /// require rigid-body factors and reactant normalization for an absolute rate.
     pub log_rate_over_reactant: f64,
@@ -693,9 +709,9 @@ struct Measured {
 /// symmetric, so this is the noise that the forces left in it.
 struct Uneven {
     matrices: Vec<Array2<f64>>,
-    /// The matrix that a replica takes, or the nearest one. One for each replica
-    /// or for each distinct one.
-    source: Vec<usize>,
+    /// The matrices that make the Hessian of a replica, each with its part. One
+    /// list for each replica or for each distinct one.
+    parts: Vec<Vec<(usize, f64)>>,
     /// The same of the Hessian over twice the step that corrects all of them.
     wide: Option<Wide>,
     /// `matrices`, or as large ones where a Hessian was made symmetric and its
@@ -807,31 +823,65 @@ impl Measured {
 
 impl Uneven {
     fn at_each(matrices: Vec<Array2<f64>>) -> Self {
-        let source = (0..matrices.len()).collect();
         Self {
+            parts: (0..matrices.len()).map(|own| vec![(own, 1.0)]).collect(),
             seen: matrices.clone(),
             matrices,
-            source,
             wide: None,
         }
     }
 
-    /// For places at `parameters`, from matrices at `knots`.
+    /// For places at `parameters`, where the Hessians are splines through those at
+    /// `knots`.
     #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
-    fn nearest(self, knots: &[f64], parameters: &[f64]) -> Self {
-        let near = |at: &f64| {
-            let far = |knot: &f64| (knot - at).abs();
-            let nearest = |a: &usize, b: &usize| far(&knots[*a]).total_cmp(&far(&knots[*b]));
-            (0..knots.len()).min_by(nearest).unwrap_or(0)
-        };
-        let source = parameters.iter().map(near).collect();
-        Self { source, ..self }
+    fn along(self, knots: &[f64], parameters: &[f64]) -> Self {
+        let mut parts = vec![Vec::with_capacity(knots.len()); parameters.len()];
+        for own in 0..knots.len() {
+            let mut values = vec![0.0; knots.len()];
+            values[own] = 1.0;
+            let spline = Spline::new(knots, &values);
+            for (parts, at) in parts.iter_mut().zip(parameters) {
+                parts.push((own, spline.value(*at)));
+            }
+        }
+        Self { parts, ..self }
     }
 
     fn scale(&mut self, by: f64) {
         let wide = self.wide.iter_mut().map(|wide| &mut wide.uneven);
         let all = self.matrices.iter_mut().chain(&mut self.seen).chain(wide);
         all.for_each(|matrix| *matrix *= by);
+    }
+
+    /// The measured Hessians in that of a replica, each with its part. The one over
+    /// twice the step comes after `matrices`.
+    fn parts_of(&self, bead: usize, count: usize) -> impl Iterator<Item = (usize, f64)> {
+        let own = if self.parts.len() == count {
+            bead
+        } else {
+            bead.min(count - bead)
+        };
+        let own = self.parts.get(own).into_iter().flatten().copied();
+        let wide = self.wide.as_ref();
+        own.chain(wide.into_iter().flat_map(|wide| {
+            let last = self.matrices.len();
+            [(wide.middle, wide.part), (last, -wide.part)]
+        }))
+    }
+
+    /// Half the variance of each entry of the measured Hessians.
+    fn powers(&self, matrices: &[Array2<f64>]) -> Vec<Array2<f64>> {
+        let wide = self.wide.iter().map(|wide| &wide.uneven);
+        let power = |uneven: &Array2<f64>| {
+            // The even part of the noise is as large as the uneven one, and the
+            // diagonal, which has none, twice that in the square.
+            let mut power = uneven * uneven;
+            let others = (uneven.nrows().max(2) - 1) as f64;
+            let diagonal = power.sum_axis(Axis(1)) / others;
+            power.diag_mut().assign(&diagonal);
+            power
+        };
+        matrices.iter().chain(wide).map(power).collect()
     }
 
     /// Standard deviation of `ln k` by the noise in the Hessians. `widths` are the
@@ -857,47 +907,265 @@ impl Uneven {
     }
 
     fn noise_of(&self, matrices: &[Array2<f64>], widths: &[Array2<f64>]) -> f64 {
-        let count = widths.len();
-        let source = |bead: usize| match self.source.get(bead) {
-            Some(source) if self.source.len() == count => *source,
-            _ => self.source[bead.min(count - bead)],
+        let powers = self.powers(matrices);
+        let mut carried: Vec<_> = powers.iter().map(|p| Array2::zeros(p.dim())).collect();
+        for (bead, width) in widths.iter().enumerate() {
+            for (source, part) in self.parts_of(bead, widths.len()) {
+                carried[source].scaled_add(part, width);
+            }
+        }
+        let square = |(power, width): (&Array2<f64>, &Array2<f64>)| (power * width * width).sum();
+        let whole: f64 = powers.iter().zip(&carried).map(square).sum();
+        (0.5 * whole).sqrt()
+    }
+
+    /// The mean of the change of `ln k` by the noise in the Hessians, to the second
+    /// order.
+    ///
+    /// Noise `E` with the mean zero turns `−½ ln|det A|` into this plus
+    /// `¼ ⟨tr(A⁻¹ E A⁻¹ E)⟩` on average. A soft vibration gains more where noise
+    /// softens it than it loses where noise makes it stiffer. The independent
+    /// entries of each measured Hessian leave a sum over the pairs of replicas that
+    /// share it. It comes with what noise does to the softest directions, which the
+    /// second order does not hold. `None` where the fluctuations are not resolved.
+    fn shift(&self, chain: &CyclicChain<'_>, widths: &[Array2<f64>]) -> Option<(f64, Vec<Soft>)> {
+        let (count, dof) = (widths.len(), widths.first()?.nrows());
+        let powers = self.powers(&self.matrices);
+        let sum = |of: &[Array2<f64>]| -> f64 {
+            let each = powers.iter().zip(of).map(|(power, of)| (power * of).sum());
+            each.sum()
         };
-        let dof = widths.first().map_or(0, Array2::nrows);
-        // The even part of the noise is as large as the uneven one, and the
-        // diagonal, which has none, twice that in the square.
-        let square = |uneven: &Array2<f64>, width: &Array2<f64>| {
-            let mut carried = 0.0;
-            for (row, uneven) in uneven.outer_iter().enumerate() {
-                let square = uneven.dot(&uneven);
-                carried += 2.0 * width[(row, row)].powi(2) * square / (dof.max(2) - 1) as f64;
-                for (column, value) in uneven.iter().enumerate().take(row) {
-                    carried += (2.0 * width[(row, column)] * value).powi(2);
+        // No block between two replicas is larger than those at the two.
+        let mut most: Vec<_> = powers.iter().map(|p| Array2::zeros(p.dim())).collect();
+        for (bead, width) in widths.iter().enumerate() {
+            let root = width.diag().mapv(|own: f64| own.abs().sqrt());
+            let own = Array2::from_shape_fn((dof, dof), |(i, j)| root[i] * root[j]);
+            for (source, part) in self.parts_of(bead, count) {
+                most[source].scaled_add(part.abs(), &own);
+            }
+        }
+        most.iter_mut()
+            .for_each(|most| most.mapv_inplace(|m: f64| m * m));
+        if 0.5 * sum(&most) < SMALL_SHIFT {
+            return Some((0.0, Vec::new()));
+        }
+        let (stiffnesses, directions) = softest(chain, count, dof)?;
+        let mut coupled = vec![0.0; stiffnesses.len()];
+        let mut pairs: Vec<_> = powers.iter().map(|p| Array2::zeros(p.dim())).collect();
+        let asked = (0..count).step_by(count.div_ceil(shift_solves(dof)));
+        let each = count as f64 / asked.len() as f64;
+        for there in asked {
+            let mut source = Array2::zeros((count * dof, dof));
+            source
+                .slice_mut(s![there * dof..(there + 1) * dof, ..])
+                .diag_mut()
+                .fill(1.0);
+            let column = chain.solve(source.view()).ok()?.values;
+            for (here, block) in column.axis_chunks_iter(Axis(0), dof).enumerate() {
+                let mut shared = self.parts_of(here, count).flat_map(|(own, part)| {
+                    let both = self
+                        .parts_of(there, count)
+                        .filter(move |(other, _)| *other == own);
+                    both.map(move |(_, other)| (own, part * other))
+                });
+                let Some(first) = shared.next() else {
+                    continue;
+                };
+                let square = Array2::from_shape_fn((dof, dof), |(i, j)| {
+                    block[(i, i)] * block[(j, j)] + block[(i, j)] * block[(j, i)]
+                });
+                for (source, part) in std::iter::once(first).chain(shared) {
+                    pairs[source].scaled_add(part * each, &square);
+                    let power = &powers[source];
+                    for (coupled, along) in coupled.iter_mut().zip(directions.columns()) {
+                        let at = |bead: usize| along.slice(s![bead * dof..(bead + 1) * dof]);
+                        let (own, other) = (at(here), at(there));
+                        let alike = power.dot(&(&own * &other)).dot(&block.diag());
+                        let across = (power * &block).dot(&own).dot(&other);
+                        *coupled += part * each * (alike + across);
+                    }
                 }
             }
-            carried
+        }
+        let between = |one: usize, other: usize| {
+            let (along, across) = (directions.column(one), directions.column(other));
+            let size = self.noise_between(&powers, along, across).powi(2);
+            size / (stiffnesses[one] * stiffnesses[other])
         };
-        let mut carried = 0.0;
-        // What every Hessian loses has the noise of the two at the middle.
-        let shared = self.wide.as_ref().map(|wide| {
-            let mut width = Array2::<f64>::zeros((dof, dof));
-            widths.iter().for_each(|own| width += own);
-            (wide, width * wide.part)
+        let soft = (0..stiffnesses.len()).map(|own| Soft {
+            noise: between(own, own).sqrt(),
+            // What two soft directions share counts once, in the softer one.
+            coupling: coupled[own] / stiffnesses[own]
+                - (0..=own).map(|other| between(own, other)).sum::<f64>(),
         });
-        if let Some((wide, width)) = &shared {
-            carried += square(&wide.uneven, width);
-        }
-        for (i, uneven) in matrices.iter().enumerate() {
-            let mut width = Array2::<f64>::zeros((dof, dof));
-            for bead in (0..count).filter(|bead| source(*bead) == i) {
-                width += &widths[bead];
-            }
-            if let Some((_, shared)) = shared.as_ref().filter(|(wide, _)| wide.middle == i) {
-                width += shared;
-            }
-            carried += square(uneven, &width);
-        }
-        0.5 * carried.sqrt()
+        let shift = 0.25 * sum(&pairs);
+        shift.is_finite().then(|| (shift, soft.collect()))
     }
+
+    /// Standard deviation of the stiffness of the ring between two unit vectors.
+    fn noise_between(
+        &self,
+        powers: &[Array2<f64>],
+        along: ArrayView1<'_, f64>,
+        across: ArrayView1<'_, f64>,
+    ) -> f64 {
+        let dof = powers[0].nrows();
+        let count = along.len() / dof;
+        let mut weights: Vec<_> = powers.iter().map(|p| Array2::zeros(p.dim())).collect();
+        for bead in 0..count {
+            let at = |i: usize, j: usize| along[bead * dof + i] * across[bead * dof + j];
+            let square = Array2::from_shape_fn((dof, dof), |(i, j)| at(i, j));
+            for (source, part) in self.parts_of(bead, count) {
+                weights[source].scaled_add(part, &square);
+            }
+        }
+        let whole: f64 = powers
+            .iter()
+            .zip(&weights)
+            .map(|(power, weight)| (power * weight * &(weight + &weight.t())).sum())
+            .sum();
+        whole.max(0.0).sqrt()
+    }
+}
+
+/// A direction of the ring with little stiffness, and what noise in the Hessians
+/// does to it.
+struct Soft {
+    /// Standard deviation of its stiffness over the size of it.
+    noise: f64,
+    /// What its coupling to all other directions takes from its stiffness on average,
+    /// over its stiffness.
+    coupling: f64,
+}
+
+impl Soft {
+    /// The change of `ln k` by the coupling, to the second order and as it is.
+    fn coupled(&self) -> (f64, f64) {
+        let share = 1.0 + self.coupling;
+        let whole = if share > 0.0 {
+            0.5 * rgsafemath_core::ln_certified(share)
+        } else {
+            -SOFTEST
+        };
+        (0.5 * self.coupling, whole.max(-SOFTEST))
+    }
+
+    /// The noise over the stiffness without the coupling.
+    fn bare_noise(&self) -> f64 {
+        let (_, whole) = self.coupled();
+        self.noise / rgsafemath_core::exp_certified(2.0 * whole)
+    }
+
+    /// Whether the noise can turn the direction down, at three standard deviations.
+    /// The direction can then have any stiffness above zero.
+    fn is_hidden(&self) -> bool {
+        self.bare_noise() > TURNING_NOISE
+    }
+
+    /// What the stiffness can change `ln k` by at two standard deviations. Noise that
+    /// makes a soft direction stiffer also makes it look better known, so this grows
+    /// faster than the noise.
+    fn error(&self) -> f64 {
+        let noise = self.bare_noise();
+        let change = |by: f64| 0.5 * rgsafemath_core::ln_certified(1.0 + by).abs();
+        let up = if self.is_hidden() {
+            SOFTEST
+        } else {
+            change(-2.0 * noise)
+        };
+        up.max(change(2.0 * noise))
+    }
+
+    /// The mean change of `ln k` by the noise along the direction alone. Where noise
+    /// can turn the direction down, the rates in which it does are missing from the
+    /// mean, and the rest has next to none.
+    fn own(&self) -> f64 {
+        if self.is_hidden() {
+            0.0
+        } else {
+            0.25 * self.bare_noise().powi(2)
+        }
+    }
+}
+
+/// What noise in the Hessians does to `ln k`, from its standard deviation to the
+/// first order, its shift to the second one and the softest directions: twice the
+/// standard deviation, and the shift.
+fn with_soft(deviation: f64, shift: f64, soft: &[Soft]) -> (f64, f64) {
+    let (mut square, mut mean) = ((2.0 * deviation).powi(2), shift);
+    for soft in soft {
+        let (linear, whole) = soft.coupled();
+        square -= soft.noise.powi(2);
+        mean += whole - linear + soft.own() - 0.25 * soft.noise.powi(2);
+    }
+    let soft: f64 = soft.iter().map(|soft| soft.error().powi(2)).sum();
+    ((square.max(0.0) + soft).sqrt(), mean)
+}
+
+/// Directions of the ring that count as [`Soft`]. Each soft vibration has one.
+const SOFT_DIRECTIONS: usize = 8;
+
+/// The stiffnesses of the softest directions of the ring, up or down, and the unit
+/// vectors along them. `None` where the fluctuations are not resolved.
+fn softest(chain: &CyclicChain<'_>, count: usize, dof: usize) -> Option<(Vec<f64>, Array2<f64>)> {
+    // A soft vibration moves all replicas alike.
+    let mut directions = Array2::zeros((count * dof, dof));
+    for ((row, column), value) in directions.indexed_iter_mut() {
+        if row % dof == column {
+            *value = 1.0 / (count as f64).sqrt();
+        }
+    }
+    let mut found = None;
+    for _ in 0..SOFT_ROUNDS {
+        let moved = chain.solve(directions.view()).ok()?.values;
+        let widths = directions.t().dot(&moved);
+        let (widths, mixed) = crate::exact_eigh((&(&widths + &widths.t()) / 2.0).view()).ok()?;
+        let mut order: Vec<_> = (0..widths.len()).filter(|i| widths[*i] != 0.0).collect();
+        order.sort_by(|a, b| widths[*b].abs().total_cmp(&widths[*a].abs()));
+        order.truncate(SOFT_DIRECTIONS);
+        let mixed = mixed.select(Axis(1), &order);
+        found = Some((
+            order.iter().map(|i| 1.0 / widths[*i]).collect(),
+            directions.dot(&mixed),
+        ));
+        let moved = moved.dot(&mixed);
+        let (squares, axes) = crate::exact_eigh(moved.t().dot(&moved).view()).ok()?;
+        let most = squares.iter().copied().fold(0.0, f64::max);
+        let kept: Vec<_> = (0..squares.len())
+            .filter(|i| squares[*i] > 1e-20 * most)
+            .collect();
+        let mut axes = axes.select(Axis(1), &kept);
+        for (mut axis, i) in axes.columns_mut().into_iter().zip(&kept) {
+            axis /= squares[*i].sqrt();
+        }
+        directions = moved.dot(&axes);
+    }
+    found
+}
+
+/// Inverse iterations for the softest directions.
+const SOFT_ROUNDS: usize = 8;
+
+/// What a direction which noise could turn down changes `ln k` by. A rate has one
+/// direction down, so this one is stiffer than nothing. Of all stiffnesses above zero
+/// that noise can take to the measured one, 98 in 100 are then above `exp(-2 * 1.3)`
+/// of it, whatever the noise. So this is no upper limit.
+const SOFTEST: f64 = 1.3;
+
+/// A shift of `ln k` by noise that is not worth its solutions.
+const SMALL_SHIFT: f64 = 1e-4;
+
+/// A shift of `ln k` by noise that the second order has right. It is a quarter of
+/// the sum of the squares by which noise changes the stiffness of each direction,
+/// so none of them changes its sign here. In a large molecule many small ones add
+/// up to more than the scatter.
+const SURE_SHIFT: f64 = 0.25;
+
+/// Replicas at which the shift of `ln k` by noise takes a column of the inverse
+/// operator. It changes slowly along the ring, so more would not tell more. Large
+/// molecules have more entries that tell the noise, and each column costs more.
+fn shift_solves(dof: usize) -> usize {
+    (3072 / dof).clamp(16, 64)
 }
 
 /// The default step of the Hessians over the Cartesian length of the path. Noise
@@ -1093,7 +1361,7 @@ fn relaxed<S: PointSurface>(
     if left.prefactor.is_none() {
         return Ok(Err("the surface does not tell the error of its rate".into()));
     }
-    let noise = left.noise.unwrap_or(0.0);
+    let noise = left.noise.unwrap_or(0.0) + left.shift.unwrap_or(0.0).abs();
     let replicas = path::Replicas {
         weighted: places,
         #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
@@ -1200,7 +1468,7 @@ fn hessians_along<S: PointSurface>(
     let knots: Vec<_> = asked.iter().map(|j| parameters[*j]).collect();
     Ok(Measured {
         hessians: interpolated_blocks(&found.hessians, &knots, &parameters, places.ncols(), 0.0)?,
-        uneven: found.uneven.nearest(&knots, &parameters),
+        uneven: found.uneven.along(&knots, &parameters),
         step: found.step,
     })
 }
@@ -1623,7 +1891,7 @@ fn interpolated_rate_on_supports<S: PointSurface>(
         uneven,
         step: found,
     } = measured;
-    let mut uneven = uneven.nearest(&support_knots, &replicas.parameter);
+    let mut uneven = uneven.along(&support_knots, &replicas.parameter);
     let blocks = interpolated_blocks(&hessians, &support_knots, &replicas.parameter, dof, kappa)?;
     let mut coordinates = Array2::zeros(replicas.weighted.dim());
     for (mut point, row) in coordinates.outer_iter_mut().zip(replicas.weighted.rows()) {
@@ -1786,6 +2054,10 @@ struct Left {
     noise: Option<f64>,
     /// The same with noise that only a shift of the molecule shows.
     noise_seen: Option<f64>,
+    /// How much the same noise raises `ln k` on average, where it can be told.
+    shift: Option<f64>,
+    /// Whether the noise hides the stiffness of a direction.
+    hidden: bool,
     /// What the error of their step can still change `ln k` by, where it can be told.
     step: Option<f64>,
     /// Whether the Hessians are uneven by their step and not by noise.
@@ -1794,11 +2066,24 @@ struct Left {
 
 impl Left {
     fn hessians(&self) -> Option<f64> {
-        self.noise.map(|noise| noise + self.step.unwrap_or(0.0))
+        let rest = self.shift.unwrap_or(0.0).abs() + self.step.unwrap_or(0.0);
+        self.noise.map(|noise| noise + rest)
+    }
+
+    /// The part of the shift that the rate loses. A large shift above the scatter
+    /// comes from a direction whose stiffness the noise hides, and the second order
+    /// says little about that.
+    fn taken(&self) -> f64 {
+        let small = |shift: &f64| {
+            self.noise
+                .is_some_and(|noise| shift.abs() <= noise.max(SURE_SHIFT))
+        };
+        self.shift.filter(small).unwrap_or(0.0)
     }
 
     fn is_whole(&self) -> bool {
-        self.prefactor.is_some() && self.noise.is_some() && self.step.is_some()
+        let parts = [self.prefactor, self.noise, self.shift, self.step];
+        parts.iter().all(Option::is_some) && !self.hidden
     }
 }
 
@@ -1817,8 +2102,10 @@ fn ring_left<S: PointSurface>(
         prefactor: None,
         noise: None,
         noise_seen: None,
+        shift: None,
         step: None,
         long_step: false,
+        hidden: false,
     };
     // Vibrations without a frequency take the ring anywhere.
     if free.count > 0 {
@@ -1830,8 +2117,15 @@ fn ring_left<S: PointSurface>(
     };
     let gauges_at = |beads: &Array2<f64>| flat_directions(beads, ring.masses, shape);
     left.prefactor = ring.change((&chain, &widths), gauges_at)?;
-    left.noise = Some(2.0 * uneven.noise(&widths)).filter(|noise| noise.is_finite());
+    let noise = uneven.noise(&widths);
+    left.noise = Some(2.0 * noise).filter(|noise| noise.is_finite());
     left.noise_seen = Some(2.0 * uneven.noise_seen(&widths)).filter(|noise| noise.is_finite());
+    if let Some((shift, soft)) = uneven.shift(&chain, &widths) {
+        let (noise, shift) = with_soft(noise, shift, &soft);
+        left.hidden = soft.iter().any(Soft::is_hidden);
+        left.noise = Some(noise).filter(|noise| noise.is_finite());
+        left.shift = Some(shift).filter(|shift| shift.is_finite());
+    }
     left.step = match second.on(ring.surface) {
         StepCheck::NotNeeded => Some(0.0),
         StepCheck::Excess(excess, long) => {
@@ -1948,7 +2242,8 @@ fn finish(
     } = spectrum;
     let bead_action = bead_action(beads, energies, period, path.hbar)?;
     let line_action = (2.0 * path.action + path.energy * period) / path.hbar;
-    let log_rate = log_rate(beads, period, path.hbar, log_abs_det, modes, bead_action)?;
+    let shift = left.as_ref().map_or(0.0, Left::taken);
+    let log_rate = log_rate(beads, period, path.hbar, log_abs_det, modes, bead_action)? - shift;
     let beta_n = period / (path.hbar * beads.nrows() as f64);
     let spring = spring_constant(period, path.hbar, beads.nrows())?;
     let lower_limit = left.as_ref().is_some_and(|left| !left.is_whole());
@@ -1974,6 +2269,7 @@ fn finish(
         log_rate_path_error,
         path_error_is_lower_limit: lower_limit && log_rate_path_error.is_some(),
         log_rate_hessian_error: from_hessians.filter(|_| log_rate_path_error.is_some()),
+        log_rate_noise_shift: shift,
         log_rate_over_reactant: log_rate,
         rate_over_reactant: if log_rate > rgsafemath_core::ln_certified(f64::MAX) {
             f64::INFINITY
@@ -2622,6 +2918,142 @@ fn projected_log_abs_det(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_shift_by_noise_is_the_second_order_of_the_determinant() {
+        let (count, dof) = (6, 3);
+        let kappa = 1.0;
+        let hessian = |bead: usize| {
+            let at = bead.min(count - bead) as f64;
+            ndarray::array![
+                [-0.3, 0.1, 0.0],
+                [0.1, 0.1 + 0.02 * at, -0.1],
+                [0.0, -0.1, 1.9]
+            ]
+        };
+        let hessians: Vec<_> = (0..count).map(hessian).collect();
+        let uneven = |i: usize| {
+            let at = 0.02 * (i as f64 + 1.0);
+            ndarray::array![[0.0, at, -0.03], [-at, 0.0, 0.05], [0.03, -0.05, 0.0]]
+        };
+        let own = Uneven::at_each((0..=count / 2).map(uneven).collect());
+        let knots = [0.0, 1.0, 2.5, 3.0];
+        let places: Vec<_> = (0..count).map(|b| b.min(count - b) as f64).collect();
+        let along = Uneven::at_each((0..4).map(uneven).collect()).along(&knots, &places);
+        let wide = |of: Uneven| Uneven {
+            wide: Some(Wide {
+                uneven: uneven(5),
+                middle: 2,
+                part: 1.0 / 3.0,
+            }),
+            ..of
+        };
+        let own_and_wide = wide(Uneven::at_each((0..=count / 2).map(uneven).collect()));
+        let along_and_wide =
+            wide(Uneven::at_each((0..4).map(uneven).collect()).along(&knots, &places));
+
+        let chain_links = links(&hessians);
+        let chain = CyclicChain::new(&chain_links, None, None).unwrap();
+        let widths = chain.inverse_diagonal_blocks().unwrap();
+        let blocks: Vec<_> = hessians
+            .iter()
+            .map(|h| h + 2.0 * Array2::eye(dof))
+            .collect();
+        let whole = dense_ring(&blocks, kappa);
+        let inverse = chain.solve(Array2::eye(count * dof).view()).unwrap().values;
+        assert!(
+            (whole.dot(&inverse) - Array2::<f64>::eye(count * dof))
+                .pow2()
+                .sum()
+                < 1e-20
+        );
+
+        let (all, directions) = crate::exact_eigh(inverse.view()).unwrap();
+        let mut order: Vec<_> = (0..all.len()).collect();
+        order.sort_by(|a, b| all[*b].abs().total_cmp(&all[*a].abs()));
+        let of = |place: usize| (all[order[place]], directions.column(order[place]));
+
+        for noise in [own, along, own_and_wide, along_and_wide] {
+            // One entry of one measured Hessian after the other.
+            let (mut mean, mut square, mut shared) = (0.0, 0.0, 0.0);
+            let (mut own, mut coupled) = ([0.0; 2], [0.0; 2]);
+            for (source, power) in noise.powers(&noise.matrices).iter().enumerate() {
+                for i in 0..dof {
+                    for j in 0..=i {
+                        let mut entry = Array2::<f64>::zeros(whole.dim());
+                        for bead in 0..count {
+                            for (_, part) in noise.parts_of(bead, count).filter(|p| p.0 == source) {
+                                entry[(bead * dof + i, bead * dof + j)] += part;
+                                if i != j {
+                                    entry[(bead * dof + j, bead * dof + i)] += part;
+                                }
+                            }
+                        }
+                        let variance = power[(i, j)] * if i == j { 2.0 } else { 1.0 };
+                        let once = inverse.dot(&entry);
+                        mean += 0.25 * variance * once.dot(&once).diag().sum();
+                        square += 0.25 * variance * once.diag().sum().powi(2);
+                        let [(width, softest), (next, second)] = [of(0), of(1)];
+                        for (place, (width, along)) in [of(0), of(1)].into_iter().enumerate() {
+                            let force = entry.dot(&along);
+                            own[place] += variance * (force.dot(&along) * width).powi(2);
+                            coupled[place] += variance * width * force.dot(&inverse.dot(&force));
+                        }
+                        shared +=
+                            variance * width * next * entry.dot(&softest).dot(&second).powi(2);
+                    }
+                }
+            }
+            let (shift, soft) = noise.shift(&chain, &widths).unwrap();
+            assert!((shift - mean).abs() < 1e-12, "{shift} {mean}");
+            assert!((noise.noise(&widths) - square.sqrt()).abs() < 1e-12);
+            for (soft, own) in soft.iter().zip(own) {
+                assert!((soft.noise - own.sqrt()).abs() < 1e-5);
+            }
+            // The second direction leaves what it shares with the first to that.
+            assert!((soft[0].coupling - (coupled[0] - own[0])).abs() < 1e-5);
+            assert!((soft[1].coupling - (coupled[1] - own[1] - shared)).abs() < 1e-5);
+            assert!(shared.abs() > 1e-4, "{shared}");
+        }
+        let mut faint = Uneven::at_each((0..=count / 2).map(uneven).collect());
+        faint.scale(1e-3);
+        assert_eq!(faint.shift(&chain, &widths).unwrap().0, 0.0);
+    }
+
+    #[test]
+    fn a_direction_that_noise_can_turn_down_has_no_stiffness_of_its_own() {
+        let of = |noise: f64| Soft {
+            noise,
+            coupling: 0.0,
+        };
+        let (seen, hidden) = (of(0.3), of(0.35));
+        assert!(!seen.is_hidden() && hidden.is_hidden());
+        assert!(seen.error() < 0.5 && hidden.error() == SOFTEST);
+        assert!(seen.own() > 0.02 && hidden.own() == 0.0);
+        // A stiffness far below the noise can also be far above the measured one.
+        assert!(of(20.0).error() > SOFTEST);
+    }
+
+    #[test]
+    fn a_shift_that_hides_no_direction_is_always_taken_out() {
+        let taken = |shift: f64, noise: f64| {
+            Left {
+                response: 0.0,
+                prefactor: None,
+                noise: Some(noise),
+                noise_seen: None,
+                shift: Some(shift),
+                step: None,
+                long_step: false,
+                hidden: false,
+            }
+            .taken()
+        };
+        // Many small changes in a large molecule, and one large one.
+        assert_eq!(taken(0.2, 0.1), 0.2);
+        assert_eq!(taken(0.9, 1.0), 0.9);
+        assert_eq!(taken(0.9, 0.8), 0.0);
+    }
 
     #[test]
     fn cyclic_schur_complements_match_the_signed_dense_projection() {

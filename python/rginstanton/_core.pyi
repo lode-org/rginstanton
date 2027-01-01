@@ -95,13 +95,19 @@ class LinebResult:
     @property
     def path_error_is_lower_limit(self) -> bool:
         """
-        Whether log_rate_path_error leaves something out, because the change of the prefactor or the error of the image_hessian_step could not be told, as where the surface fails beside the path.
+        Whether log_rate_path_error leaves something out, because the change of the prefactor or the error of the image_hessian_step could not be told, as where the surface fails beside the path, or because noise in the Hessians hides how stiff a direction of the ring is.
         """
 
     @property
     def log_rate_hessian_error(self) -> float | None:
         """
-        The part of log_rate_path_error that comes from the Hessians, by noise in the forces and by the image_hessian_step. For the default step it holds the size of what was taken out. More steps of the band don't help against it. Of Hessians that the caller gives, only the noise can be told, and not that either when they are already symmetric. None where it can't be told.
+        The part of log_rate_path_error that comes from the Hessians, by noise in the forces and by the image_hessian_step. For the default step it holds the size of what was taken out. More steps of the band don't help against it. Where noise could turn a direction of the ring down, this direction counts 1.3 or more. Of Hessians that the caller gives, only the noise can be told, and not that either when they are already symmetric. None where it can't be told.
+        """
+
+    @property
+    def log_rate_noise_shift(self) -> float | None:
+        """
+        What log_rate_over_reactant lost because noise in the Hessians raises it on average. A soft vibration that the noise makes softer raises ln k by more than one that it makes stiffer lowers it. Its size also counts in log_rate_hessian_error. 0 below 1e-4, and where the noise is too large to tell it, so that only the error holds it. None without a rate.
         """
 
     @property

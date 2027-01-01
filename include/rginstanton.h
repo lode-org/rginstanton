@@ -469,20 +469,29 @@ double rginstanton_lineb_log_rate_path_error(void);
 /** The part of that estimate that comes from the Hessians: noise in the forces,
  * and a step of the differences that is too long. More steps of the band do not
  * help against it. The noise is twice its standard deviation, from how far the
- * Hessians are from symmetric. The error of the default step is taken out of the
- * rate, and the size of this change counts here where it is above the noise. For a
- * given image_hessian_step above 1e-4 of the length of the path, the Hessian in
- * the middle of the path is measured once more over twice the step, which
- * rate_calls counts. Of Hessians that the caller gives only the
- * noise can be told, and not that either when they are already symmetric. NaN
- * where it can't be told. */
+ * Hessians are from symmetric, and the size of the shift below. Where noise could
+ * turn a direction of the ring down, this direction counts 1.3 or more, and
+ * rginstanton_lineb_path_error_is_lower_limit() is 1. The error of the
+ * default step is taken out of the rate, and the size of this change counts here
+ * where it is above the noise. For a given image_hessian_step above 1e-4 of the
+ * length of the path, the Hessian in the middle of the path is measured once more
+ * over twice the step, which rate_calls counts. Of Hessians that the caller gives
+ * only the noise can be told, and not that either when they are already symmetric.
+ * NaN where it can't be told. */
 #define RGINSTANTON_HAS_LINEB_LOG_RATE_HESSIAN_ERROR 1
 double rginstanton_lineb_log_rate_hessian_error(void);
+
+/** What log_rate_over_reactant of the last LI-NEB call of this thread lost because
+ * noise in the Hessians raises it on average, to the second order in the noise.
+ * Its size also counts in that estimate. 0 below 1e-4, and where the noise is
+ * too large to tell it: only the estimate holds it there. NaN without a rate. */
+#define RGINSTANTON_HAS_LINEB_LOG_RATE_NOISE_SHIFT 1
+double rginstanton_lineb_log_rate_noise_shift(void);
 
 /** 1 when that estimate is only a lower limit, and 0 otherwise. It then leaves
  * out the change of the prefactor or the error of the image_hessian_step,
  * because the surface fails beside the path or the fluctuations do not resolve
- * them. */
+ * them, or noise in the Hessians hides how stiff a direction of the ring is. */
 #define RGINSTANTON_HAS_LINEB_PATH_ERROR_IS_LOWER_LIMIT 1
 int32_t rginstanton_lineb_path_error_is_lower_limit(void);
 

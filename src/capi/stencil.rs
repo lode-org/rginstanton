@@ -10,6 +10,7 @@ thread_local! {
     static FREE_MOTIONS: Cell<i32> = const { Cell::new(0) };
     static LOG_RATE_PATH_ERROR: Cell<f64> = const { Cell::new(f64::NAN) };
     static LOG_RATE_HESSIAN_ERROR: Cell<f64> = const { Cell::new(f64::NAN) };
+    static LOG_RATE_NOISE_SHIFT: Cell<f64> = const { Cell::new(f64::NAN) };
     static RING_RELAXED: Cell<i32> = const { Cell::new(0) };
     static RING_KEPT: RefCell<CString> = RefCell::new(c_string(""));
     static FREE_MOTION_NAMES: RefCell<CString> = RefCell::new(c_string(""));
@@ -47,6 +48,7 @@ pub(super) fn set_rate_checks(rate: Option<&HqtstRate>) {
     LOG_RATE_PATH_ERROR.set(path_error.unwrap_or(f64::NAN));
     let hessian_error = rate.and_then(|rate| rate.log_rate_hessian_error);
     LOG_RATE_HESSIAN_ERROR.set(hessian_error.unwrap_or(f64::NAN));
+    LOG_RATE_NOISE_SHIFT.set(rate.map_or(f64::NAN, |rate| rate.log_rate_noise_shift));
     PATH_ERROR_IS_LOWER_LIMIT.set(rate.is_some_and(|rate| rate.path_error_is_lower_limit));
     let (relaxed, kept) = match rate.and_then(|rate| rate.relaxation.as_ref()) {
         None => (0, ""),
@@ -98,6 +100,14 @@ pub extern "C" fn rginstanton_lineb_log_rate_path_error() -> f64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn rginstanton_lineb_log_rate_hessian_error() -> f64 {
     LOG_RATE_HESSIAN_ERROR.get()
+}
+
+/// What the log rate of the last LI-NEB call of this thread lost because noise in
+/// the Hessians raises it on average. NaN without a rate: see
+/// [`crate::HqtstRate::log_rate_noise_shift`].
+#[unsafe(no_mangle)]
+pub extern "C" fn rginstanton_lineb_log_rate_noise_shift() -> f64 {
+    LOG_RATE_NOISE_SHIFT.get()
 }
 
 /// 1 when that estimate leaves something out, because the change of the prefactor

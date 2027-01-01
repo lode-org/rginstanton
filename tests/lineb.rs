@@ -3003,7 +3003,12 @@ fn a_rate_tells_what_noise_in_its_hessians_does_to_it() {
         hqtst_rate_from_image_hessians(&quiet, &band, 32, hessians).unwrap()
     };
     let (raw, even) = (given(&raw), given(&even));
-    assert_eq!(raw.log_rate_over_reactant, even.log_rate_over_reactant);
+    // Only the raw ones show the noise, which then is taken out on average.
+    let shift = raw.log_rate_noise_shift;
+    let whole = raw.log_rate_over_reactant + shift;
+    assert!((whole - even.log_rate_over_reactant).abs() < 1e-12 * whole.abs());
+    assert!(shift >= 0.0 && shift < raw.log_rate_hessian_error.unwrap());
+    assert_eq!(even.log_rate_noise_shift, 0.0);
     assert!(raw.log_rate_hessian_error.unwrap() > 0.01, "{raw:?}");
     assert_eq!(even.log_rate_hessian_error, Some(0.0));
 }
@@ -3124,9 +3129,9 @@ fn the_default_step_of_the_hessians_stands_noise_in_the_forces() {
 
     // Noise makes the rates of the band and of the ring uncertain alike, so it is no
     // reason to keep that of the band.
-    let ours = relaxed(&NoisyBend::new(1e-6, f64::INFINITY, 1), Some(3e-5));
+    let ours = relaxed(&NoisyBend::new(1e-6, f64::INFINITY, 24), Some(3e-5));
     assert!(relaxation(&ours), "{ours:?}");
-    assert!(ours.log_rate_hessian_error.unwrap() > 0.2);
+    assert!(ours.log_rate_hessian_error.unwrap() > 0.3);
     let off = (ours.log_rate_over_reactant - exact.log_rate_over_reactant).abs();
     assert!(off < 0.05, "{off}");
 }

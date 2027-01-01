@@ -384,6 +384,8 @@ int main(void) {
     if (!(from_hessians > 0.) || !(from_hessians < 1e-2) ||
         !(rginstanton_lineb_log_rate_path_error() >= from_hessians))
       return fail("error of a long Hessian step", RGINSTANTON_SOLVER);
+    if (rginstanton_lineb_log_rate_noise_shift() != 0.)
+      return fail("shift of a rate without noise", RGINSTANTON_SOLVER);
     if (!observed) plain_result = result;
     else if (result.log_rate_over_reactant != plain_result.log_rate_over_reactant)
       return fail("observed interpolated rate differs", RGINSTANTON_SOLVER);

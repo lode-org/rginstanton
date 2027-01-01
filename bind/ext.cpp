@@ -161,6 +161,7 @@ struct LinebResultPy {
   std::optional<double> energy_noise;
   std::optional<double> log_rate_path_error;
   std::optional<double> log_rate_hessian_error;
+  std::optional<double> log_rate_noise_shift;
   bool path_error_is_lower_limit = false;
   std::optional<bool> ring_relaxed;
   std::string ring_kept_reason;
@@ -227,7 +228,9 @@ enum class HessianSource { measured, given, relaxed };
 
 /** What the last call did with its ring: nothing, relaxed it, or kept that of
  * the band for a reason. */
-void read_relaxation(LinebResultPy &out) {
+void read_rate_details(LinebResultPy &out) {
+  const double shift = rginstanton_lineb_log_rate_noise_shift();
+  if (!std::isnan(shift)) out.log_rate_noise_shift = shift;
   const int32_t relaxed = rginstanton_lineb_ring_relaxed();
   if (relaxed != 0) out.ring_relaxed = relaxed > 0;
   out.ring_kept_reason = rginstanton_lineb_ring_kept_reason();
@@ -252,7 +255,8 @@ std::string path_warning(const LinebResultPy &out, double error, HessianSource s
   if (!(error > 0.5)) return kept ? reason + ": log_rate_over_reactant is that of the band" : std::string();
   char size[32];
   std::snprintf(size, sizeof size, "%.2g", error);
-  const std::string off = std::string("log_rate_over_reactant is off by about ") + size;
+  const std::string off = std::string("log_rate_over_reactant is off by about ") + size +
+                          (out.path_error_is_lower_limit ? " or more" : "");
   if (out.log_rate_hessian_error.value_or(0.0) > 0.5 * error)
     return off + " because " + hessian_remedy(source) + (kept ? ". " + reason : std::string());
   if (out.ring_relaxed && *out.ring_relaxed)
@@ -448,7 +452,7 @@ LinebResultPy lineb_solve_python(nb::callable fn, Matrix positions, Vector atom_
   if (!std::isnan(path_error)) out.log_rate_path_error = path_error;
   if (!std::isnan(hessian_error)) out.log_rate_hessian_error = hessian_error;
   out.path_error_is_lower_limit = lower_limit;
-  read_relaxation(out);
+  read_rate_details(out);
   warn(free_motions);
   warn(path_warning(out, path_error, HessianSource::measured));
   return out;
@@ -555,7 +559,7 @@ LinebResultPy lineb_rate_from_hessians_python(
   if (!std::isnan(path_error)) out.log_rate_path_error = path_error;
   if (!std::isnan(hessian_error)) out.log_rate_hessian_error = hessian_error;
   out.path_error_is_lower_limit = lower_limit;
-  read_relaxation(out);
+  read_rate_details(out);
   warn(free_motions);
   // A relaxed ring has Hessians of its own in place of those given.
   const bool relaxed = out.ring_relaxed.value_or(false);
@@ -636,9 +640,11 @@ NB_MODULE(_core, m) {
       .def_ro("log_rate_path_error", &LinebResultPy::log_rate_path_error,
               "Estimate of how far log_rate_over_reactant is off because the band is not the orbit of its temperature or its Hessians have an error. Above 0.5 it gives a RuntimeWarning. It holds the change of the action and of the prefactor when the ring takes one step to the orbit, and log_rate_hessian_error. A small value and no warning do not prove the rate right, because one step may not reach the orbit. None without a rate or where it can't be told.")
       .def_ro("path_error_is_lower_limit", &LinebResultPy::path_error_is_lower_limit,
-              "Whether log_rate_path_error leaves something out, because the change of the prefactor or the error of the image_hessian_step could not be told, as where the surface fails beside the path.")
+              "Whether log_rate_path_error leaves something out, because the change of the prefactor or the error of the image_hessian_step could not be told, as where the surface fails beside the path, or because noise in the Hessians hides how stiff a direction of the ring is.")
       .def_ro("log_rate_hessian_error", &LinebResultPy::log_rate_hessian_error,
-              "The part of log_rate_path_error that comes from the Hessians, by noise in the forces and by the image_hessian_step. For the default step it holds the size of what was taken out. More steps of the band don't help against it. Of Hessians that the caller gives, only the noise can be told, and not that either when they are already symmetric. None where it can't be told.")
+              "The part of log_rate_path_error that comes from the Hessians, by noise in the forces and by the image_hessian_step. For the default step it holds the size of what was taken out. More steps of the band don't help against it. Where noise could turn a direction of the ring down, this direction counts 1.3 or more. Of Hessians that the caller gives, only the noise can be told, and not that either when they are already symmetric. None where it can't be told.")
+      .def_ro("log_rate_noise_shift", &LinebResultPy::log_rate_noise_shift,
+              "What log_rate_over_reactant lost because noise in the Hessians raises it on average. A soft vibration that the noise makes softer raises ln k by more than one that it makes stiffer lowers it. Its size also counts in log_rate_hessian_error. 0 below 1e-4, and where the noise is too large to tell it, so that only the error holds it. None without a rate.")
       .def_ro("ring_relaxed", &LinebResultPy::ring_relaxed,
               "Whether the rate is that of the relaxed ring (True) or that of the band because the ring did not relax (False). None without relax_ring=True or without a rate.")
       .def_ro("ring_kept_reason", &LinebResultPy::ring_kept_reason,

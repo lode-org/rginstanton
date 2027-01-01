@@ -508,6 +508,31 @@ def test_noise_that_turns_more_than_one_direction_down_stops_the_rate() -> None:
         rate(300.0)
 
 
+def test_noise_in_the_hessians_does_not_raise_the_rate_on_average() -> None:
+    surface, seed, masses, energy = ammonia()
+    units = {"hbar": 0.0646541, "boltzmann": 8.617333e-5, "molecular": True, "batch_surface": True}
+    band = lineb_solve(surface, seed, masses, energy, 1e-3, 1e-3, beads=0, max_steps=3000, **units).positions
+    shifts = 1e-3 * np.eye(12)
+    exact = np.stack([(surface(x + shifts)[1] - surface(x - shifts)[1]) / 2e-3 for x in band])
+    draw = np.random.default_rng(11)
+
+    def rate(noise: float) -> LinebResult:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            hessians = exact + noise * draw.normal(size=exact.shape)
+            return lineb_rate_from_hessians(surface, band, masses, energy, 32, hessians, **units)
+
+    right = rate(0.0)
+    assert right.log_rate_noise_shift == 0
+    rates = [rate(0.6) for _ in range(60)]
+    off = np.array([r.log_rate_over_reactant for r in rates]) - right.log_rate_over_reactant
+    taken = np.array([r.log_rate_noise_shift for r in rates])
+    assert np.mean(off + taken) > 0.12
+    assert abs(np.mean(off)) < 0.08
+    assert all(abs(o) < r.log_rate_hessian_error for o, r in zip(off, rates, strict=True))
+    assert all(t < r.log_rate_hessian_error for t, r in zip(taken, rates, strict=True))
+
+
 def test_a_ring_without_one_direction_down_has_no_rate() -> None:
     def surface(x: np.ndarray, *, across: float) -> tuple[np.ndarray, np.ndarray]:
         height = np.cosh(x[:, 0]) ** -2
