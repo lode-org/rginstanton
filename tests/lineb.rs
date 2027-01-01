@@ -3121,6 +3121,14 @@ fn the_default_step_of_the_hessians_stands_noise_in_the_forces() {
     assert!(relaxation(&exact) && relaxation(&ours), "{ours:?}");
     let off = (ours.log_rate_over_reactant - exact.log_rate_over_reactant).abs();
     assert!(off < 0.01 && off < ours.log_rate_hessian_error.unwrap());
+
+    // Noise makes the rates of the band and of the ring uncertain alike, so it is no
+    // reason to keep that of the band.
+    let ours = relaxed(&NoisyBend::new(1e-6, f64::INFINITY, 1), Some(3e-5));
+    assert!(relaxation(&ours), "{ours:?}");
+    assert!(ours.log_rate_hessian_error.unwrap() > 0.2);
+    let off = (ours.log_rate_over_reactant - exact.log_rate_over_reactant).abs();
+    assert!(off < 0.05, "{off}");
 }
 
 /// The three rates that relax their ring, each beside the one that does not.

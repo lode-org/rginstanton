@@ -1094,7 +1094,6 @@ fn relaxed<S: PointSurface>(
         return Ok(Err("the surface does not tell the error of its rate".into()));
     }
     let noise = left.noise.unwrap_or(0.0);
-    let step = left.step.unwrap_or(0.0);
     let replicas = path::Replicas {
         weighted: places,
         #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
@@ -1115,11 +1114,12 @@ fn relaxed<S: PointSurface>(
             motions: 0,
         },
     )?;
-    let from_hessians = band.log_rate_hessian_error.unwrap_or(0.0);
-    let before = band
-        .log_rate_path_error
-        .map_or(f64::INFINITY, |error| error - from_hessians);
-    match rate.log_rate_path_error.map(|error| error - step) {
+    // The band has the same noise and step in its error.
+    let before = match band.negative_modes {
+        1 => band.log_rate_path_error.unwrap_or(f64::INFINITY),
+        _ => f64::INFINITY,
+    };
+    match rate.log_rate_path_error {
         None => return Ok(Err("the error of its rate is not resolved".into())),
         Some(error) if error > before.max(SMALL_ERROR) => {
             return Ok(Err(format!(
