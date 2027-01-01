@@ -48,7 +48,7 @@ problem at a fixed energy, where ring-polymer instanton codes such as i-PI and
 DL-FIND fix the temperature. That choice changes what a calculation costs and
 what it returns.
 
-In short: on the ammonia borane benchmark below, rginstanton reached the
+On the ammonia borane benchmark below, rginstanton reached the
 bead-converged i-PI rate to about one per cent from a single search, with no
 bead ladder and no extrapolation. A 240-bead rate cost fewer gradients in all
 than the i-PI ring Hessian alone at that bead count. It also returns the action,

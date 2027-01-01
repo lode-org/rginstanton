@@ -1,7 +1,7 @@
 #+TITLE: Theory and comparison with ring-polymer instantons
 #+OPTIONS: toc:nil num:nil
 
-This page explains what rginstanton solves, how the fixed-energy formulation relates to the fixed-temperature ring-polymer instanton used by i-PI and DL-FIND, and what that difference buys in practice. It starts with a picture of the path search, then outlines the derivation from the tunnelling action to the rate, works one example by hand, and ends with a measured comparison on a molecular reaction.
+This page explains what rginstanton solves, how the fixed-energy formulation relates to the fixed-temperature ring-polymer instanton used by i-PI and DL-FIND, and what that difference changes in practice. It starts with a picture of the path search, then outlines the derivation from the tunnelling action to the rate, works one example by hand, and ends with a measured comparison on a molecular reaction.
 
 * What the path search finds
 Pick an energy =E= below the top of the barrier. On each side of the barrier the points where the potential equals =E= form a contour, =V = E=. Classically the system stops there and turns back, so these points are the turning points. Between the two sides lies the barrier region =V > E=, and a quantum particle tunnels through that region.
@@ -51,14 +51,14 @@ The steps from the path to the rate follow the microcanonical instanton theory o
 3. The exponent =-2 W(E) / hbar - beta E= is stationary where =-2 dW/dE = beta hbar=. The full period is =tau = -2 dW/dE=, so that stationarity condition is =tau(E) = beta hbar=. The energy that dominates the integral at temperature =T= is the one whose orbit has period =hbar / (k_B T)=. That orbit is the instanton.
 4. At that energy the exponent equals =-S(tau) / hbar=, the Euclidean action of the orbit, by the Legendre transform above. A second-order expansion about the orbit supplies the primed product over =lambda_k= in the rate formula above. Evaluated on the =P= replicas, the harmonic quantum transition-state rate is the displayed flux above: =Lambda_N^{-1}=, =(beta_N hbar)^{-1}=, =sqrt(B_N)=, the primed product and =exp(-beta_N U)=. The library returns the logarithm of that flux under the mass conditions above @@rst::cite:`richardson2018perspective`@@.
 
-The path search supplies steps 1 and 3 at once, because one converged path gives both =W(E)= and =tau(E)=. rginstanton then evaluates step 4 on the ring built from that path.
+One converged path supplies steps 1 and 3 at once, giving both =W(E)= and =tau(E)=. rginstanton then evaluates step 4 on the ring built from that path.
 
 * Two ways to build the ring Hessian
 The determinant needs second derivatives at every replica. rginstanton offers two routes, and both report their gradient counts.
 
 - The direct rate applies the ring-polymer Hessian =H_P= block by block from Hessian-vector products at the =P/2 + 1= symmetry-distinct replicas. With central differences this costs =(P/2 + 1)(1 + 2 D)= gradients.
 - The interpolated rate measures one Cartesian Hessian at each of the =n= converged images, interpolates the blocks onto the replicas along the path, and evaluates one energy and gradient per replica. This is the image-Hessian approximation of section II.D of Ásgeirsson et al. It costs =2 n D + P= gradients.
-- For free molecules, off-stationary Ward rigid-column completion (=ward_cartesian_hessian= and =hqtst_rate_ward_interpolated_hessian_supports=) determines the =r= rigid columns directly from the base gradient ($W U = B Z \Sigma^{-1}$) and evaluates finite differences along only the =D - r= internal directions, lowering each support Hessian from =2 D= to =2 (D - r)= displaced gradients without discarding rotational gradient coupling.
+- For isolated molecules, off-stationary Ward rigid-column completion (=ward_cartesian_hessian= and =hqtst_rate_ward_interpolated_hessian_supports=) determines the =r= rigid columns directly from the base gradient ($W U = B Z \Sigma^{-1}$) and evaluates finite differences along only the =D - r= internal directions, lowering each support Hessian from =2 D= to =2 (D - r)= displaced gradients without discarding rotational gradient coupling.
 
 The second count grows with the number of images, not with =D= times the number of beads. Raising =P= to approach the continuum limit adds one gradient per bead. For ammonia borane (=D = 24=) with ten images and 240 beads, the interpolated rate costs 720 gradients, where the direct central-difference ring Hessian at the same bead count would cost =(240/2 + 1)(1 + 2 x 24) = 5,929=. The i-PI count used in the cost figure below, =(P/2)(1 + 2 D) = 5,880=, has one fewer replica.
 
@@ -102,7 +102,7 @@ The measured costs below set the trade-off. LI-NEB spends more gradients on the 
 
 * Units and conventions
 - Coordinates are mass weighted, =q = M^{1/2} x=, and =s= is arc length in =q=. =W= then has units of action, and only =W / hbar= enters the probability.
-- Energies, lengths and masses are those of the surface. rginstanton prescribes no unit system. =LinebConfig::hbar= and =LinebConfig::boltzmann= carry the constants in those units and default to one, so the default temperature is in the surface's reduced units. The [[https://eondocs.org/user_guide/lineb][eOn LI-NEB job]] sets them for eV, Angstrom and amu and reports kelvin.
+- Energies, lengths and masses are those of the surface. rginstanton prescribes no unit system. =LinebConfig::hbar= and =LinebConfig::boltzmann= carry the constants in those units and default to one, so the default temperature is in the surface's reduced units. The [[https://eondocs.org/user_guide/lineb][eOn LI-NEB job]] sets them for eV, Å and amu and reports kelvin.
 - The fixed energy =E= is on the same scale as =V=, so a constant shift of the surface shifts =E= with it.
 - =tau= is the full imaginary-time period of the orbit, =tau / 2= the time of one crossing, and =T = hbar / (k_B tau)=.
 - =log_rate_over_reactant= is a natural logarithm. The [[file:lineb.org][LI-NEB tutorial]] gives its normalization against the reactant partition function.

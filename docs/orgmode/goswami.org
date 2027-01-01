@@ -20,7 +20,7 @@ module =rules= of =gauss-jacobi-quad= in every build, and the feature
 =gjp-native= has no effect.
 ~goswami_factor~ and ~goswami_factor_two_moment~ form the
 dimensionless shape invariants =eta_shape= and =eta2_shape= to construct the
-uniform Kemble–Dunham transmission =P(E) = 1 / (1 + exp(sigma_eff(E)))= and
+uniform Kemble-Dunham transmission =P(E) = 1 / (1 + exp(sigma_eff(E)))= and
 regularized endpoint tails (~deep_tunnelling_endpoint_tail~).
 
 * The anharmonic weight next to the barrier top
@@ -69,7 +69,7 @@ For thermal rates across crossover and deep-tunnelling temperatures,
 directly to ~rgmin::laplace_quad::integrate_laplace_1d~, automatically placing a
 Split-Laplace interior seam at the barrier top $V_\ddagger$ and reporting
 three-tier diagnostics (Split-Laplace refinement gap, Student-$t$ PSIS tail
-shape $\hat{k}$, Kish ESS, and Neal doubling slice MCMC + Meng–Wong bridge
+shape $\hat{k}$, Kish ESS, and Neal doubling slice MCMC + Meng-Wong bridge
 sampling RRMSE).
 
 To eliminate deep-tunnelling cumulant overshoot of static second-order WKB on

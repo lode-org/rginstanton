@@ -22,7 +22,7 @@ The extraction source is the registry archive `rgsaddle-0.8.0.crate`, SHA-256 `7
 The [release guide](https://github.com/stackhands/.github/blob/main/RELEASING.md) that all sister projects share describes how a version is prepared and tagged. Pushing the tag runs the workflow `release`:
 
 - It checks that the tag names the version in `Cargo.toml`, `pyproject.toml` and `CITATION.cff`.
-- It builds the source distribution, builds the wheels from it, and tests each of them. It uploads them to PyPI from the environment `pypi` and fails unless PyPI has every file with the digest of this run.
+- It packages the source distribution, compiles the wheels from it, and tests each of them. It uploads them to PyPI from the environment `pypi` and fails unless PyPI has every file with the digest of this run.
 - It uploads the crate to crates.io from the environment `crates-io`, without waiting for the wheels, and compares the digest in the same way.
 - It publishes the tag on GitHub with the distributions, a bill of materials, checksums and signed statements about where they come from.
 

@@ -78,7 +78,7 @@ moves:
 
 =bound_kernel= never needs $A$ itself. It takes an orthonormal basis $Q$ that
 contains $C$, the products $A Q$, and a lower bound of the spectrum of $A$. The
-last one has to come from you, because no product with $A$ can prove it.
+caller supplies that lower bound; no matrix-vector product with $A$ determines it.
 
 On a complete basis the kernel is exact. On a smaller one it lies between two
 bounds: the difference from either bound is a matrix whose eigenvalues all have

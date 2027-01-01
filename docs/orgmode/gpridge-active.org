@@ -6,7 +6,7 @@ costs dominate a fixed-energy instanton rate: relaxing the path images to native
 stationarity and building the Cartesian Hessians used in the fluctuation
 determinant. =rginstanton= addresses both through two composable interfaces:
 
-1. Multi-pass active learning over =TheochemUI/gpridge= (C ABI =1.12=–=1.27=) in
+1. Multi-pass active learning over =TheochemUI/gpridge= (C ABI =1.12= to =1.27=) in
    =LinebSession::propose_gpridge= / =propose_gpridge_with_prior=, which drives
    the LI-NEB optimizer on a Gaussian-process surrogate and verifies every
    proposed band directly against the physical potential.
@@ -44,7 +44,7 @@ strict acquire-fit-propose-verify loop:
 - *Optional quadratic prior.* Rust callers can pass a =QuadraticPrior= (for
   example, a harmonic expansion around a saddle or well) so the GP learns only
   the anharmonic residual.
-- *Physical gate and held short-circuit.* A proposed band is accepted only
+- *Physical verification and held short-circuit.* A proposed band is accepted only
   after exact physical evaluation shows improved endpoint and perpendicular
   residuals. If the verified band already satisfies both =opt_tol= and
   =perp_tol=, =LinebSession::run= short-circuits with zero extra physical steps.
@@ -97,10 +97,10 @@ print(result.action, result.surface_calls["optimization"], result.search_counts)
 
 On the 3D coupled Eckart benchmark in [[file:../../examples/gpridge_active_lineb.py][examples/gpridge_active_lineb.py]] across
 five target energies ($E / V^\ddagger \in [0.20, 0.60]$), physical FIRE2 needs
-781–1,221 optimizer gradient calls, default-noise GPRidge ($\sigma^2 = 10^{-4}$)
-needs 143–385 calls (2.1×–6.8× fewer), and tight-noise GPRidge
-($\sigma^2 = 10^{-10}$, jitter $10^{-12}$) converges in 33–37 physical
-optimizer calls (23.7×–33.0× fewer) with zero fallback physical steps while
+781 to 1,221 optimizer gradient calls, default-noise GPRidge ($\sigma^2 = 10^{-4}$)
+needs 143 to 385 calls (2.1x to 6.8x fewer), and tight-noise GPRidge
+($\sigma^2 = 10^{-10}$, jitter $10^{-12}$) converges in 33 to 37 physical
+optimizer calls (23.7x to 33.0x fewer) with zero fallback physical steps while
 matching the converged action to six significant figures.
 
 #+caption: Physical optimizer gradient calls (a) and call-reduction factor relative to FIRE2 (b) on the 3D coupled Eckart benchmark (~examples/gpridge_active_lineb.py~, 11 images, tolerance ~1e-4~). Data: ~docs/data/gpridge_active_benchmark.tsv~, drawn by ~docs/data/make_gpridge_active_figures.py~.
@@ -109,11 +109,11 @@ matching the converged action to six significant figures.
 
 | =E / V^\ddagger= | FIRE2 calls | GPRidge ($\sigma^2=10^{-4}$) | GPRidge ($\sigma^2=10^{-10}$) | Tight speedup | Action $W$ |
 |------------------+-------------+------------------------------+-------------------------------+---------------+------------|
-| 0.20 | 825 | 385 | 33 | 25.0× | 2.460972 |
-| 0.30 | 836 | 143 | 33 | 25.3× | 2.013254 |
-| 0.40 | 781 | 341 | 33 | 23.7× | 1.635737 |
-| 0.50 | 1045 | 169 | 37 | 28.2× | 1.303177 |
-| 0.60 | 1221 | 180 | 37 | 33.0× | 1.002618 |
+| 0.20 | 825 | 385 | 33 | 25.0x | 2.460972 |
+| 0.30 | 836 | 143 | 33 | 25.3x | 2.013254 |
+| 0.40 | 781 | 341 | 33 | 23.7x | 1.635737 |
+| 0.50 | 1045 | 169 | 37 | 28.2x | 1.303177 |
+| 0.60 | 1221 | 180 | 37 | 33.0x | 1.002618 |
 
 * Decoupled support-subset Hessian rates
 
@@ -129,13 +129,13 @@ crest.
 accepts precomputed Cartesian Hessians of shape =(len(support_indices), 3*N_atoms, 3*N_atoms)=
 together with their strictly increasing zero-based =support_indices= (which must
 include both endpoints =0= and =n_images - 1=). In Python and C a Hessian has the
-axes of its row in =positions=, in Rust those of its row in =path.cartesian=.
+coordinate layout of its row in =positions=, in Rust that of its row in =path.cartesian=.
 The call mass-weights and interpolates the Hessians onto the =beads=
 imaginary-time ring, and returns the exact same rate and mode-index diagnostics
 as an inline rate calculation. Nothing in it relaxes the band. Read
 =log_rate_path_error= of the result, which is large when the band has not
-converged on =surface=. Python warns above 0.5. No warning is no proof that
-the rate is right, because the estimate leaves out the prefactor.
+converged on =surface=. Python warns above 0.5. Absence of a warning does not
+certify the rate, since the estimate leaves out the prefactor.
 
 #+begin_src python
 from rginstanton import lineb_rate_from_hessians
@@ -165,7 +165,7 @@ than raw support count:
   1.09% ($E = 0.15$) with =negative_modes = 1= at every energy.
 - At moderate tunneling ($E \ge 0.40$), the 9-support schedule
   =[0, 1, 2, 4, 5, 6, 8, 9, 10]= agrees with full 11-image curvature to
-  0.002%–0.15%.
+  0.002% to 0.15%.
 - Dropping the turning-point neighbors (=[0, 3, 5, 7, 10]=) degrades accuracy
   by up to 80% at deep tunneling and loses the unstable mode
   (=negative_modes = 0=) at $E = 0.15$.
@@ -189,7 +189,7 @@ non-molecular or rank-deficient geometries.
 
 For multi-well or avoided-crossing surfaces, =TwoStateQuadraticPrior= combines
 reactant and product =QuadraticPrior= states with constant diabatic coupling
-$\delta$ and evaluates the lower adiabatic surface and its Hellmann–Feynman
+$\delta$ and evaluates the lower adiabatic surface and its Hellmann-Feynman
 gradient via =adiabatic_lower= without catastrophic cancellation (using
 compensated =rgsafemath-core= inner products and sums).
 
@@ -201,7 +201,7 @@ compensated =rgsafemath-core= inner products and sums).
 | =surrogateGp.covarianceNoiseVariance= | float | Observation noise variance $\sigma^2$; use =1e-10= for tight smooth forces. |
 | =surrogateGp.jitterVariance= | float | Cholesky diagonal jitter; use =1e-12= alongside tight noise. |
 | =surrogateGp.maxIterations= | int | Hyperparameter optimization iteration cap. |
-| =gpridge.bandExtensions.maxInnerIterations= | int | Surrogate LI-NEB steps per outer proposal (=1000=–=2000= typical). |
+| =gpridge.bandExtensions.maxInnerIterations= | int | Surrogate LI-NEB steps per outer proposal (=1000= to =2000= typical). |
 | =gpridge.bandExtensions.maxOuterIterations= | int | Maximum acquire-fit-propose rounds before physical fallback. |
 | =gpridge.bandExtensions.acquisitionBatch= | int | High-variance images queried physically per outer round. |
 | =gpridge.bandExtensions.localWindow= | int | Maximum nearest archive observations passed to a local GP fit. |

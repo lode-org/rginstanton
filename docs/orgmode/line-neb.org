@@ -17,7 +17,7 @@ S    = sum_i (xi_i + xi_{i+1}) |q_{i+1} - q_i| / 2
 An endpoint at =E= is a turning point with zero weight. An endpoint above =E= keeps its weight. An endpoint below =E= is refused with ~SaddleError::Invalid~, and so is an interior image at or below =E=. On three images at unit spacing with energies 4, 2, and 4 and a fixed energy of 1 the action is ~sqrt(6) + sqrt(2)~. ~fixed_energy_action_force~ is its negative gradient on the interior images; the endpoint weights enter those rows through the two end segments. The trapezoid divides the integrand by =hbar=. The [[file:theory.org][Theory and comparison]] page keeps =hbar= outside =W= and forms the probability as =exp(-2 W / hbar)=. With the default =hbar = 1= the printed action equals =W=, so a change of =hbar= is applied in one of those two places.
 
 * When to use it
-Pick this module when the host owns the loop: it counts its own force calls, checkpoints the band between steps, stops on its own criterion, or passes a ~BandSurface~ into each ~LineNebSession::step~. ~LineNebSession::step~ takes one optimizer step and returns. In the published run the first step evaluates all nine images twice (18 surface rows) and each later step evaluates them once (9 rows). The quick-min step evaluates again when the accepted point differs from the last point it evaluated. The session has no run loop and no force budget.
+Pick this module when the host drives the loop: it counts its own force calls, checkpoints the band between steps, stops on its own criterion, or passes a ~BandSurface~ into each ~LineNebSession::step~. ~LineNebSession::step~ takes one optimizer step and returns. In the published run the first step evaluates all nine images twice (18 surface rows) and each later step evaluates them once (9 rows). The quick-min step evaluates again when the accepted point differs from the last point it evaluated. The session has no run loop and no force budget.
 
 Pick ~lineb_solve~ or ~LinebSession~ from the [[file:lineb.org][LI-NEB tutorial]] when one call should optimize the path, measure the period and temperature, and build the harmonic quantum transition-state rate. Those entry points are also the ones bound in C and Python. The =line_neb= module is Rust only.
 
@@ -133,7 +133,7 @@ More images close that gap, and ~LineNebAction::LinearPotential~ closes most of 
 | 33 | 1.294507 | 1.300703 | 3.996081 |
 | exact | 1.30102 | 1.30102 | 4.00431 |
 
-* Step by step
+* Workflow details
 ** 1. Seed the band
 ~fixed_energy_mep_seed~ starts from the saddle and its unstable mode. Each branch follows the mass-scaled force down from the saddle, places images at equal energy drops by a bracketed root search, and both branches are resampled to equal arc length. The returned band has ~images~ rows in physical coordinates, and both of its ends lie on =V = E=.
 
@@ -149,7 +149,7 @@ On the double well the seed is the minimum-energy path along =x=, which is alrea
 ~LineNebConfig~ is non-exhaustive. Start from ~LineNebConfig::default~ and chain the ~with_*~ setters listed in the parameter list below. ~LineNebSession::new~ takes the configuration and the band in physical coordinates. It refuses fewer than three images, a mass count that differs from the coordinate count, a coincident pair of neighbouring images, and a spring constant, restraint, force tolerance or time step that is not positive and finite.
 
 ** 3. Step the session
-~LineNebSession::step~ takes one global quick-min step with a fixed time step, the eOn variant (Goswami et al., eOn v2.9.0.1 (2026), doi:10.5281/zenodo.18529496 @@rst::cite:`eon2901`@@). In the published run the first step passes 18 image rows and each later step passes 9, because the quick-min step evaluates the band again when the accepted point differs from the last evaluated point. The host decides when to stop, and ~LineNebReport::surface_rows~ is the number of image rows this step passed to the surface, so the host can keep its own force budget as the example does.
+~LineNebSession::step~ takes one global quick-min step with a fixed time step, the eOn variant (Goswami et al., eOn v2.9.0.1 (2026), doi:10.5281/zenodo.18529496 @@rst::cite:`eon2901`@@). In the published run the first step passes 18 image rows and each later step passes 9, since the quick-min step evaluates the band again when the accepted point differs from the last evaluated point. The host decides when to stop, and ~LineNebReport::surface_rows~ is the number of image rows this step passed to the surface, so the host can keep its own force budget as the example does.
 
 Each interior image moves under the action force perpendicular to the improved tangent of Henkelman and Jónsson, J. Chem. Phys. 113, 9978 (2000), doi:10.1063/1.1323224 @@rst::cite:`henkelmanImprovedTangentEstimate2000`@@, plus a uniform spring along it. When the two neighbour energies are equal the weighted tangent points along the secant from the previous image to the next, so on a plateau of three equal energies that secant is used unscaled. Each endpoint moves under the spring perpendicular to its own force and a restraint =endpoint_kappa (E_end - E)= along that force.
 
@@ -191,7 +191,7 @@ The projection removes the spring component along the mass-scaled force, which i
 
 Set the session policy with ~with_endpoint_below_energy~:
 
-- ~EndpointBelowEnergy::Restrained~ is the default and follows the paper's scheme. The session gives an endpoint below =E= zero action weight, as at a turning point, while the restraint returns it to the contour. The session continues, and ~LineNebReport::action~ equals ~fixed_energy_action~ again when both endpoints are at or above =E=. A converged restrained session can still sit slightly below =E= when the band approaches the contour from below, because convergence tests the force residual rather than the energy. ~fixed_energy_action~ then still returns ~SaddleError::Invalid~.
+- ~EndpointBelowEnergy::Restrained~ is the default and follows the paper's scheme. The session gives an endpoint below =E= zero action weight, as at a turning point, while the restraint returns it to the contour. The session continues, and ~LineNebReport::action~ equals ~fixed_energy_action~ again when both endpoints are at or above =E=. A converged restrained session can still sit slightly below =E= when the band approaches the contour from below, since convergence tests the force residual rather than the energy. ~fixed_energy_action~ then still returns ~SaddleError::Invalid~.
 - ~EndpointBelowEnergy::Strict~ stops immediately and never substitutes a turning point weight. It returns ~SaddleError::Invalid~, so the error enum is unchanged. The message names the endpoint (=first= or =last=), the signed difference =V - E=, and the one-based session step. ~LineNebEndpointViolation~ carries those three fields, ~LineNebSession::endpoint_violation~ reads them, and ~LineNebEndpointViolation::from_error~ recovers them from the error. The failed step leaves the stored band in place, and a retry starts from that band with the quick-min velocity reset.
 
 ** 6. Choose the action and the spacing
@@ -225,7 +225,7 @@ Both splines are a ~Spline~ with ~SplineEnds::Natural~, zero curvature at the en
 * Fewer evaluations with a model
 ~optimize_learned_line_neb~ moves the band on a model of the surface and measures the surface on the way. The model implements ~LearnedSurface~: it learns values and returns energies and gradients. With the Cargo feature =gpridge= the model of [[file:gpridge-active.org][GPRidge]] is one. Every image of the band that is returned was measured, and only those values decide on convergence, so an error of the model costs evaluations and not accuracy.
 
-~BandMeasurement~ says what is measured of a proposed band, in one of the two ways of Koistinen and co-workers @@rst::cite:`koistinenNudgedElasticBand2017`@@: ~AllImages~, in one batch, or ~LeastKnown(n)~, the =n= images with the least certain forces. Surface rows for a band of ten images over a bent saddle at the force tolerance 1e-4, with a Gaussian process as the model, from [[file:../../tests/learned_band.rs][tests/learned_band.rs]]:
+~BandMeasurement~ says what is measured of a proposed band, in one of the two ways of Koistinen and co-workers @@rst::cite:`koistinenNudgedElasticBand2017`@@: ~AllImages~, in one batch, or ~LeastKnown(n)~, the =n= images with the largest force uncertainty. Surface rows for a band of ten images over a bent saddle at the force tolerance 1e-4, with a Gaussian process as the model, from [[file:../../tests/learned_band.rs][tests/learned_band.rs]]:
 
 | Rule | Session | ~AllImages~ | ~LeastKnown(1)~ | ~LeastKnown(3)~ |
 |------+---------+-------------+-----------------+-----------------|
