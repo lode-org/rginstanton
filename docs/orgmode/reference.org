@@ -207,6 +207,8 @@ the band has not converged, and
 =rginstanton_lineb_path_error_is_lower_limit= whether that is only a lower limit.
 =rginstanton_lineb_log_rate_hessian_error= is the part of it that comes from noise in the
 Hessians and from their step.
+=rginstanton_lineb_log_rate_noise_shift= is what the rate lost because this noise raises
+it on average.
 With ~RGINSTANTON_LINEB_RELAX_RING~ in the options,
 =rginstanton_lineb_ring_relaxed= tells whether the rate is that of the ring at
 rest next to the band, and =rginstanton_lineb_ring_kept_reason= why it is not.
