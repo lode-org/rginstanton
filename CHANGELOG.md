@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2027-01-01
+
 ### Added
 
 - `MetastableWell::ring_rate_with_beside` gives the rate of `ring_rate` with a `log_rate_error` that knows how a soft vibration changes along itself. It asks once for the Hessians beside the ring, where noise in the forces moves it most. On rings of systems held in place, with a very soft bend and noise of 1e-5 to 3e-4 in every force, 134 of 210 rates missed the rate without noise by more than the error of `ring_rate`, and 2 miss this one. With exact forces the error can be several times that of `ring_rate` beside a very soft bend, because the gradients on the ring can't exclude a small noise.
