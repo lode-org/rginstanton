@@ -359,7 +359,7 @@ def test_a_rate_of_a_band_that_has_not_converged_warns() -> None:
         step = 1e-5 * np.eye(3)
         hessians = np.stack([(surface(x + step)[1] - surface(x - step)[1]) / 2e-5 for x in positions])
         return lineb_rate_from_hessians(
-            surface, positions, np.ones(1), 0.4, 32, hessians, hbar=0.1, batch_surface=True
+            surface, positions, np.ones(1), 0.4, 128, hessians, hbar=0.1, batch_surface=True
         )
 
     options = {"hbar": 0.1, "batch_surface": True, "max_steps": 5000}
@@ -371,14 +371,25 @@ def test_a_rate_of_a_band_that_has_not_converged_warns() -> None:
         assert path.log_rate_path_error is None
         converged = rate(path.positions)
     assert converged.log_rate_path_error < 0.05
+    near = path.positions * [1.0, 0.7, 1.0]
     with pytest.warns(RuntimeWarning, match="is no converged instanton") as seen:
-        result = rate(straight)
+        result = rate(near)
     assert [warning.filename for warning in seen] == [__file__]
-    assert result.log_rate_path_error > 1
+    assert 1 < result.log_rate_path_error < np.inf
+    with pytest.warns(RuntimeWarning, match="is too far from the ring"):
+        assert rate(straight).log_rate_path_error == np.inf
+
+    def solved(tolerance: float) -> LinebResult:
+        return lineb_solve(
+            surface, straight, np.ones(1), 0.4, tolerance, tolerance, beads=128, **options
+        )
+
     with pytest.warns(RuntimeWarning, match="is no converged instanton .* set relax_ring=True"):
-        solved = lineb_solve(surface, straight, np.ones(1), 0.4, 1e9, 1e9, beads=32, **options)
-    assert solved.log_rate_path_error > 1
-    assert not (converged.path_error_is_lower_limit or solved.path_error_is_lower_limit)
+        loose = solved(0.02)
+    assert 0.05 < loose.log_rate_path_error < np.inf
+    with pytest.warns(RuntimeWarning, match="is too far from the ring .* set relax_ring=True"):
+        assert solved(1e9).log_rate_path_error == np.inf
+    assert not (converged.path_error_is_lower_limit or loose.path_error_is_lower_limit)
 
 
 def test_a_rate_says_when_the_surface_hides_the_error_of_its_prefactor() -> None:
@@ -567,7 +578,7 @@ def test_symmetric_hessians_of_a_molecule_show_their_noise() -> None:
     still = np.eye(12) - np.kron(np.ones((4, 4)) / 4, np.eye(3))
 
     def rate(hessians: np.ndarray, at: np.ndarray = band) -> LinebResult:
-        return lineb_rate_from_hessians(surface, at, masses, energy, 32, hessians, **units)
+        return lineb_rate_from_hessians(surface, at, masses, energy, 128, hessians, **units)
 
     right = rate(exact)
     assert right.log_rate_hessian_error < 1e-4
@@ -647,8 +658,16 @@ def test_a_ring_relaxes_only_on_request_and_says_what_came_of_it() -> None:
             relaxed = solve(0.45, relax_ring=True, return_orbit=True, **more)
         assert (relaxed.ring_relaxed, relaxed.ring_kept_reason) == (True, "")
         assert abs(value(relaxed) - right) < 0.02 < 0.3 < abs(value(band) - right)
-        assert relaxed.log_rate_path_error < 0.05
+        assert relaxed.log_rate_path_error < 0.1
         assert np.abs(relaxed.orbit.positions[:, 1] - 0.3).max() < 1e-3
+
+    far = "^the band is too far from the ring that is at rest at its temperature to tell how far log_rate_over_reactant is off: set relax_ring=True"
+    with pytest.warns(RuntimeWarning, match=far):
+        loose = solve(0.18)
+    assert loose.log_rate_path_error == np.inf
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert abs(value(solve(0.18, relax_ring=True)) - right) < 0.02
 
     step = 1e-5 * np.eye(3)
     hessians = [(surface(x + step)[1] - surface(x - step)[1]) / 2e-5 for x in band.positions]

@@ -253,6 +253,11 @@ std::string path_warning(const LinebResultPy &out, double error, HessianSource s
   const bool kept = out.ring_relaxed && !*out.ring_relaxed;
   const std::string reason = "the ring did not relax, because " + out.ring_kept_reason;
   if (!(error > 0.5)) return kept ? reason + ": log_rate_over_reactant is that of the band" : std::string();
+  if (std::isinf(error))
+    return "the band is too far from the ring that is at rest at its temperature to tell how far "
+           "log_rate_over_reactant is off: " +
+           (kept ? "relax the band further on the surface that gives the rate. " + reason
+                 : std::string("set relax_ring=True, or relax the band further on the surface that gives the rate"));
   char size[32];
   std::snprintf(size, sizeof size, "%.2g", error);
   const std::string off = std::string("log_rate_over_reactant is off by about ") + size +
@@ -638,9 +643,9 @@ NB_MODULE(_core, m) {
       .def_ro("energy_noise", &LinebResultPy::energy_noise,
               "Standard deviation of the noise in the energies where it decided how finely half_period was measured, or None.")
       .def_ro("log_rate_path_error", &LinebResultPy::log_rate_path_error,
-              "Estimate of how far log_rate_over_reactant is off because the band is not the orbit of its temperature or its Hessians have an error. Above 0.5 it gives a RuntimeWarning. It holds the change of the action and of the prefactor when the ring takes one step to the orbit, and log_rate_hessian_error. A small value and no warning do not prove the rate right, because one step may not reach the orbit. None without a rate or where it can't be told.")
+              "Estimate of how far log_rate_over_reactant is off because the band is not the orbit of its temperature or its Hessians have an error. Above 0.5 it gives a RuntimeWarning. It holds the change of the action and of the prefactor when the ring takes two steps to the orbit, the error of the number of beads, and log_rate_hessian_error. It is infinite where the band is too far from the orbit to tell. A small value and no warning do not prove the rate right, because two steps may not reach the orbit. None without a rate or where it can't be told.")
       .def_ro("path_error_is_lower_limit", &LinebResultPy::path_error_is_lower_limit,
-              "Whether log_rate_path_error leaves something out, because the change of the prefactor or the error of the image_hessian_step could not be told, as where the surface fails beside the path, or because noise in the Hessians hides how stiff a direction of the ring is.")
+              "Whether log_rate_path_error leaves something out, because the change of the prefactor, the error of an odd number of beads or that of the image_hessian_step could not be told, as where the surface fails beside the path, or because noise in the Hessians hides how stiff a direction of the ring is.")
       .def_ro("log_rate_hessian_error", &LinebResultPy::log_rate_hessian_error,
               "The part of log_rate_path_error that comes from the Hessians, by noise in the forces and by the image_hessian_step. For the default step it holds the size of what was taken out. More steps of the band don't help against it. Where noise could turn a direction of the ring down, this direction counts 1.3 or more. Of Hessians that the caller gives, only the noise can be told, and from symmetric ones only for a molecule that moves and turns freely. None where it can't be told.")
       .def_ro("log_rate_noise_shift", &LinebResultPy::log_rate_noise_shift,
@@ -729,7 +734,7 @@ NB_MODULE(_core, m) {
       "Cartesian Hessians at support_indices (containing 0 and n_images - 1). Each Hessian has "
       "the axes of its row in positions. A path that has not converged on this surface gives a "
       "RuntimeWarning when log_rate_path_error is above 0.5. No warning is no proof that the rate "
-      "is right, because that estimate follows the band for one step only and can't tell that the "
+      "is right, because that estimate follows the band for two steps only and can't tell that the "
       "Hessians were taken over a step that is too long. relax_ring=True takes the "
       "rate from the stationary ring next to the band, whose Hessians are differences of the forces "
       "of surface. When the ring does not relax, the rate is that of the band and a RuntimeWarning "

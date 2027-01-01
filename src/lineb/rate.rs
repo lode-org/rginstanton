@@ -47,7 +47,7 @@ use super::optimize::LinebPath;
 use super::path;
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
 use super::path::Curve;
-use super::prefactor::{Ring, columns, links};
+use super::prefactor::{Ring, Way, columns, links};
 use super::relax::{HalfRing, Relaxing, whole};
 use crate::checked;
 use crate::cyclic_chain::CyclicChain;
@@ -150,9 +150,15 @@ pub struct HqtstRate {
     /// Estimate of how far [`Self::log_rate_over_reactant`] is off because the
     /// path is not the orbit of its temperature, as a band that has not
     /// converged. It is the change of the action, over `ℏ`, and that of the
-    /// prefactor when the ring takes one Newton step to the orbit. Above about
-    /// 0.5 the band needs more steps, or more replicas if it has converged.
-    /// `None` where the fluctuations do not resolve it.
+    /// prefactor when the ring takes two Newton steps to the orbit, and more where
+    /// the second changes more than half of what the first does, with a third of
+    /// what half of the replicas change. Above about 0.5 the band needs more steps,
+    /// or more replicas if it has converged. `None` where the fluctuations do not
+    /// resolve it.
+    ///
+    /// Infinite where the steps are too long to tell where the orbit is, or the
+    /// second changes as much as the first. The rates that relax the ring, as
+    /// [`hqtst_rate_relaxed`], take it from the orbit itself.
     ///
     /// The change of the prefactor needs the curvature beside the path, which
     /// takes [`Self::path_error_evaluations`] geometries. Where soft vibrations
@@ -162,12 +168,13 @@ pub struct HqtstRate {
     ///
     /// It holds [`Self::log_rate_hessian_error`] as well.
     ///
-    /// A small value does not prove the rate right: one step may not reach the
-    /// orbit. Nor does it cover the error of the number of replicas.
+    /// A small value does not prove the rate right: two steps may not reach the
+    /// orbit.
     pub log_rate_path_error: Option<f64>,
     /// Whether [`Self::log_rate_path_error`] is there but leaves something out,
-    /// because the change of the prefactor or the error of a long step of the
-    /// Hessians could not be told, or noise hides how stiff a direction of the ring is.
+    /// because the change of the prefactor, the error of an odd number of replicas
+    /// or that of a long step of the Hessians could not be told, or noise hides how
+    /// stiff a direction of the ring is.
     pub path_error_is_lower_limit: bool,
     /// The part of [`Self::log_rate_path_error`] that comes from the Hessians, by
     /// noise in the forces and by a step that is too long. More steps of the band
@@ -579,7 +586,14 @@ fn hqtst_rate_observed<S: PointSurface>(
         found => found.over(kappa),
     };
     let second = SecondStep::new(&check);
-    let left = ring_left(response, &ring, shape, &free.0, (&uneven, &second))?;
+    let left = ring_left(
+        (path, &energies, replicas.period),
+        response,
+        &ring,
+        shape,
+        &free.0,
+        (&uneven, &second),
+    )?;
     let wrong = no_saddle(&spectrum, left.as_ref(), &free, &path.masses);
     let rate = finish(
         path,
@@ -1437,6 +1451,7 @@ fn relaxed<S: PointSurface>(
         _ => &known,
     };
     let left = ring_left(
+        (path, &energies, band.period),
         response,
         &ring,
         shape,
@@ -1446,7 +1461,7 @@ fn relaxed<S: PointSurface>(
     let Some(left) = left else {
         return Ok(Err("the error of its rate is not resolved".into()));
     };
-    if left.prefactor.is_none() {
+    if left.way.is_none() {
         return Ok(Err("the surface does not tell the error of its rate".into()));
     }
     let noise = left.noise.unwrap_or(0.0) + left.shift.unwrap_or(0.0).abs();
@@ -1478,6 +1493,11 @@ fn relaxed<S: PointSurface>(
     };
     match rate.log_rate_path_error {
         None => return Ok(Err("the error of its rate is not resolved".into())),
+        Some(f64::INFINITY) => {
+            return Ok(Err(
+                "it is still too far from rest to tell the error of its rate".into(),
+            ));
+        }
         Some(error) if error > before.max(SMALL_ERROR) => {
             return Ok(Err(format!(
                 "ln k would be uncertain by {error:.2} there, {noise:.2} of it from the noise in its \
@@ -2058,7 +2078,14 @@ fn interpolated_rate_on_supports<S: PointSurface>(
         found => found.over(kappa),
     };
     let second = SecondStep::new(&check);
-    let left = ring_left(response, &ring, shape, &free.0, (&uneven, &second))?;
+    let left = ring_left(
+        (path, &energies, replicas.period),
+        response,
+        &ring,
+        shape,
+        &free.0,
+        (&uneven, &second),
+    )?;
     let wrong = no_saddle(&spectrum, left.as_ref(), &free, &path.masses);
     let mut rate = finish(
         path,
@@ -2157,8 +2184,10 @@ fn held_response(
 struct Left {
     /// `f · x` of [`held_response`].
     response: f64,
-    /// The change of `ln k` by the prefactor, where it can be told.
-    prefactor: Option<f64>,
+    /// What the way to the orbit changes `ln k` by, where it can be told.
+    way: Option<Way>,
+    /// The error of the number of replicas, where it can be told.
+    replicas: Option<f64>,
     /// Twice the standard deviation of `ln k` by the noise in the Hessians.
     noise: Option<f64>,
     /// The same with noise that only a shift of the molecule shows.
@@ -2191,12 +2220,84 @@ impl Left {
     }
 
     fn is_whole(&self) -> bool {
-        let parts = [self.prefactor, self.noise, self.shift, self.step];
-        parts.iter().all(Option::is_some) && !self.hidden
+        let parts = [self.replicas, self.noise, self.shift, self.step];
+        self.way.is_some() && parts.iter().all(Option::is_some) && !self.hidden
+    }
+
+    /// The error of `ln k`, infinite for a band that is too far from the orbit to
+    /// tell. `action` is what the action changes in the first step.
+    ///
+    /// The steps to the orbit go on like a series with the ratio `r` of the first two,
+    /// so `second · r / (1 − r)` is left behind the second. Below a half this is less
+    /// than the second itself, which then stands for it. From one on they do not end.
+    /// A second step that is smaller than all other parts of the error does not tell
+    /// the ratio.
+    fn error(&self, action: f64) -> Option<f64> {
+        let rest = action.abs() + self.replicas.unwrap_or(0.0) + self.hessians().unwrap_or(0.0);
+        let error = match self.way {
+            None => rest,
+            Some(Way::Far) => return Some(f64::INFINITY),
+            Some(Way::Near {
+                first,
+                second,
+                action,
+                ..
+            }) => {
+                let rest = rest + action;
+                let left = if second <= rest {
+                    second
+                } else if second < first {
+                    second.max(second * second / (first - second))
+                } else {
+                    return Some(f64::INFINITY);
+                };
+                first + left + rest
+            }
+        };
+        Some(error).filter(|error| error.is_finite())
     }
 }
 
+/// How much `ln k` changes when the sums over the ring take every second replica. Its
+/// error falls with the square of their number, so it is a third of this. Every rigid
+/// motion is that of a free ring, whose factor of one over the number of replicas is
+/// left out. `None` where the fluctuations do not resolve it.
+fn fewer_replicas<S: PointSurface>(
+    path: &LinebPath<impl Sized>,
+    ring: &Ring<'_, S>,
+    energies: &[f64],
+    period: f64,
+    shape: Shape,
+) -> Option<f64> {
+    let with_every = |step: usize| {
+        let own: Vec<usize> = (0..ring.beads.nrows()).step_by(step).collect();
+        let softer = (step * step) as f64;
+        let beads = ring.beads.select(Axis(0), &own);
+        let energies: Vec<f64> = own.iter().map(|bead| energies[*bead]).collect();
+        let hessians: Vec<_> = own.iter().map(|b| &ring.hessians[*b] * softer).collect();
+        let gauges = flat_directions(&beads, ring.masses, shape).ok()?;
+        let links = links(&hessians);
+        let normals = columns(&gauges);
+        let chain = CyclicChain::new(&links, None, normals.as_ref().map(|g| g.view())).ok()?;
+        let found = chain.determinant();
+        let modes = beads.len() - gauges.len();
+        let spring = rgsafemath_core::ln_certified(ring.kappa / softer);
+        let log_abs_det = found.log_abs_det? + modes as f64 * spring;
+        let action = bead_action(&beads, &energies, period, path.hbar).ok()?;
+        let rate = log_rate(&beads, period, path.hbar, log_abs_det, modes, action).ok()?;
+        let rigid = (gauges.len() - 1) as f64;
+        let count = rgsafemath_core::ln_certified(own.len() as f64);
+        (found.inertia.negative == 1).then_some(rate + rigid * count)
+    };
+    if ring.beads.nrows() % 2 != 0 {
+        return None;
+    }
+    Some(with_every(1)? - with_every(2)?)
+}
+
+/// `energies` are those of the replicas of a ring that takes `period`.
 fn ring_left<S: PointSurface>(
+    (path, energies, period): (&LinebPath<impl Sized>, &[f64], f64),
     response: Option<f64>,
     ring: &Ring<'_, crate::lineb::Counted<'_, S>>,
     shape: Shape,
@@ -2208,7 +2309,8 @@ fn ring_left<S: PointSurface>(
     };
     let mut left = Left {
         response,
-        prefactor: None,
+        way: None,
+        replicas: None,
         noise: None,
         noise_seen: None,
         shift: None,
@@ -2225,8 +2327,8 @@ fn ring_left<S: PointSurface>(
         return Ok(Some(left));
     };
     let gauges_at = |beads: &Array2<f64>| flat_directions(beads, ring.masses, shape);
-    left.prefactor = ring.change((&chain, &widths), gauges_at)?;
     let noise = uneven.noise(&widths);
+    left.way = ring.way((&chain, &widths), gauges_at)?;
     left.noise = Some(2.0 * noise).filter(|noise| noise.is_finite());
     left.noise_seen = Some(2.0 * uneven.noise_seen(&widths)).filter(|noise| noise.is_finite());
     if let Some((shift, soft)) = uneven.shift(&chain, &widths) {
@@ -2235,6 +2337,9 @@ fn ring_left<S: PointSurface>(
         left.noise = Some(noise).filter(|noise| noise.is_finite());
         left.shift = Some(shift).filter(|shift| shift.is_finite());
     }
+    // Noise in the Hessians puts both sums off and is in the error already.
+    let fewer = fewer_replicas(path, ring, energies, period, shape);
+    left.replicas = fewer.map(|change| (change.abs() - left.noise.unwrap_or(0.0)).max(0.0) / 3.0);
     left.step = match second.on(ring.surface) {
         StepCheck::NotNeeded => Some(0.0),
         StepCheck::Excess(excess, long) => {
@@ -2355,15 +2460,13 @@ fn finish(
     let log_rate = log_rate(beads, period, path.hbar, log_abs_det, modes, bead_action)? - shift;
     let beta_n = period / (path.hbar * beads.nrows() as f64);
     let spring = spring_constant(period, path.hbar, beads.nrows())?;
-    let lower_limit = left.as_ref().is_some_and(|left| !left.is_whole());
     let from_hessians = left.as_ref().and_then(Left::hessians);
-    let log_rate_path_error = left
-        .map(|left| {
-            (0.5 * beta_n * spring * left.response).abs()
-                + left.prefactor.unwrap_or(0.0).abs()
-                + from_hessians.unwrap_or(0.0)
-        })
-        .filter(|error| error.is_finite());
+    let left = left.as_ref();
+    let log_rate_path_error =
+        left.and_then(|left| left.error(0.5 * beta_n * spring * left.response));
+    let lower_limit = log_rate_path_error
+        .zip(left)
+        .is_some_and(|(error, left)| error.is_finite() && !left.is_whole());
     Ok(HqtstRate {
         temperature: path::temperature(0.5 * period, path.hbar, path.boltzmann)?,
         period,
@@ -2376,7 +2479,7 @@ fn finish(
         free_molecule,
         free_motions,
         log_rate_path_error,
-        path_error_is_lower_limit: lower_limit && log_rate_path_error.is_some(),
+        path_error_is_lower_limit: lower_limit,
         log_rate_hessian_error: from_hessians.filter(|_| log_rate_path_error.is_some()),
         log_rate_noise_shift: shift,
         log_rate_over_reactant: log_rate,
@@ -3178,11 +3281,51 @@ mod tests {
     }
 
     #[test]
+    fn the_steps_to_the_orbit_go_on_as_the_first_two_do() {
+        let error = |way: Option<Way>, noise: f64| {
+            Left {
+                response: 0.0,
+                way,
+                replicas: Some(0.01),
+                noise: Some(noise),
+                noise_seen: None,
+                shift: Some(0.0),
+                step: Some(0.0),
+                long_step: false,
+                hidden: false,
+            }
+            .error(-0.02)
+            .unwrap()
+        };
+        let near = |first: f64, second: f64, noise: f64| {
+            let action = 0.03;
+            let way = Way::Near {
+                first,
+                second,
+                action,
+            };
+            error(Some(way), noise) - first
+        };
+        let close = |found: f64, right: f64| assert!((found - right).abs() < 1e-12, "{found}");
+        close(error(None, 0.1), 0.13);
+        assert_eq!(error(Some(Way::Far), 0.1), f64::INFINITY);
+        // The second step counts once up to half of the first, and then all that
+        // would follow it.
+        close(near(0.4, 0.1, 0.0), 0.16);
+        close(near(0.4, 0.3, 0.0), 0.96);
+        assert_eq!(near(0.4, 0.4, 0.0), f64::INFINITY);
+        // Below the rest of the error it does not tell how the steps go on.
+        close(near(0.04, 0.05, 0.0), 0.11);
+        close(near(0.3, 0.4, 0.5), 0.96);
+    }
+
+    #[test]
     fn a_shift_that_hides_no_direction_is_always_taken_out() {
         let taken = |shift: f64, noise: f64| {
             Left {
                 response: 0.0,
-                prefactor: None,
+                way: None,
+                replicas: None,
                 noise: Some(noise),
                 noise_seen: None,
                 shift: Some(shift),

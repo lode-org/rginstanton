@@ -2758,7 +2758,7 @@ fn a_rate_tells_how_far_an_unconverged_band_puts_it_off() {
     for energy in [0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55] {
         let (path, status) = band(energy, 0.48, 5000);
         assert_eq!(status, LinebStatus::Converged);
-        let rate = hqtst_rate_interpolated_hessian(&Valley, &path, 32).unwrap();
+        let rate = hqtst_rate_interpolated_hessian(&Valley, &path, 128).unwrap();
         assert!(rate.log_rate_path_error.unwrap() < 0.02, "{rate:?}");
         converged.push((1.0 / rate.temperature, rate.log_rate_over_reactant));
     }
@@ -2773,8 +2773,8 @@ fn a_rate_tells_how_far_an_unconverged_band_puts_it_off() {
         let (path, status) = band(0.4, 0.36, steps);
         assert_eq!(status, LinebStatus::Running);
         for rate in [
-            hqtst_rate_interpolated_hessian(&Valley, &path, 32).unwrap(),
-            hqtst_rate(&Valley, &path, 32).unwrap(),
+            hqtst_rate_interpolated_hessian(&Valley, &path, 128).unwrap(),
+            hqtst_rate(&Valley, &path, 128).unwrap(),
         ] {
             let off = right(1.0 / rate.temperature) - rate.log_rate_over_reactant;
             let told = rate.log_rate_path_error.unwrap();
@@ -2855,7 +2855,15 @@ fn a_rate_tells_how_far_a_soft_bend_puts_its_prefactor_off() {
     let (right, loose) = (bent_band(SoftBend::REST), bent_band(0.45));
     for rate in [hqtst_rate::<SoftBend>, hqtst_rate_interpolated_hessian] {
         let exact = rate(&beside, &right, 32).unwrap();
-        assert!(exact.log_rate_path_error.unwrap() < 0.05, "{exact:?}");
+        let finer = rate(&beside, &right, 256).unwrap();
+        let off = (at_one_period(&finer) - at_one_period(&exact)).abs();
+        let told = exact.log_rate_path_error.unwrap();
+        assert!(
+            off > 0.05 && (1.0..1.1).contains(&(told / off)),
+            "{off}, {told}"
+        );
+        assert!(finer.log_rate_path_error.unwrap() < 0.002, "{finer:?}");
+        assert!(rate(&beside, &right, 33).unwrap().path_error_is_lower_limit);
         let rate_there = rate(&beside, &loose, 32).unwrap();
         let off = (at_one_period(&rate_there) - at_one_period(&exact)).abs();
         let told = rate_there.log_rate_path_error.unwrap();
@@ -2879,6 +2887,21 @@ fn a_rate_tells_how_far_a_soft_bend_puts_its_prefactor_off() {
                 + rate_there.motion_evaluations
                 + rate_there.path_error_evaluations
         );
+    }
+}
+
+#[cfg(feature = "lineb-interpolated-hessian")]
+#[test]
+fn a_band_far_from_its_ring_has_no_finite_error() {
+    let surface = SoftBend { beside: true };
+    let exact = hqtst_rate(&surface, &bent_band(SoftBend::REST), 32).unwrap();
+    for (plain, relaxed, _) in relaxed_rates(&surface, &bent_band(0.18), 32) {
+        let off = |rate: &HqtstRate| (at_one_period(rate) - at_one_period(&exact)).abs();
+        assert_eq!(plain.log_rate_path_error, Some(f64::INFINITY));
+        assert!(!plain.path_error_is_lower_limit);
+        assert!(off(&plain) > 0.3, "{plain:?}");
+        assert!(off(&relaxed) < 0.02, "{relaxed:?}");
+        assert!(relaxed.log_rate_path_error.unwrap() < 0.1, "{relaxed:?}");
     }
 }
 
@@ -3132,7 +3155,7 @@ fn the_default_step_of_the_hessians_stands_noise_in_the_forces() {
 
     // Noise makes the rates of the band and of the ring uncertain alike, so it is no
     // reason to keep that of the band.
-    let ours = relaxed(&NoisyBend::new(1e-6, f64::INFINITY, 24), Some(3e-5));
+    let ours = relaxed(&NoisyBend::new(1e-6, f64::INFINITY, 35), Some(3e-5));
     assert!(relaxation(&ours), "{ours:?}");
     assert!(ours.log_rate_hessian_error.unwrap() > 0.3);
     let off = (ours.log_rate_over_reactant - exact.log_rate_over_reactant).abs();
@@ -3184,7 +3207,8 @@ fn a_relaxed_ring_puts_a_soft_bend_in_its_place() {
             "off by {}: {relaxed:?}",
             off(&relaxed)
         );
-        assert!(relaxed.log_rate_path_error.unwrap() < 0.05, "{relaxed:?}");
+        let more = relaxed.log_rate_path_error.unwrap() - exact.log_rate_path_error.unwrap();
+        assert!(more.abs() < 0.01, "{relaxed:?}");
         assert_eq!(
             relaxed.relaxation,
             Some(RingRelaxation::Relaxed {

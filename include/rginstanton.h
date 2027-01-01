@@ -455,14 +455,17 @@ const char *rginstanton_lineb_free_motion_names(void);
 /** Estimate of how far log_rate_over_reactant of the last LI-NEB call of this
  * thread is off because the band is not the orbit of its temperature, as a band
  * that has not converged on this surface, or because its Hessians have an error.
- * It holds the change of the action and of the prefactor when the ring takes one
- * step to the orbit, and rginstanton_lineb_log_rate_hessian_error(). Above about
- * 0.5 the band needs more steps, or more beads if it has converged, or the
- * Hessians another step where most of it is theirs. NaN without a rate,
- * or where the fluctuations do not resolve the estimate. The prefactor can take
- * geometries beside the path, which rate_calls counts.
- * A small value does not prove the rate right, because one step may not reach the
- * orbit. */
+ * It holds the change of the action and of the prefactor when the ring takes two
+ * steps to the orbit, the error of the number of beads, and
+ * rginstanton_lineb_log_rate_hessian_error(). It is infinite where the band is
+ * too far from the orbit to tell: RGINSTANTON_LINEB_RELAX_RING then takes the
+ * rate from the orbit itself. Above about 0.5 the band needs more steps, or more
+ * beads if it has converged, or the Hessians another step where most of it is
+ * theirs. NaN without a rate, or where the fluctuations do not resolve the
+ * estimate. The prefactor can take geometries beside the path, which rate_calls
+ * counts.
+ * A small value does not prove the rate right, because two steps may not reach
+ * the orbit. */
 #define RGINSTANTON_HAS_LINEB_LOG_RATE_PATH_ERROR 1
 double rginstanton_lineb_log_rate_path_error(void);
 
@@ -492,7 +495,8 @@ double rginstanton_lineb_log_rate_noise_shift(void);
 /** 1 when that estimate is only a lower limit, and 0 otherwise. It then leaves
  * out the change of the prefactor or the error of the image_hessian_step,
  * because the surface fails beside the path or the fluctuations do not resolve
- * them, or noise in the Hessians hides how stiff a direction of the ring is. */
+ * them, the error of an odd number of beads, or noise in the Hessians hides how
+ * stiff a direction of the ring is. */
 #define RGINSTANTON_HAS_LINEB_PATH_ERROR_IS_LOWER_LIMIT 1
 int32_t rginstanton_lineb_path_error_is_lower_limit(void);
 

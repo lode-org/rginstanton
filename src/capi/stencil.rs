@@ -88,7 +88,7 @@ pub extern "C" fn rginstanton_lineb_free_motion_names() -> *const c_char {
 
 /// Estimate of how far the log rate of the last LI-NEB call of this thread is
 /// off because its band is not the orbit of its temperature or its Hessians have
-/// an error. NaN without one.
+/// an error. Infinite where the band is too far from it to tell, NaN without one.
 /// A small value does not prove the rate right: see [`crate::HqtstRate::log_rate_path_error`].
 #[unsafe(no_mangle)]
 pub extern "C" fn rginstanton_lineb_log_rate_path_error() -> f64 {
