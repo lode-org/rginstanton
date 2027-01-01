@@ -3274,6 +3274,45 @@ impl PointSurface for Shaken {
     }
 }
 
+/// Exact forces, and Hessians that are symmetric and have evenly drawn noise up to
+/// `size`, the same at the same place.
+struct ShakenHessians {
+    surface: CollinearTransfer,
+    size: f64,
+    draw: u64,
+}
+
+impl PointSurface for ShakenHessians {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        self.surface.eval(x)
+    }
+
+    fn hessian_vector(
+        &self,
+        x: ArrayView1<f64>,
+        v: ArrayView1<f64>,
+    ) -> Result<Option<Array1<f64>>, SaddleError> {
+        let gradient = |step: f64| self.surface.eval((&x + &(&v * step)).view());
+        let mut product = (gradient(1e-5)?.1 - gradient(-1e-5)?.1) / 2e-5;
+        let of_place = x.iter().fold(self.draw, |seed, value| {
+            (seed ^ value.to_bits())
+                .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                .rotate_left(29)
+        });
+        for i in 0..x.len() {
+            for k in 0..x.len() {
+                let mut seed = of_place ^ (i.min(k) * x.len() + i.max(k)) as u64;
+                for _ in 0..2 {
+                    seed = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                    seed ^= seed >> 29;
+                }
+                product[i] += self.size * ((seed >> 11) as f64 / (1_u64 << 52) as f64 - 1.0) * v[k];
+            }
+        }
+        Ok(Some(product))
+    }
+}
+
 /// The molecule of the band rests bent. The atom that moves between the two
 /// others pulls its ring onto a line.
 #[test]
@@ -3339,4 +3378,21 @@ fn a_ring_at_rest_on_a_line_has_two_rotations() {
         }
     }
     assert!(right > 0 && open > 0, "{right} relaxed, {open} open");
+
+    let mut named = 0;
+    for draw in 1..=12 {
+        let noisy = ShakenHessians {
+            surface: surface(),
+            size: 0.03,
+            draw,
+        };
+        let Ok((rate, _)) = hqtst_rate_relaxed(&noisy, &bent, beads) else {
+            continue;
+        };
+        if let Some(RingRelaxation::Kept(reason)) = &rate.relaxation {
+            assert!(!reason.contains("it is open"), "{reason}");
+            named += usize::from(reason.contains("noise in the forces hides"));
+        }
+    }
+    assert!(named > 0);
 }
