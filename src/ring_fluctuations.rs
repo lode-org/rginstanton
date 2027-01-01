@@ -205,7 +205,7 @@ impl RingFluctuations {
         let nodes = ring.ring(path)?;
         let count = nodes.len();
         let links = ring.fluctuation_links(hessians)?;
-        let shape = motion.shape(&nodes, |v| stiffness(&links, v), "a ring")?;
+        let shape = motion.shape(&nodes, |v| stiffness(&links, v), |_| 0.0, "a ring")?;
         let orbit = motion.orbit_as(&nodes, shape)?;
         let rigid = &orbit.directions;
         let across: Vec<_> = (0..count)

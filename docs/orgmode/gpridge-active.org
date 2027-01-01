@@ -172,8 +172,8 @@ than raw support count:
   =[0, 1, 2, 4, 5, 6, 8, 9, 10]= agrees with full 11-image curvature to
   0.002%–0.15%.
 - Dropping the turning-point neighbors (=[0, 3, 5, 7, 10]=) degrades accuracy
-  by up to 80% at deep tunneling and loses the unstable mode
-  (=negative_modes = 0=) at $E = 0.15$.
+  by up to 80% at $E = 0.25$. At $E = 0.15$ it loses the unstable mode, and
+  the rate stops with an error.
 
 #+caption: Relative rate error against full 11-image curvature on a 64-bead ring (a) and curvature gradient cost per Cartesian degree of freedom versus worst-case error (b) for the coupled Eckart bath benchmark (~examples/support_subset_hessians.py~). Data: ~docs/data/support_subset_hessians.tsv~, drawn by ~docs/data/make_gpridge_active_figures.py~.
 #+attr_rst: :alt Relative rate error versus support placement and curvature gradient cost across 5- to 11-support Hessian schedules on a coupled Eckart benchmark. :width 100%

@@ -494,9 +494,12 @@ int main(void) {
     const rginstanton_status_t rated = rginstanton_lineb_solve(
         &cfg, N_IMAGES, 2, pair, pair_masses, alignments[i], 0.25, 2000, 8,
         held_pair, &field, pair_out, &result);
-    if (rated != RGINSTANTON_OK || rginstanton_lineb_free_molecule() != (i == 0) ||
-        rginstanton_lineb_free_motions() != motions[i] ||
-        strcmp(rginstanton_lineb_free_motion_names(), names[i]) != 0) {
+    const int stopped = rated == RGINSTANTON_INVALID_PARAMETER && motions[i] > 0 &&
+                        strstr(rginstanton_last_error(), i == 0 ? "molecular 2 in C" : names[i]) != NULL;
+    const int named = rated == RGINSTANTON_OK && rginstanton_lineb_free_molecule() == (i == 0) &&
+                      rginstanton_lineb_free_motions() == motions[i] &&
+                      strcmp(rginstanton_lineb_free_motion_names(), names[i]) == 0;
+    if (!stopped && !named) {
       fprintf(stderr, "alignment %d in a field of %g: %s, free %d, %d motions, %s, %s\n",
               alignments[i], field, rginstanton_status_name(rated),
               rginstanton_lineb_free_molecule(), rginstanton_lineb_free_motions(),
@@ -523,10 +526,12 @@ int main(void) {
   for (int i = 0; i < N_IMAGES; ++i) {
     every[i] = i;
     for (int k = 0; k < DOF; ++k) {
-      const double off = k == 1 ? 1. - pow(2. * i / (N_IMAGES - 1) - 1., 2) : 0.;
+      const double off = k == 1 ? 0.3 - 0.3 * pow(2. * i / (N_IMAGES - 1) - 1., 2) : 0.;
       wide[i * DOF + k] = out_pos[i * DOF + k] + off;
       curvature[i * DOF * DOF + k * (DOF + 1)] = 1.;
     }
+    const double s = 1. / cosh(out_pos[i * DOF]);
+    curvature[i * DOF * DOF] = 4. * s * s - 6. * s * s * s * s;
   }
   const rginstanton_status_t bowed = rginstanton_lineb_rate_from_hessians(
       &cfg, N_IMAGES, N_ATOMS, wide, masses, 0, 0.25, 32, N_IMAGES, every, curvature,

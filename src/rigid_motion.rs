@@ -306,10 +306,15 @@ impl RigidMotion {
     /// have the curvatures `a + b r^2` and `a + 3 b r^2`. Their ratio does not
     /// depend on how far the forces left have moved the atoms, so noise in the
     /// forces does not change the answer.
+    ///
+    /// Noise in the second derivatives themselves can. `noise` is the standard
+    /// deviation that it gives the stiffness against a direction, and an answer
+    /// that twice of it could turn into the other one is an error.
     pub(crate) fn shape(
         &self,
         path: &[Array1<f64>],
         stiffness: impl Fn(&Array1<f64>) -> Array1<f64>,
+        noise: impl Fn(&Array1<f64>) -> f64,
         what: &str,
     ) -> Result<Shape, SaddleError> {
         let Self::Molecule(metric) = self else {
@@ -334,11 +339,24 @@ impl RigidMotion {
         }
         let single: f64 = bends.iter().map(|v| v.abs()).sum();
         let bent = bends.iter().sum::<f64>().max(STIFFNESS * single);
-        if turned.abs() <= TURNS * bent {
+        let ratio = turned / bent;
+        let is_bent = turned.abs() <= TURNS * bent;
+        let is_line = (BENDS..=BENDS.recip()).contains(&ratio);
+        let [turn_noise, bend_noise] = [turn, &bend].map(|v| 2.0 * noise(v));
+        let could_be_bent = turned.abs() - turn_noise <= TURNS * (bent + bend_noise);
+        let could_be_line = turned + turn_noise >= BENDS * (bent - bend_noise)
+            && turned - turn_noise <= BENDS.recip() * (bent + bend_noise);
+        let by_noise = turn_noise + bend_noise > 0.0
+            && ((could_be_bent && !is_bent) || (could_be_line && !is_line));
+        if by_noise {
+            return Err(SaddleError::Invalid(format!(
+                "noise in the forces hides in the Hessians whether the molecule of {what} is linear, and so how many rotations it has. Take the Hessians over a longer step, or from forces with less noise"
+            )));
+        }
+        if is_bent {
             return Ok(Shape::Bent);
         }
-        let ratio = turned / bent;
-        if (BENDS..=BENDS.recip()).contains(&ratio) {
+        if is_line {
             return Ok(Shape::Line);
         }
         Err(SaddleError::Invalid(format!(

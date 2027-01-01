@@ -224,13 +224,15 @@ void warn(const std::string &text) {
   if (!text.empty() && PyErr_WarnEx(PyExc_RuntimeWarning, text.c_str(), 1) < 0) throw nb::python_error();
 }
 
-/** A rate is there although the surface failed: it did so at a moved copy of
- * the molecule. Only an interrupt still counts then. */
-void rethrow_unless_rated(rgbind::CallContext &ctx, rginstanton_status_t status) {
+/** The surface failed, but not for this status: it did so beside the path or at
+ * a moved copy of the molecule, which a rate does without. Only an interrupt
+ * still counts then. */
+void rethrow_if_it_counts(rgbind::CallContext &ctx, rginstanton_status_t status) {
   try {
     ctx.rethrow_if_set();
   } catch (nb::python_error &error) {
-    if (status != RGINSTANTON_OK || !error.matches(PyExc_Exception)) throw;
+    const bool stopped = status != RGINSTANTON_OK && status != RGINSTANTON_INVALID_PARAMETER;
+    if (stopped || !error.matches(PyExc_Exception)) throw;
   }
 }
 
@@ -358,7 +360,7 @@ LinebResultPy lineb_solve_python(nb::callable fn, Matrix positions, Vector atom_
   const bool lower_limit = rginstanton_lineb_path_error_is_lower_limit() != 0;
   if (ctx.has_error()) {
     try {
-      rethrow_unless_rated(ctx, status);
+      rethrow_if_it_counts(ctx, status);
     } catch (nb::python_error &error) {
       if (resolved_fields_json && counts.optimizer > 0) {
         nb::dict observations;
@@ -485,7 +487,7 @@ LinebResultPy lineb_rate_from_hessians_python(
   const double path_error = rginstanton_lineb_log_rate_path_error();
   const double hessian_error = rginstanton_lineb_log_rate_hessian_error();
   const bool lower_limit = rginstanton_lineb_path_error_is_lower_limit() != 0;
-  rethrow_unless_rated(ctx, status);
+  rethrow_if_it_counts(ctx, status);
   if (status != RGINSTANTON_OK) {
     if (!state.error.empty()) throw std::invalid_argument(state.error);
     throw std::runtime_error(std::string(rginstanton_status_name(status)) + ": " +
@@ -588,7 +590,7 @@ NB_MODULE(_core, m) {
           return values;
       }, "Measured return-turn agreement in the surface's units, or None.")
       .def_ro("negative_modes", &LinebResultPy::negative_modes,
-              "Number of negative retained fluctuation eigenvalues, or None without a rate.")
+              "Number of negative retained fluctuation eigenvalues, or None without a rate. It is one, because a rate with another number is an error.")
       .def_ro("energy_noise", &LinebResultPy::energy_noise,
               "Standard deviation of the noise in the energies where it decided how finely half_period was measured, or None.")
       .def_ro("log_rate_path_error", &LinebResultPy::log_rate_path_error,
@@ -657,7 +659,7 @@ NB_MODULE(_core, m) {
       "Fixed-energy LI-NEB path and optional harmonic rate. positions is (n_images, 3N). "
       "atom_masses is one positive mass per atom; molecular=False expands them to coordinates, "
       "molecular=True aligns each image of the free molecule to the one before it. "
-      "A rate of a free molecule with molecular=False is wrong and gives a RuntimeWarning. "
+      "A rate of a free molecule with molecular=False is wrong and gives an error or a RuntimeWarning. "
       "adjacent_alignment=False aligns every image to the first one, which makes the action too large when the molecule turns far along the band. The default callback receives one image. "
       "With batch_surface=True, surface(x) receives (rows, 3N) and returns (rows,) energies "
       "and (rows, 3N) gradients in input order. Call counts count geometries. "
