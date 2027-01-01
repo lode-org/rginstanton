@@ -219,6 +219,41 @@ fn half_a_ring_and_the_whole_one_have_one_rate() {
     }
 }
 
+/// A mirrored ring stores half of its nodes, and noise in their forces counts as
+/// in the whole ring.
+#[test]
+fn half_a_ring_and_the_whole_one_have_one_error_by_noise() {
+    let links = 200;
+    let [half, whole] = [
+        (links / 2, RingClosure::Reflected),
+        (links, RingClosure::Periodic),
+    ]
+    .map(|(nodes, closure)| {
+        let free = Array2::zeros((1, 1));
+        let kind = ReferenceDiscretization::default();
+        RingAction::new(free.view(), kind, PERIOD, nodes, closure).unwrap()
+    });
+    let start: Vec<_> = times(&half).iter().map(|t| array![bounce(*t)]).collect();
+    let state = relaxed(&half, &start, None, &Cubic);
+    let minimum = stationary(Array1::zeros(1), &Cubic);
+    let well = MetastableWell::new(minimum, RigidMotion::Held, HBAR).unwrap();
+    let hessians = hessians(&state.path, &Cubic);
+    let there: Vec<_> = (0..links / 2).chain((0..links / 2).rev()).collect();
+    for noise in [0.0, 1e-4, 1e-2] {
+        let mut native = state.native.clone();
+        for (j, at) in native.iter_mut().enumerate() {
+            at.gradient[0] += noise * (2.0 * (j * j) as f64).sin();
+        }
+        let own = well.ring_rate(&half, &state.path, &native, &hessians);
+        let path: Vec<_> = there.iter().map(|j| state.path[*j].clone()).collect();
+        let native: Vec<_> = there.iter().map(|j| native[*j].clone()).collect();
+        let hessians: Vec<_> = there.iter().map(|j| hessians[*j].clone()).collect();
+        let other = well.ring_rate(&whole, &path, &native, &hessians);
+        let ratio = own.unwrap().log_rate_error / other.unwrap().log_rate_error;
+        assert!((ratio - 1.0).abs() < 1e-8, "{noise}: {ratio}");
+    }
+}
+
 /// The energy of [`Cubic`] along the floor `y = x^2` of a valley and a spring
 /// of the constant 4 across it. The floor gets steeper on the way out, and
 /// with it the direction across stiffer than the constant tells.
