@@ -419,8 +419,15 @@ def test_a_rate_says_what_the_step_and_noise_of_its_hessians_do() -> None:
         energy, gradient = surface(x)
         return energy, gradient + 1e-6 * draw.normal(size=x.shape)
 
-    with pytest.warns(RuntimeWarning, match="noise in the forces puts the Hessians off: set interpolated_hessian=True"):
-        assert solve(noisy).log_rate_hessian_error > 0.5
+    for images in (False, True):
+        with pytest.warns(RuntimeWarning, match="noise in the forces or the step puts the Hessians off"):
+            short = solve(noisy, interpolated_hessian=images, image_hessian_step=1e-5)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            result = solve(noisy, interpolated_hessian=images)
+        assert short.log_rate_hessian_error > 0.5
+        assert abs(result.log_rate_over_reactant - right.log_rate_over_reactant) < 0.05
+        assert result.curvature_evaluations == short.curvature_evaluations + 2 * 3
     step = 1e-5 * np.eye(3)
     raw = np.stack([(noisy(x + step)[1] - noisy(x - step)[1]) / 2e-5 for x in right.positions])
 

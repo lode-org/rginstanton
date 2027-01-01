@@ -154,7 +154,6 @@ impl<S: PointSurface> Ring<'_, S> {
 
     /// Size of the change of `ln k` when every Hessian loses `excess`. `None`
     /// where the fluctuations do not resolve it.
-    #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
     pub(super) fn without(&self, chain: &CyclicChain<'_>, excess: &Array2<f64>) -> Option<f64> {
         let hessians: Vec<_> = self.hessians.iter().map(|h| h - excess).collect();
         let links = links(&hessians);

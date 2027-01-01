@@ -8,11 +8,13 @@ use ndarray::{Array1, Array2, ArrayView1};
 use rginstanton::{
     HqtstRate, LinebPath, LinebRateOrbit, RingRelaxation, cartesian_image_hessian,
     hqtst_rate_from_image_hessians, hqtst_rate_interpolated_hessian,
-    hqtst_rate_interpolated_hessian_with_step, hqtst_rate_relaxed,
-    hqtst_rate_relaxed_from_support_hessians, hqtst_rate_relaxed_interpolated_hessian,
+    hqtst_rate_interpolated_hessian_observed, hqtst_rate_interpolated_hessian_with_step,
+    hqtst_rate_relaxed, hqtst_rate_relaxed_from_support_hessians,
+    hqtst_rate_relaxed_interpolated_hessian,
 };
 use rginstanton::{
     LinebConfig, LinebSession, LinebStatus, Masses, PointSurface, SaddleError, hqtst_rate,
+    hqtst_rate_with_step,
 };
 
 struct Eckart;
@@ -779,10 +781,16 @@ fn linear_molecule_gauge_modes_and_rates_are_so3_invariant() {
         // 3 atoms × 3 × 8 beads = 72 DOF; 5 rigid + 1 velocity = 6 gauge modes => 66 physical modes.
         assert_eq!(r_dir.modes, 9 * beads - 6);
         assert_eq!(r_dir.negative_modes, 1);
-        rates.push(r_dir.log_rate_over_reactant);
+        // The error of the default step depends on the axes.
+        let short = hqtst_rate_with_step(&surf, &path, beads, 1e-5, false);
+        let short = short.unwrap().0.log_rate_over_reactant;
+        let off = (r_dir.log_rate_over_reactant - short).abs();
+        assert!(off < 1e-3 && off < r_dir.log_rate_hessian_error.unwrap());
+        rates.push(short);
         #[cfg(feature = "lineb-interpolated-hessian")]
         {
-            let r_int = hqtst_rate_interpolated_hessian(&surf, &path, beads).unwrap();
+            let r_int =
+                hqtst_rate_interpolated_hessian_with_step(&surf, &path, beads, 1e-5).unwrap();
             assert_eq!(r_int.modes, 9 * beads - 6);
             assert_eq!(r_int.negative_modes, 1);
             interp_rates.push(r_int.log_rate_over_reactant);
@@ -2913,7 +2921,7 @@ fn a_rate_tells_what_noise_in_its_hessians_does_to_it() {
     let (mut within, mut square, mut told) = ([0; 2], [0.0; 2], [0.0; 2]);
     let draws = 40;
     for draw in 1..=draws {
-        let noisy = NoisyBend::new(1e-7, f64::INFINITY, draw);
+        let noisy = NoisyBend::new(2e-5, f64::INFINITY, draw);
         let rates = [
             (hqtst_rate(&noisy, &band, 32).unwrap(), &direct),
             (
@@ -2954,6 +2962,115 @@ fn a_rate_tells_what_noise_in_its_hessians_does_to_it() {
     assert_eq!(raw.log_rate_over_reactant, even.log_rate_over_reactant);
     assert!(raw.log_rate_hessian_error.unwrap() > 0.01, "{raw:?}");
     assert_eq!(even.log_rate_hessian_error, Some(0.0));
+}
+
+/// A bend that gives its own products.
+#[cfg(feature = "lineb-interpolated-hessian")]
+struct OwnProducts(SoftBend);
+
+#[cfg(feature = "lineb-interpolated-hessian")]
+impl PointSurface for OwnProducts {
+    fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+        self.0.eval(x)
+    }
+
+    fn hessian_vector(
+        &self,
+        x: ArrayView1<f64>,
+        v: ArrayView1<f64>,
+    ) -> Result<Option<Array1<f64>>, SaddleError> {
+        let gradient = |step: f64| self.0.eval((&x + &(&v * step)).view());
+        let (up, down) = (gradient(1e-5)?.1, gradient(-1e-5)?.1);
+        Ok(Some((up - down) / 2e-5))
+    }
+}
+
+/// Noise in the forces is divided by the step, and the error of a longer one is
+/// taken out.
+#[cfg(feature = "lineb-interpolated-hessian")]
+#[test]
+fn the_default_step_of_the_hessians_stands_noise_in_the_forces() {
+    let band = bent_band(SoftBend::REST);
+    let rate = |surface: &NoisyBend, images: bool, step: Option<f64>| {
+        if images {
+            let rate =
+                hqtst_rate_interpolated_hessian_observed(surface, &band, 32, step, false).unwrap();
+            return rate.0;
+        }
+        match step {
+            Some(step) => {
+                hqtst_rate_with_step(surface, &band, 32, step, false)
+                    .unwrap()
+                    .0
+            }
+            None => hqtst_rate(surface, &band, 32).unwrap(),
+        }
+    };
+    let coordinates = band.cartesian.ncols();
+    let length: f64 = (1..band.cartesian.nrows())
+        .map(|j| &band.cartesian.row(j) - &band.cartesian.row(j - 1))
+        .map(|link| link.dot(&link).sqrt())
+        .sum();
+    let quiet = NoisyBend::new(0.0, f64::INFINITY, 1);
+    for (images, places) in [(true, band.cartesian.nrows()), (false, 17)] {
+        let exact = rate(&quiet, images, Some(1e-5));
+        let ours = rate(&quiet, images, None);
+        let given = rate(&quiet, images, Some(3e-3 * length));
+        let off =
+            |rate: &HqtstRate| (rate.log_rate_over_reactant - exact.log_rate_over_reactant).abs();
+        assert!(off(&ours) < 0.4 * off(&given), "{ours:?}");
+        assert!(ours.log_rate_hessian_error.unwrap() > off(&ours));
+        assert_eq!(given.curvature_evaluations, 2 * coordinates * places);
+        assert_eq!(ours.curvature_evaluations, 2 * coordinates * (places + 1));
+        assert_eq!(exact.path_error_evaluations, ours.path_error_evaluations);
+
+        let draws = 20;
+        let (mut long, mut short) = (0.0_f64, 0.0_f64);
+        for draw in 1..=draws {
+            let noisy = NoisyBend::new(1e-6, f64::INFINITY, draw);
+            long = long.max(off(&rate(&noisy, images, None)));
+            short += off(&rate(&noisy, images, Some(1e-5))) / draws as f64;
+        }
+        assert!(long < 0.01 && short > 0.1, "{long} and {short}");
+
+        // The forces end between the first and the second step.
+        let highest = band
+            .cartesian
+            .column(1)
+            .iter()
+            .fold(f64::MIN, |a, b| a.max(*b));
+        let blind = rate(
+            &NoisyBend::new(0.0, highest + 4.5e-3 * length, 1),
+            images,
+            None,
+        );
+        assert_eq!(blind.log_rate_over_reactant, given.log_rate_over_reactant);
+        assert!(blind.path_error_is_lower_limit && !ours.path_error_is_lower_limit);
+    }
+    assert!(hqtst_rate_with_step(&quiet, &band, 32, 1e-13, false).is_err());
+    assert!(hqtst_rate_with_step(&quiet, &band, 32, -1e-3, false).is_err());
+
+    let own = OwnProducts(SoftBend { beside: true });
+    let ours = hqtst_rate(&own, &band, 32).unwrap();
+    let (given, orbit) = hqtst_rate_with_step(&own, &band, 32, 0.1, true).unwrap();
+    assert_eq!(ours.log_rate_over_reactant, given.log_rate_over_reactant);
+    assert_eq!(ours.curvature_evaluations, given.curvature_evaluations);
+    assert_eq!(ours.log_rate_hessian_error, given.log_rate_hessian_error);
+    assert_eq!(orbit.unwrap().positions.nrows(), 32);
+
+    let loose = bent_band(0.45);
+    let noisy = NoisyBend::new(1e-6, f64::INFINITY, 3);
+    let relaxed = |surface: &NoisyBend, step: Option<f64>| {
+        hqtst_rate_relaxed_interpolated_hessian(surface, &loose, 32, step)
+            .unwrap()
+            .0
+    };
+    let (exact, ours) = (relaxed(&quiet, Some(1e-5)), relaxed(&noisy, None));
+    let relaxation =
+        |rate: &HqtstRate| matches!(rate.relaxation, Some(RingRelaxation::Relaxed { .. }));
+    assert!(relaxation(&exact) && relaxation(&ours), "{ours:?}");
+    let off = (ours.log_rate_over_reactant - exact.log_rate_over_reactant).abs();
+    assert!(off < 0.01 && off < ours.log_rate_hessian_error.unwrap());
 }
 
 /// The three rates that relax their ring, each beside the one that does not.
