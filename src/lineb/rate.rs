@@ -260,8 +260,12 @@ pub enum RingRelaxation {
 /// band. All together takes two to three times the evaluations of the rate
 /// alone.
 ///
-/// When the ring does not come to rest as a saddle with one direction down, or
-/// the surface fails on the way, the rate and its error are those of the band
+/// A molecule that is bent on the band can come to rest on a line, and the rate
+/// then has two rotations of it in place of three.
+///
+/// When the ring does not come to rest as a saddle with one direction down, when
+/// its Hessians leave open whether the molecule is linear, or when the surface
+/// fails on the way, the rate and its error are those of the band
 /// and [`HqtstRate::relaxation`] tells why. The orbit is the ring that the rate
 /// belongs to.
 pub fn hqtst_rate_relaxed<S: PointSurface>(
@@ -510,7 +514,14 @@ fn hqtst_rate_observed<S: PointSurface>(
     let block =
         |bead: usize, v: &ArrayView1<f64>| blocks[bead.min(beads - bead)].dot(v) + 2.0 * kappa * v;
     let noise = &measured.uneven;
-    let (gauges, shape) = gauge_modes(&replicas.weighted, &path.masses, kappa, block, noise)?;
+    let (gauges, shape) = gauge_modes(
+        &replicas.weighted,
+        &path.masses,
+        kappa,
+        block,
+        noise,
+        "the band",
+    )?;
     let spectrum = deflated_log_abs_det(beads * dof, &gauges, kappa, |vector| {
         let mut out = Array1::zeros(vector.len());
         for bead in 0..beads {
@@ -1363,7 +1374,27 @@ fn relaxed<S: PointSurface>(
         .map(|bead| half.hessians[own(bead)].clone())
         .collect();
     let energies: Vec<_> = (0..beads).map(|bead| half.energies[own(bead)]).collect();
-    let gauges = flat_directions(&places, masses, shape)?;
+    let unknown = || (Uneven::at_each(Vec::new()), StepCheck::NotNeeded);
+    let (uneven, check) = last.take().unwrap_or_else(unknown);
+    let block = |bead: usize| {
+        let mut block = hessians[bead].clone();
+        block.diag_mut().mapv_inplace(|value| value + 2.0);
+        block
+    };
+    // A bent molecule can come to rest on a line, which has one rotation less.
+    let known = gauge_modes(
+        &places,
+        masses,
+        1.0,
+        |bead, v| block(bead).dot(v),
+        &uneven,
+        "the relaxed ring",
+    );
+    let (gauges, shape) = match known {
+        Ok(known) => known,
+        Err(SaddleError::Invalid(reason)) => return Ok(Err(reason)),
+        Err(error) => return Err(error),
+    };
     let links = links(&hessians);
     let chain = CyclicChain::new(&links, None, columns(&gauges).as_ref().map(|g| g.view()))?;
     let determinant = chain.determinant();
@@ -1388,11 +1419,6 @@ fn relaxed<S: PointSurface>(
             row += &(&places.row(bead) - &places.row(near));
         }
     }
-    let block = |bead: usize| {
-        let mut block = hessians[bead].clone();
-        block.diag_mut().mapv_inplace(|value| value + 2.0);
-        block
-    };
     let response = held_response(block, &gauges, &force);
     let ring = Ring {
         surface: counted,
@@ -1404,8 +1430,6 @@ fn relaxed<S: PointSurface>(
         gauges: &gauges,
         force: &force,
     };
-    let unknown = || (Uneven::at_each(Vec::new()), StepCheck::NotNeeded);
-    let (uneven, check) = last.take().unwrap_or_else(unknown);
     // A given step is as wrong on the band as here.
     let known = SecondStep::known(check);
     let second = match known.on(counted) {
@@ -1446,9 +1470,10 @@ fn relaxed<S: PointSurface>(
             motions: 0,
         },
     )?;
-    // The band has the same noise and step in its error.
+    // The band has the same noise and step in its error. With another number of
+    // rotations its rate is off by far more than that.
     let before = match band.negative_modes {
-        1 => band.log_rate_path_error.unwrap_or(f64::INFINITY),
+        1 if shape == start.shape => band.log_rate_path_error.unwrap_or(f64::INFINITY),
         _ => f64::INFINITY,
     };
     match rate.log_rate_path_error {
@@ -1985,7 +2010,14 @@ fn interpolated_rate_on_supports<S: PointSurface>(
     let mut uneven = uneven.along(&support_knots, &replicas.parameter);
     let blocks = interpolated_blocks(&hessians, &support_knots, &replicas.parameter, dof, kappa)?;
     let block = |bead: usize, v: &ArrayView1<f64>| blocks[bead].dot(v);
-    let (gauges, shape) = gauge_modes(&replicas.weighted, &path.masses, kappa, block, &uneven)?;
+    let (gauges, shape) = gauge_modes(
+        &replicas.weighted,
+        &path.masses,
+        kappa,
+        block,
+        &uneven,
+        "the band",
+    )?;
     let modes = beads * dof - gauges.len();
     let force = replica_force(path, &replicas, kappa, |bead| gradients.row(bead))?;
     let (spectrum, response) = ring_spectrum(&blocks, kappa, gauges.clone(), &force)?;
@@ -2510,13 +2542,15 @@ fn cartesian_length(path: &LinebPath<impl Sized>) -> f64 {
 }
 
 /// The directions in which the action of the ring is flat. `block` applies the
-/// second derivatives by one replica, with those of its two springs.
+/// second derivatives by one replica, with those of its two springs. `what` the
+/// molecule belongs to is for the errors.
 fn gauge_modes(
     beads: &Array2<f64>,
     masses: &Masses,
     kappa: f64,
     block: impl Fn(usize, &ArrayView1<f64>) -> Array1<f64>,
     noise: &Uneven,
+    what: &str,
 ) -> Result<(Vec<Array1<f64>>, Shape), SaddleError> {
     let mut shape = Shape::Bent;
     if masses.atoms.is_some() {
@@ -2534,7 +2568,7 @@ fn gauge_modes(
         };
         let motion = RigidMotion::Molecule(masses.metric().clone());
         let noise = |v: &Array1<f64>| noise.noise_along(v, count);
-        shape = motion.shape(&ring, stiffness, noise, "the band")?;
+        shape = motion.shape(&ring, stiffness, noise, what)?;
     }
     Ok((flat_directions(beads, masses, shape)?, shape))
 }
