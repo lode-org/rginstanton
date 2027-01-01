@@ -58,7 +58,7 @@ pub(super) struct Ring<'a, S> {
 }
 
 /// The loop of springs with these Hessians, on the complement of the gauges.
-fn links(hessians: &[Array2<f64>]) -> Vec<GaussianSegment> {
+pub(super) fn links(hessians: &[Array2<f64>]) -> Vec<GaussianSegment> {
     let end = |bead: usize| {
         let mut half = &hessians[bead % hessians.len()] * 0.5;
         half.diag_mut().mapv_inplace(|value| value + 1.0);
@@ -76,7 +76,7 @@ fn links(hessians: &[Array2<f64>]) -> Vec<GaussianSegment> {
         .collect()
 }
 
-fn columns(gauges: &[Array1<f64>]) -> Option<Array2<f64>> {
+pub(super) fn columns(gauges: &[Array1<f64>]) -> Option<Array2<f64>> {
     let views: Vec<_> = gauges.iter().map(|gauge| gauge.view()).collect();
     ndarray::stack(Axis(1), &views).ok()
 }

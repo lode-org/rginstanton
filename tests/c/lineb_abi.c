@@ -511,6 +511,23 @@ int main(void) {
             rginstanton_lineb_log_rate_path_error(), path_error, rginstanton_last_error());
     return 1;
   }
+  const double bowed_rate = result.log_rate_over_reactant;
+  const int64_t bowed_calls = result.rate_calls;
+  if (rginstanton_lineb_ring_relaxed() != 0 || *rginstanton_lineb_ring_kept_reason())
+    return fail("ring relaxed without the option", bowed);
+  const rginstanton_status_t eased = rginstanton_lineb_rate_from_hessians(
+      &cfg, N_IMAGES, N_ATOMS, wide, masses, 0, 0.25, 32, N_IMAGES, every, curvature,
+      surface, NULL, RGINSTANTON_LINEB_RELAX_RING, &result, NULL, NULL);
+  if (eased != RGINSTANTON_OK || rginstanton_lineb_ring_relaxed() != 1 ||
+      *rginstanton_lineb_ring_kept_reason() ||
+      !(rginstanton_lineb_log_rate_path_error() < 0.1) ||
+      result.log_rate_over_reactant == bowed_rate || result.rate_calls <= bowed_calls) {
+    fprintf(stderr, "relaxed ring: %s, %d, path error %g, %s, %s\n",
+            rginstanton_status_name(eased), rginstanton_lineb_ring_relaxed(),
+            rginstanton_lineb_log_rate_path_error(), rginstanton_lineb_ring_kept_reason(),
+            rginstanton_last_error());
+    return 1;
+  }
 
   const int64_t large[] = {RGINSTANTON_LINEB_MAX_BEADS + 1, (int64_t)1 << 40, INT64_MAX};
   const int64_t ends[2] = {0, N_IMAGES - 1};

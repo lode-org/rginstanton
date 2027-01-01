@@ -18,7 +18,7 @@ _OPTIONS = {
     "endpointConvergence": "endpoint_convergence", "projectedVerlet": "projected_verlet",
     "interpolatedForceClock": "interpolated_force_clock",
     "interpolatedHessian": "interpolated_hessian", "imageHessianStep": "image_hessian_step",
-    "adjacentAlignment": "adjacent_alignment",
+    "adjacentAlignment": "adjacent_alignment", "relaxRing": "relax_ring",
     "method": "method", "lbfgsMemory": "lbfgs_memory", "lbfgsH0": "lbfgs_h0",
     "fireVariant": "fire_variant", "quickminAdapt": "quickmin_adapt",
 }
@@ -35,6 +35,7 @@ _NON_NEGATIVE = ("opt_tol", "perp_tol", "max_move")
 _BOOLEANS = (
     "molecular", "linear_seed", "endpoint_convergence", "projected_verlet",
     "interpolated_force_clock", "interpolated_hessian", "adjacent_alignment",
+    "relax_ring",
 )
 _MIN_RGCONF = (0, 6, 0, 1)
 _METHODS = {
