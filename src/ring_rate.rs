@@ -88,7 +88,7 @@ use crate::harmonic_reference::PotentialEvaluation;
 use crate::loop_rate::{FamilyLoop, log_family_rate};
 use crate::orbit_check::{refuse_wrong_forces, require_orbit};
 use crate::path_search::{norm, root_mean_square};
-use crate::rigid_motion::{Holder, RigidMotion, RigidOrbit, Shape};
+use crate::rigid_motion::{RigidMotion, RigidOrbit, Shape};
 use crate::ring::{RingAction, RingClosure, RingEvaluation};
 use crate::ring_fluctuations::{HeldLoop, RingFluctuations};
 use crate::segment_chain::{Inertia, require_reduced_planck};
@@ -111,7 +111,12 @@ pub struct StationaryPoint {
 impl StationaryPoint {
     fn shape(&self, motion: &RigidMotion, hessian: &Array2<f64>) -> Result<Shape, SaddleError> {
         let path = from_ref(&self.position);
-        motion.shape(path, |v| hessian.dot(v), |_| 0.0, Holder::Point)
+        motion.shape(
+            path,
+            |v| hessian.dot(v),
+            |_| 0.0,
+            crate::rigid_motion::Holder::Point,
+        )
     }
 
     /// Orthonormal directions across the rigid motions, one per column, the
