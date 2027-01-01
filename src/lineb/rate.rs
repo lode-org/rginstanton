@@ -1358,6 +1358,7 @@ fn relaxed<S: PointSurface>(
         rigid: |ring: &Array2<f64>| rigid_directions(ring, masses, shape),
         measure: |places: &Array2<f64>| {
             let mut found = measure(counted, places)?;
+            found.look_for_noise(masses);
             found.hessians.iter_mut().for_each(|h| *h /= kappa);
             found.uneven.scale(1.0 / kappa);
             last.replace(Some((found.uneven, found.step.over(kappa))));
