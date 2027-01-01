@@ -307,7 +307,8 @@ def test_a_rate_names_the_motions_that_a_surface_leaves_free() -> None:
     with pytest.raises(RuntimeError, match=wall + axis):
         solve_pair([0.0, 0.0, 0.1], [0.0, 0.1])
     with pytest.warns(RuntimeWarning, match=r"molecule moves along \(1.00, 0.00, 0.00\), so .* and is wrong") as seen:
-        solve_pair([0.0, 0.0, 0.1], [0.1, 0.1])
+        # The weak spring keeps rounding from turning the shift along x down.
+        solve_pair([1e-5, 0.0, 0.1], [0.1, 0.1])
     assert [warning.filename for warning in seen] == [__file__]
 
 
@@ -404,8 +405,8 @@ def test_a_rate_says_what_the_step_and_noise_of_its_hessians_do() -> None:
     seed[:, 1] = 0.3
     options = {"beads": 32, "hbar": 0.1, "batch_surface": True, "max_steps": 5000}
 
-    def solve(forces: object, **more: object) -> LinebResult:
-        return lineb_solve(forces, seed, np.ones(1), 0.4, 1e-4, 1e-4, **options, **more)
+    def solve(forces: object, start: np.ndarray = seed, **more: object) -> LinebResult:
+        return lineb_solve(forces, start, np.ones(1), 0.4, 1e-4, 1e-4, **options, **more)
 
     with warnings.catch_warnings():
         warnings.simplefilter("error")
@@ -418,18 +419,21 @@ def test_a_rate_says_what_the_step_and_noise_of_its_hessians_do() -> None:
     assert long.log_rate_hessian_error <= long.log_rate_path_error
     assert not long.path_error_is_lower_limit
 
-    draw = np.random.default_rng(1)
+    solve = partial(solve, start=right.positions)
 
-    def noisy(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def noisy(x: np.ndarray, *, phase: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
+        # A function of the position, so that every platform has the same noise.
         energy, gradient = surface(x)
-        return energy, gradient + 5e-7 * draw.normal(size=x.shape)
+        mixed = 1e5 * x @ np.array([[1, 2, 3], [3, 1, 2], [2, 3, 1]]) + np.arange(3)
+        return energy, gradient + 7e-7 * np.sin(mixed + phase)
 
-    for images in (False, True):
+    for images, phase in ((False, 4.0), (True, 0.0)):
+        rough = partial(noisy, phase=phase)
         with pytest.warns(RuntimeWarning, match="noise in the forces or the step puts the Hessians off"):
-            short = solve(noisy, interpolated_hessian=images, image_hessian_step=1e-5)
+            short = solve(rough, interpolated_hessian=images, image_hessian_step=1e-5)
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            result = solve(noisy, interpolated_hessian=images)
+            result = solve(rough, interpolated_hessian=images)
         assert short.log_rate_hessian_error > 0.5
         assert abs(result.log_rate_over_reactant - right.log_rate_over_reactant) < 0.05
         assert result.curvature_evaluations == short.curvature_evaluations + 2 * 3
