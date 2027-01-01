@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- rginstanton uses rgmin 2.3 or a later 2.x and, with the feature `rgpot`, rgpot-core 4.1. A program that uses this feature together with the newest rgmin links again. `RgpotSurface::new` takes an engine of rgpot-core 4.1.
+
 ## [0.10.0] - 2026-12-31
 
 This release takes a harmonic bath out of the rate, in Rust only, and fits each image of a molecule to the one before it by default in Rust and Python.
