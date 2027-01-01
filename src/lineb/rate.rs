@@ -635,6 +635,7 @@ fn hqtst_rate_observed<S: PointSurface>(
             let wide = at(middle, 2.0 * step.length).map(|products| halves(products.block));
             measured.correct(middle, 2, wide);
         }
+        measured.look_for_noise(&path.masses);
         Ok(measured)
     })?;
     with_one_down(found, wrong)
@@ -654,7 +655,7 @@ struct Start<'a> {
 
 /// The rate of the stationary ring next to that of `band`, or `band` with the
 /// reason why there is none. `measure` gives the mass-weighted Hessians at the
-/// distinct replicas.
+/// distinct replicas, with their noise looked for where they were measured.
 fn relax_rate<S: PointSurface>(
     surface: &S,
     path: &LinebPath<impl Sized>,
@@ -1372,7 +1373,6 @@ fn relaxed<S: PointSurface>(
         rigid: |ring: &Array2<f64>| rigid_directions(ring, masses, shape),
         measure: |places: &Array2<f64>| {
             let mut found = measure(counted, places)?;
-            found.look_for_noise(masses);
             found.hessians.iter_mut().for_each(|h| *h /= kappa);
             found.uneven.scale(1.0 / kappa);
             last.replace(Some((found.uneven, found.step.over(kappa))));
@@ -1548,6 +1548,8 @@ fn hessians_along<S: PointSurface>(
             let middle = middle_of(places);
             measured.correct(middle, 2, at(middle, 2.0 * step.length));
         }
+        // Between these places the Hessians are interpolated, and so is their noise.
+        measured.look_for_noise(masses);
         Ok(measured)
     };
     if places.nrows() <= most.max(4) {
@@ -3265,6 +3267,46 @@ mod tests {
         assert!(by_noise.iter().all(|seen| *seen > 0.01), "{by_noise:?}");
         assert!(seen(0.0, 0.0, 1e-4).iter().all(|seen| *seen < 1e-3));
         assert_eq!(seen(0.01, 0.05, 0.0), [0.0; 2]);
+    }
+
+    /// Two atoms in a field of the fourth power, which pulls more the further out
+    /// they are.
+    #[cfg(feature = "lineb-interpolated-hessian")]
+    struct Outside;
+
+    #[cfg(feature = "lineb-interpolated-hessian")]
+    impl PointSurface for Outside {
+        fn eval(&self, x: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+            let (bond, sum) = (x[3] - x[0] - 2.0, x[0] + x[3]);
+            let mut gradient = Array1::zeros(6);
+            gradient[0] = sum.powi(3) - bond;
+            gradient[3] = sum.powi(3) + bond;
+            Ok((0.5 * bond * bond + 0.25 * sum.powi(4), gradient))
+        }
+    }
+
+    #[cfg(feature = "lineb-interpolated-hessian")]
+    #[test]
+    fn interpolated_hessians_have_the_noise_of_the_measured_ones() {
+        let masses = Masses::molecule(&[1.0, 1.0]).unwrap();
+        let places = Array2::from_shape_fn((10, 6), |(i, k)| match k {
+            0 => 0.1 * i as f64 - 1.0,
+            3 => 0.1 * i as f64 + 1.0,
+            _ => 0.0,
+        });
+        let step = Step {
+            length: 1e-3,
+            ours: false,
+        };
+        let seen = |places: &Array2<f64>, most: usize| {
+            let measured = hessians_along(&Outside, &masses, places, step, most).unwrap();
+            let size = |seen: &Array2<f64>| seen.pow2().sum().sqrt();
+            measured.uneven.seen.iter().map(size).collect::<Vec<_>>()
+        };
+        let along = seen(&places, 4);
+        let measured = seen(&places.select(Axis(0), &[0, 3, 6, 9]), 4);
+        assert_eq!(along, measured);
+        assert!(measured[3] > 2.0 * measured[2] && measured[2] > 2.0 * measured[1]);
     }
 
     #[test]
