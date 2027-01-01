@@ -1,0 +1,189 @@
+#+TITLE: Levels of anharmonic vibrations
+#+OPTIONS: toc:nil num:nil ^:{}
+
+A rate needs the levels of its reactant and of the vibrations across its path. Far
+from a parabola the harmonic ones are off: the stretch of a diatomic molecule, a soft
+bend of a linear saddle, a turn with a small barrier. This page covers the
+energy levels of such a vibration in one, two or three coordinates, and $\ln Q$ of
+their sum at a temperature. Each result has an error. Rust, C and Python have all of it.
+
+* The levels of a diatomic molecule
+
+The Hamiltonian has a mass for each coordinate and no other coupling than the
+potential:
+
+\[ H = -\sum_a \frac{\hbar^2}{2 m_a}\,\frac{\partial^2}{\partial q_a^2} + V(q_1, q_2, q_3). \]
+
+You give the coordinates with their ranges and masses, $\hbar$ in your units, and
+the potential as a function. The function receives many places at once. The grid is chosen
+for you.
+
+#+begin_src python
+import numpy as np
+from rginstanton import Coordinate, vibration_levels
+
+def morse(places):
+    r = places[:, 0]
+    return 0.17449 * (1 - np.exp(-1.02764 * (r - 1.401)))**2
+
+bond = Coordinate.line(0.1, 14.0, mass=918.076)
+found = vibration_levels(morse, [bond], 12)
+print(found.energies, found.errors)
+#+end_src
+
+The mass is the reduced mass of the pair, and hartree, bohr and electron masses go with
+$\hbar = 1$. =vibration_levels(morse, [bond], below=0.1)= gives all levels below an energy.
+The same in Rust is [[file:../../examples/morse_levels.rs][examples/morse_levels.rs]], which prints the exact levels beside
+these:
+
+#+begin_src sh
+cargo run --release --example morse_levels
+#+end_src
+
+* The coordinates
+
+| Coordinate | Use |
+|------------+-----|
+| =line= | A stretch, or a displacement with a wall or a slope at both ends. |
+| =periodic= | An angle whose end is its start again. Its mass is its moment of inertia. |
+| =plane= | A bend in two directions whose potential depends on the distance from the axis alone. |
+
+A product of two or three coordinates is a list of them, and at most one is a plane.
+The waves in a plane have an angular momentum $l$. The momenta $l$ and $-l$ have one
+energy, so a level with $l > 0$ counts as two states. When the potential also depends
+on the direction, take two lines in place of the plane.
+
+A bend with a stretch at a linear saddle is a plane and a line
+([[file:../../examples/bend_stretch.py][examples/bend_stretch.py]]):
+
+#+begin_src python
+from rginstanton import log_partition
+
+def energy(places):
+    bend, stretch = places.T
+    softer = np.exp(-0.6 * stretch)
+    return (0.002 * softer * bend**2 + 0.002 * bend**4
+            + 0.09 * stretch**2 * (1 - 0.7 * stretch + 0.4 * stretch**2))
+
+saddle = [Coordinate.plane(3.5, mass=1700.0), Coordinate.line(-1.2, 1.6, mass=1900.0)]
+found = vibration_levels(energy, saddle, 8)
+print(found.energies, found.momenta, found.degeneracies)
+whole = log_partition(energy, saddle, temperature=300.0, boltzmann=3.166811563e-6)
+print(whole.value, whole.error)
+#+end_src
+
+The masses are constant. A coordinate whose mass depends on another one, such as the
+bend of a molecule whose bonds stretch far, and a turn of the whole molecule are not in it.
+
+* What the error holds
+
+The waves are band-limited: the points carry all waves up to a kinetic energy
+@@rst::cite:`colbertMiller1992`@@, which begins at 2.5 times the energy that you ask for and
+grows by half until the levels stay. The error of a level is twice what these changes still
+add when they go on as a geometric series, and the same for the ends of the range, which
+come inwards in steps.
+
+The error was tested on random Morse oscillators, square wells, planes and turned pairs with
+known levels. None of 46,573 levels from a function was off by more than its error.
+
+- A potential with a jump, such as a square well, gives about two or three digits, and the
+  error says so. Its size comes from the jump, because a level changes at random from
+  grid to grid there. In a plane a function with a jump or a wall that a wave comes to is
+  refused as if the range were not enough. Energies on a grid can have a wall there, with a
+  large error.
+- The error of $\ln Q$ also holds the levels above the last one, from the classical phase
+  space.
+
+A level whose wave comes to an end of the range depends on where you put this end. It is
+refused, and the message names the end:
+
+#+begin_src text
+The range is not enough: its ends change the level at 9.902457e-3 by about 5.7e-3, where
+1.0e-4 of its height above the lowest energy is allowed. Its wave is largest at the lower
+end 0.9 of coordinate 0. Move this end outwards, or ask for lower levels
+#+end_src
+
+These options decide what is refused and when the grid stops:
+
+| Option | Default | Meaning |
+|--------+---------+---------|
+| =tolerance= | 1e-9 of the height of a level, or 1e-6 of $\ln Q$ | The error at which the grid stops growing. |
+| =end_width= | 0.05 | Part of the range that comes off at each end to see what the end changes. |
+| =end_error= | 1e-4 | Largest part of the height of a level that the ends may change. |
+| =end_weight= | 0.01 | Largest part of $Q$ from levels at an end. The error of $\ln Q$ has it. |
+| =max_points= | 65536 | Most points of a grid. |
+| =max_levels= | 5000 | Most levels that a request may have. |
+| =dense_points= | 800 | Largest grid whose whole matrix is diagonalized. Lanczos vectors take a larger one. |
+
+Half or twice the values for the ends changes no level by more than its error.
+
+* A potential on a grid
+
+When each energy is a long calculation, choose the points yourself. =vibration_grid= gives
+the places, and an array of the energies at them takes the place of the function:
+
+#+begin_src python
+from rginstanton import vibration_grid
+
+near = [Coordinate.line(0.3, 6.0, mass=918.076)]
+places, weights = vibration_grid(near, [100])
+found = vibration_levels(morse(places), near, 3)
+#+end_src
+
+This grid can't grow. The error comes from fewer functions on the same points, and a request
+that the points cannot hold is refused with the number that it needs. Energies at points do not
+tell what the potential does between them. On coarse grids of Morse oscillators, 3 of 18,448
+levels were off by up to 1.7 times their error. All three had an error of half a percent or more.
+
+* The waves
+
+With =states=True= the waves come along: =waves= at the points of the last grid, =waves_at= at any
+place, and =elements= for the matrix elements of a function of the coordinates between the
+states of two potentials. The latter need both on one grid, so give both as arrays. The overlaps
+of the levels of two surfaces are
+
+#+begin_src python
+pair = [Coordinate.line(-6.0, 7.0, mass=1.0)]
+places, weights = vibration_grid(pair, [80])
+x = places[:, 0]
+reactant = vibration_levels(0.5 * x**2, pair, 3, states=True)
+product = vibration_levels(0.5 * (x - 1.0)**2, pair, 3, states=True)
+overlaps = reactant.elements(product)
+#+end_src
+
+=density=True= of =log_partition= gives the probability of each point at the temperature, for the mean
+of anything that depends on the coordinates.
+
+* Several wells and equal levels
+
+All wells of the range count, and the levels of all of them come out in one list. Two equal
+wells behind a high barrier have each level twice, also where the splitting is below the
+rounding error. To keep one well alone, end the range at the barrier; a level that reaches the
+end is refused.
+
+* From C
+
+=rginstanton_vibration_t= holds the coordinates, $\hbar$, the options and either a function or the
+energies on a grid. The levels are a handle that you free.
+
+#+begin_src c
+static rginstanton_status_t spring(void *user, int64_t places, int64_t coordinates,
+                              const double *q, double *energies) {
+  (void)user;
+  for (int64_t i = 0; i < places; i++)
+    energies[i] = 0.5 * q[i * coordinates] * q[i * coordinates];
+  return RGINSTANTON_OK;
+}
+
+rginstanton_coordinate_t line = {RGINSTANTON_COORDINATE_LINE, -8.0, 8.0, 1.0};
+rginstanton_vibration_t vibration = {0};
+vibration.n_coordinates = 1;
+vibration.coordinates = &line;
+vibration.hbar = 1.0;
+vibration.potential = spring;
+
+rginstanton_vibration_levels_t *levels = NULL;
+if (rginstanton_vibration_lowest(&vibration, 3, &levels) != RGINSTANTON_OK)
+  fprintf(stderr, "%s\n", rginstanton_last_error());
+rginstanton_vibration_levels_free(levels);
+#+end_src

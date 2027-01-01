@@ -469,6 +469,171 @@ rginstanton_status_t rginstanton_lineb_rate_from_hessians(const rginstanton_line
                                        rginstanton_lineb_result_t *out,
                                        int64_t *negative_modes, int64_t *modes);
 
+#define RGINSTANTON_HAS_VIBRATION_LEVELS 1
+
+/** Kinds of a coordinate of a vibration. */
+typedef enum {
+  /** From one end to the other. A wave ends there. */
+  RGINSTANTON_COORDINATE_LINE = 0,
+  /** An angle or another period: its end is its start again. */
+  RGINSTANTON_COORDINATE_PERIODIC = 1,
+  /** Distance from the origin of a plane, for a bend in two directions. The
+   * potential depends on this distance only. */
+  RGINSTANTON_COORDINATE_PLANE = 2
+} rginstanton_coordinate_kind_t;
+
+/** One coordinate. A plane goes from 0 to its radius. The mass of an angle is
+ * its moment of inertia. */
+typedef struct {
+  int32_t kind;
+  double from;
+  double to;
+  double mass;
+} rginstanton_coordinate_t;
+
+/** Write the energies of n_places places. Each has n_coordinates numbers,
+ * row-major. An energy of INFINITY is a wall. */
+typedef rginstanton_status_t (*rginstanton_potential_fn)(void *user, int64_t n_places,
+                                                    int64_t n_coordinates,
+                                                    const double *places, double *energies);
+
+/** Start from rginstanton_vibration_options_default. */
+typedef struct {
+  /** Error at which the grid stops growing: an energy for levels, and in ln Q
+   * for a partition function. 0 is 1e-9 of the height of each level above the
+   * lowest energy, and 1e-6 for ln Q. */
+  double tolerance;
+  /** Part of a range that is taken off at each end, once and twice, to see what
+   * the ends change (0.05). Where this says too little, a quarter and a
+   * sixteenth of it come off at one end after the other. */
+  double end_width;
+  /** Largest part of the height of a level that the ends may change. A level
+   * that they change more is refused (1e-4). */
+  double end_error;
+  /** Largest part of Q from such levels. The error of ln Q has it (0.01). */
+  double end_weight;
+  /** Most points of a grid (65536). */
+  int64_t max_points;
+  /** Most levels below the energy of a request (5000). */
+  int64_t max_levels;
+  /** Largest grid whose whole matrix is diagonalized (800). */
+  int64_t dense_points;
+  /** Nonzero keeps the waves of the levels (0). */
+  int32_t states;
+} rginstanton_vibration_options_t;
+
+/**
+ * A vibration in one to three coordinates. Units are the caller's, with hbar in
+ * them. NULL options are the defaults. The potential is a function at places
+ * that are chosen here, or without it the energies at the points of the grid
+ * with counts, in the order of rginstanton_vibration_grid.
+ */
+typedef struct {
+  int64_t n_coordinates;
+  const rginstanton_coordinate_t *coordinates;
+  double hbar;
+  const rginstanton_vibration_options_t *options;
+  rginstanton_potential_fn potential;
+  void *user;
+  const int64_t *counts;
+  const double *energies;
+} rginstanton_vibration_t;
+
+/** One level. range_error is the part of the error from the ends. A momentum
+ * above zero has two states, so its degeneracy is 2. */
+typedef struct {
+  double energy;
+  double error;
+  double range_error;
+  int64_t momentum;
+  int64_t degeneracy;
+} rginstanton_vibration_level_t;
+
+typedef struct {
+  double value;
+  double error;
+  rginstanton_vibration_level_t ground;
+  int64_t states;
+  double end_weight;
+  int64_t evaluations;
+} rginstanton_log_partition_t;
+
+typedef struct rginstanton_vibration_levels rginstanton_vibration_levels_t;
+typedef struct rginstanton_vibration_density rginstanton_vibration_density_t;
+
+rginstanton_status_t rginstanton_vibration_options_default(rginstanton_vibration_options_t *out);
+
+/**
+ * Levels of the lowest count states, or all below an energy. A level that
+ * depends on an end of the range is RGINSTANTON_INVALID_PARAMETER, and
+ * rginstanton_last_error names the end. out is NULL after a failure.
+ */
+rginstanton_status_t rginstanton_vibration_lowest(const rginstanton_vibration_t *vibration,
+                                             int64_t count,
+                                             rginstanton_vibration_levels_t **out);
+rginstanton_status_t rginstanton_vibration_below(const rginstanton_vibration_t *vibration,
+                                            double energy,
+                                            rginstanton_vibration_levels_t **out);
+void rginstanton_vibration_levels_free(rginstanton_vibration_levels_t *levels);
+int64_t rginstanton_vibration_levels_len(const rginstanton_vibration_levels_t *levels);
+/** Number of points of the last grid: the product of its counts. */
+int64_t rginstanton_vibration_levels_points(const rginstanton_vibration_levels_t *levels);
+/** Places where the potential was taken. */
+int64_t rginstanton_vibration_levels_evaluations(const rginstanton_vibration_levels_t *levels);
+/** out holds rginstanton_vibration_levels_len levels, in ascending order. */
+rginstanton_status_t rginstanton_vibration_levels_copy(const rginstanton_vibration_levels_t *levels,
+                                                  rginstanton_vibration_level_t *out);
+/** counts holds a number for each coordinate. */
+rginstanton_status_t
+rginstanton_vibration_levels_counts(const rginstanton_vibration_levels_t *levels, int64_t *counts);
+/** Waves with the norm one: a row for each point of the last grid and a column
+ * for each level. They need the option states. */
+rginstanton_status_t rginstanton_vibration_levels_waves(const rginstanton_vibration_levels_t *levels,
+                                                   double *out);
+/** The same at n_places other places, a row for each. */
+rginstanton_status_t
+rginstanton_vibration_levels_waves_at(const rginstanton_vibration_levels_t *levels, int64_t n_places,
+                                    const double *places, double *out);
+/** Elements <i|D|j> with a row for each of levels and a column for each of
+ * others. Both have to be on one grid, which counts with energies gives them. D
+ * has the value diagonal at each point. NULL gives the overlaps. */
+rginstanton_status_t rginstanton_vibration_levels_elements(
+    const rginstanton_vibration_levels_t *levels, const rginstanton_vibration_levels_t *others,
+    const double *diagonal, double *out);
+
+/**
+ * ln Q of all levels at a temperature, with the energies on the scale of the
+ * potential. A density that is not NULL receives the probability of each point
+ * over its weight. Free it with rginstanton_vibration_density_free.
+ */
+rginstanton_status_t
+rginstanton_vibration_log_partition(const rginstanton_vibration_t *vibration, double temperature,
+                                  double boltzmann, rginstanton_log_partition_t *out,
+                                  rginstanton_vibration_density_t **density);
+int64_t rginstanton_vibration_density_points(const rginstanton_vibration_density_t *density);
+/** The counts of its grid and the density at each point. Either can be NULL. */
+rginstanton_status_t
+rginstanton_vibration_density_copy(const rginstanton_vibration_density_t *density, int64_t *counts,
+                                 double *values);
+void rginstanton_vibration_density_free(rginstanton_vibration_density_t *density);
+
+/**
+ * Points of a product grid, a row for each and the last coordinate fastest, and
+ * their weights in an integral. Either can be NULL. A plane has the weight r dr.
+ */
+rginstanton_status_t rginstanton_vibration_grid(int64_t n_coordinates,
+                                           const rginstanton_coordinate_t *coordinates,
+                                           const int64_t *counts, double *points,
+                                           double *weights);
+/** Kinetic energy between the points of one coordinate, count * count. It acts
+ * on a wave times the roots of the weights. momentum counts in a plane only. */
+rginstanton_status_t rginstanton_vibration_kinetic(const rginstanton_coordinate_t *coordinate,
+                                              int64_t count, int64_t momentum, double hbar,
+                                              double *out);
+/** First derivative between the points of a line or a period, count * count. */
+rginstanton_status_t rginstanton_vibration_derivative(const rginstanton_coordinate_t *coordinate,
+                                                 int64_t count, double *out);
+
 #ifdef __cplusplus
 }
 #endif

@@ -26,7 +26,7 @@ add_custom_command(OUTPUT "${rust_lib}"
   WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
   DEPENDS build.rs Cargo.toml Cargo.lock ${rust_sources} VERBATIM)
 add_custom_target(rust_core DEPENDS "${rust_lib}")
-nanobind_add_module(_core NB_STATIC bind/ext.cpp)
+nanobind_add_module(_core NB_STATIC bind/ext.cpp bind/vibration.cpp)
 add_dependencies(_core rust_core)
 target_include_directories(_core PRIVATE include)
 if(RGINSTANTON_GPRIDGE)
