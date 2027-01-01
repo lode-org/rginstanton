@@ -216,13 +216,15 @@ impl<S: PointSurface> Ring<'_, S> {
     }
 
     /// What the first two Newton steps of the ring to its orbit change `ln k` by,
-    /// less the standard deviation that noise in the forces gives it. `gauges_at`
-    /// gives the flat directions of a moved ring. `None` where the fluctuations do
-    /// not resolve it, the ring shrinks to a point, or the surface has no forces
+    /// less the standard deviation that noise in the forces gives it. `shown` is
+    /// that of `ln k` by the noise that the Hessians show. `gauges_at` gives the
+    /// flat directions of a moved ring. `None` where the fluctuations do not
+    /// resolve it, the ring shrinks to a point, or the surface has no forces
     /// beside the path.
     pub(super) fn way(
         &self,
         (chain, widths): (&CyclicChain<'_>, &[Array2<f64>]),
+        shown: f64,
         gauges_at: impl Fn(&Array2<f64>) -> Result<Vec<Array1<f64>>, SaddleError>,
     ) -> Result<Option<Way>, SaddleError> {
         let extent: f64 = self.links_of_the_path().iter().sum();
@@ -257,9 +259,14 @@ impl<S: PointSurface> Ring<'_, S> {
             let gauges = gauges_at(beads).ok().and_then(|gauges| columns(&gauges));
             Ok(gauges.map(|gauges| (self.changed(&here, &there, &soft), gauges)))
         };
+        // A long step makes the differences uneven without any noise. They are no
+        // noisier than the Hessians, whose step is no longer, but each stands for
+        // several replicas and two of them make a change.
+        let several = self.beads.nrows() as f64 / self.measured_at().len() as f64;
+        let most = 2.0 * shown * (2.0 * several).sqrt();
         let change = |to: &CyclicChain<'_>, noise: &Noise, stretched: f64| {
             let grown = to.determinant().log_abs_det? - chain.determinant().log_abs_det?;
-            let noise = noise.of_the_change();
+            let noise = noise.of_the_change().min(most);
             let clear = (grown.abs() - 2.0 * noise).max(0.0);
             Some(0.5 * (stretched - clear.copysign(grown)))
         };
@@ -552,7 +559,7 @@ mod tests {
         };
         let links = links(&ring.hessians);
         let (chain, widths) = ring.inverse(&links).unwrap();
-        let change = ring.way((&chain, &widths), |_| Ok(Vec::new()));
+        let change = ring.way((&chain, &widths), 0.0, |_| Ok(Vec::new()));
         let Some(Way::Near { first, second, .. }) = change.unwrap() else {
             panic!("no way to the orbit");
         };
@@ -594,7 +601,91 @@ mod tests {
         };
         let links = links(&ring.hessians);
         let (chain, widths) = ring.inverse(&links).unwrap();
-        let change = ring.way((&chain, &widths), |_| Ok(Vec::new()));
+        let change = ring.way((&chain, &widths), 0.0, |_| Ok(Vec::new()));
         assert_eq!(change.unwrap(), None);
+    }
+
+    /// Two directions that mix off the path. A difference of `exact` forces over a
+    /// long step sees less of it along one than along the other, as noise would do.
+    struct Mixing {
+        exact: bool,
+    }
+
+    impl Mixing {
+        const SOFT: f64 = 0.05;
+        const WAVES: f64 = 15.0;
+    }
+
+    impl PointSurface for Mixing {
+        fn eval(&self, q: ArrayView1<f64>) -> Result<(f64, Array1<f64>), SaddleError> {
+            let (x, y) = (q[1], q[2]);
+            let orbit = 2.0 * (std::f64::consts::TAU / 16.0).cos() - 2.0;
+            let phase = Self::WAVES * x;
+            let gradient = vec![
+                orbit * q[0],
+                Self::SOFT * x + 0.1 * (1.0 - phase.cos()) * y,
+                Self::SOFT * y + 0.1 * (x - phase.sin() / Self::WAVES),
+            ];
+            Ok((0.0, Array1::from(gradient)))
+        }
+
+        fn hessian_vector(
+            &self,
+            q: ArrayView1<f64>,
+            v: ArrayView1<f64>,
+        ) -> Result<Option<Array1<f64>>, SaddleError> {
+            let phase = Self::WAVES * q[1];
+            let mixed = 0.1 * (1.0 - phase.cos());
+            let own = Self::SOFT + 0.1 * Self::WAVES * phase.sin() * q[2];
+            let product = vec![
+                0.3 * v[0],
+                own * v[1] + mixed * v[2],
+                mixed * v[1] + Self::SOFT * v[2],
+            ];
+            Ok(self.exact.then(|| Array1::from(product)))
+        }
+    }
+
+    #[test]
+    fn a_long_step_is_no_noise_where_the_hessians_show_none() {
+        const BEADS: usize = 16;
+        let turn = |j: usize| std::f64::consts::TAU * j as f64 / BEADS as f64;
+        let place = |j: usize, k: usize| if k == 0 { turn(j).cos() } else { 0.0 };
+        let beads = Array2::from_shape_fn((BEADS, 3), |(j, k)| place(j, k));
+        let along = Array1::from_shape_fn(3 * BEADS, |i| match i % 3 {
+            0 => turn(i / 3).sin() / (0.5 * BEADS as f64).sqrt(),
+            _ => 0.0,
+        });
+        let masses = Masses::coordinates(Array1::ones(3).view()).unwrap();
+        let hessian = |j: usize| {
+            let soft = Mixing::SOFT + 0.02 * turn(j).cos().powi(2);
+            Array2::from_diag(&Array1::from(vec![0.3, soft, soft]))
+        };
+        let pull = |k: usize| if k == 0 { 0.0 } else { -0.1 * Mixing::SOFT };
+        let first = |exact: bool, shown: f64| {
+            let ring = Ring {
+                surface: &Mixing { exact },
+                masses: &masses,
+                beads: &beads,
+                kappa: 1.0,
+                stiffness: 1.0,
+                hessians: (0..BEADS).map(hessian).collect(),
+                gauges: std::slice::from_ref(&along),
+                force: &Array2::from_shape_fn((BEADS, 3), |(_, k)| pull(k)),
+            };
+            let links = links(&ring.hessians);
+            let (chain, widths) = ring.inverse(&links).unwrap();
+            let way = ring.way((&chain, &widths), shown, |_| Ok(vec![along.clone()]));
+            match way.unwrap() {
+                Some(Way::Near { first, .. }) => first,
+                way => panic!("{way:?}"),
+            }
+        };
+        let right = first(true, f64::INFINITY);
+        let [none, little, much] = [0.0, 0.02, 10.0].map(|shown| first(false, shown));
+        assert!(
+            right > none && none > little && little > much && none > much + 0.2,
+            "{right}, {none}, {little}, {much}"
+        );
     }
 }

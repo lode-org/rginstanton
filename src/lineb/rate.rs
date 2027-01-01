@@ -2328,7 +2328,7 @@ fn ring_left<S: PointSurface>(
     };
     let gauges_at = |beads: &Array2<f64>| flat_directions(beads, ring.masses, shape);
     let noise = uneven.noise(&widths);
-    left.way = ring.way((&chain, &widths), gauges_at)?;
+    left.way = ring.way((&chain, &widths), noise, gauges_at)?;
     left.noise = Some(2.0 * noise).filter(|noise| noise.is_finite());
     left.noise_seen = Some(2.0 * uneven.noise_seen(&widths)).filter(|noise| noise.is_finite());
     if let Some((shift, soft)) = uneven.shift(&chain, &widths) {
