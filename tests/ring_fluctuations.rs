@@ -93,7 +93,10 @@ fn the_widths_of_a_bounce_have_their_closed_form() {
         let width = HBAR / (2.0 * 2.0 * h.hypot(1.0) * (0.5 * phase).tanh());
         assert!((spread.thermal[1] / width.sqrt() - 1.0).abs() < 1e-12);
         let total = spread.total();
-        assert_eq!(total[0], spread.orbit[0].hypot(spread.thermal[0]));
+        // The test and the crate take the root from two libraries, each within
+        // one unit in the last place of the true value.
+        let along = spread.orbit[0].hypot(spread.thermal[0]);
+        assert!((total[0] - along).abs() <= 2.0 * f64::EPSILON * along);
         assert_eq!(total[1], spread.thermal[1]);
     }
 }
