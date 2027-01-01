@@ -160,6 +160,10 @@ struct LinebResultPy {
   std::optional<std::int64_t> modes;
   std::optional<double> energy_noise;
   std::optional<double> log_rate_path_error;
+  std::optional<double> log_rate_hessian_error;
+  bool path_error_is_lower_limit = false;
+  std::optional<bool> ring_relaxed;
+  std::string ring_kept_reason;
   rginstanton_lineb_counts_t counts{};
 };
 
@@ -218,27 +222,60 @@ std::string free_motion_warning() {
          ". The surface holds other motions, so molecular=True is no way out";
 }
 
-std::string path_warning(double error) {
-  if (!(error > 0.5)) return {};
+/** Where the Hessians of a rate come from. */
+enum class HessianSource { measured, given, relaxed };
+
+/** What the last call did with its ring: nothing, relaxed it, or kept that of
+ * the band for a reason. */
+void read_relaxation(LinebResultPy &out) {
+  const int32_t relaxed = rginstanton_lineb_ring_relaxed();
+  if (relaxed != 0) out.ring_relaxed = relaxed > 0;
+  out.ring_kept_reason = rginstanton_lineb_ring_kept_reason();
+}
+
+/** What the caller can do when the Hessians have most of the error. */
+std::string hessian_remedy(HessianSource source) {
+  switch (source) {
+    case HessianSource::given:
+      return "the Hessians are far from symmetric: take them from forces with less noise or over another step";
+    case HessianSource::relaxed:
+      return "noise in the forces puts the Hessians at the relaxed ring off: use forces with less noise";
+    default:
+      return "noise in the forces or the step puts the Hessians off: set a longer image_hessian_step against noise, "
+             "a shorter one if it is above a few thousandths of the path, or use forces with less noise";
+  }
+}
+
+std::string path_warning(const LinebResultPy &out, double error, HessianSource source) {
+  const bool kept = out.ring_relaxed && !*out.ring_relaxed;
+  const std::string reason = "the ring did not relax, because " + out.ring_kept_reason;
+  if (!(error > 0.5)) return kept ? reason + ": log_rate_over_reactant is that of the band" : std::string();
   char size[32];
   std::snprintf(size, sizeof size, "%.2g", error);
-  return std::string("the band is no converged instanton of this surface, and log_rate_over_reactant "
-                     "is off by about ") + size +
-         " from its action alone: relax the band further on the surface that gives the rate, or use more "
-         "beads if it has converged there";
+  const std::string off = std::string("log_rate_over_reactant is off by about ") + size;
+  if (out.log_rate_hessian_error.value_or(0.0) > 0.5 * error)
+    return off + " because " + hessian_remedy(source) + (kept ? ". " + reason : std::string());
+  if (out.ring_relaxed && *out.ring_relaxed)
+    return off + " although the ring is relaxed: use more beads or forces with less noise";
+  return "the band is no converged instanton of this surface, and " + off +
+         " for this reason: relax the band further on the surface that gives the rate" +
+         (kept ? ", or use more beads if it has converged there. " + reason
+               : ", set relax_ring=True, or use more beads if it has converged there");
 }
 
 void warn(const std::string &text) {
   if (!text.empty() && PyErr_WarnEx(PyExc_RuntimeWarning, text.c_str(), 1) < 0) throw nb::python_error();
 }
 
-/** A rate is there although the surface failed: it did so at a moved copy of
- * the molecule. Only an interrupt still counts then. */
-void rethrow_unless_rated(rgbind::CallContext &ctx, rginstanton_status_t status) {
+/** The surface failed, but not for this status: it did so beside the path or at
+ * a moved copy of the molecule, which a rate does without. Only an interrupt
+ * still counts then. */
+void rethrow_if_it_counts(rgbind::CallContext &ctx, rginstanton_status_t status) {
   try {
     ctx.rethrow_if_set();
   } catch (nb::python_error &error) {
-    if (status != RGINSTANTON_OK || !error.matches(PyExc_Exception)) throw;
+    const bool stopped = status != RGINSTANTON_OK && status != RGINSTANTON_INVALID_PARAMETER;
+    if (stopped || !error.matches(PyExc_Exception)) throw;
   }
 }
 
@@ -251,7 +288,7 @@ LinebResultPy lineb_solve_python(nb::callable fn, Matrix positions, Vector atom_
                                  const std::vector<int32_t> &frozen_atomic_numbers, const std::vector<double> &frozen_positions,
                                  std::optional<std::string> method, std::int64_t lbfgs_memory,
                                  std::optional<double> lbfgs_h0, std::string fire_variant,
-                                 std::optional<bool> quickmin_adapt) {
+                                 std::optional<bool> quickmin_adapt, bool relax_ring) {
   const std::int64_t n_images = static_cast<std::int64_t>(positions.shape(0));
   const std::int64_t n_atoms = static_cast<std::int64_t>(atom_masses.shape(0));
   if (n_images < 3 || n_atoms <= 0) {
@@ -345,7 +382,8 @@ LinebResultPy lineb_solve_python(nb::callable fn, Matrix positions, Vector atom_
                              (projected_verlet ? RGINSTANTON_LINEB_PROJECTED_VERLET : 0u) |
                              (interpolated_force_clock ? RGINSTANTON_LINEB_INTERPOLATED_FORCE_CLOCK : 0u) |
                              (interpolated_hessian ? RGINSTANTON_LINEB_INTERPOLATED_HESSIAN : 0u) |
-                             (batch_surface ? RGINSTANTON_LINEB_BATCH_SURFACE : 0u);
+                             (batch_surface ? RGINSTANTON_LINEB_BATCH_SURFACE : 0u) |
+                             (relax_ring ? RGINSTANTON_LINEB_RELAX_RING : 0u);
     auto arguments = std::make_tuple(&cfg, n_images, n_atoms, seed.data(), masses.data(),
                                   molecular ? (adjacent_alignment.value_or(true) ? RGINSTANTON_LINEB_MASSES_MOLECULE_ADJACENT : RGINSTANTON_LINEB_MASSES_MOLECULE) : RGINSTANTON_LINEB_MASSES_COORDINATES, energy, max_steps, beads, python_surface,
                                   &state, optimized.data(), &result, endpoint_kappa ? &*endpoint_kappa : nullptr, options, &counts, &negative_modes, &modes, out.orbit ? &descriptor : nullptr, &out.turning, image_hessian_step ? &*image_hessian_step : nullptr, &out.rate_diagnostics, &optimizer);
@@ -361,9 +399,11 @@ LinebResultPy lineb_solve_python(nb::callable fn, Matrix positions, Vector atom_
   const double energy_noise = rginstanton_lineb_energy_noise();
   const std::string free_motions = free_motion_warning();
   const double path_error = rginstanton_lineb_log_rate_path_error();
+  const double hessian_error = rginstanton_lineb_log_rate_hessian_error();
+  const bool lower_limit = rginstanton_lineb_path_error_is_lower_limit() != 0;
   if (ctx.has_error()) {
     try {
-      rethrow_unless_rated(ctx, status);
+      rethrow_if_it_counts(ctx, status);
     } catch (nb::python_error &error) {
       if (resolved_fields_json && counts.optimizer > 0) {
         nb::dict observations;
@@ -406,8 +446,11 @@ LinebResultPy lineb_solve_python(nb::callable fn, Matrix positions, Vector atom_
   if (modes >= 0) out.modes = modes;
   if (!std::isnan(energy_noise)) out.energy_noise = energy_noise;
   if (!std::isnan(path_error)) out.log_rate_path_error = path_error;
+  if (!std::isnan(hessian_error)) out.log_rate_hessian_error = hessian_error;
+  out.path_error_is_lower_limit = lower_limit;
+  read_relaxation(out);
   warn(free_motions);
-  warn(path_warning(path_error));
+  warn(path_warning(out, path_error, HessianSource::measured));
   return out;
 }
 
@@ -417,7 +460,7 @@ LinebResultPy lineb_rate_from_hessians_python(
     nb::callable fn, Matrix positions, Vector atom_masses, double energy, std::int64_t beads,
     Tensor3 hessians, std::optional<std::vector<std::int64_t>> support_indices,
     bool molecular, double hbar, double boltzmann, std::int64_t quadrature_pairs,
-    bool interpolated_force_clock, bool batch_surface, std::optional<bool> adjacent_alignment) {
+    bool interpolated_force_clock, bool batch_surface, std::optional<bool> adjacent_alignment, bool relax_ring) {
   const std::int64_t n_images = static_cast<std::int64_t>(positions.shape(0));
   const std::int64_t n_atoms = static_cast<std::int64_t>(atom_masses.shape(0));
   const std::size_t dof = static_cast<std::size_t>(3 * n_atoms);
@@ -471,7 +514,8 @@ LinebResultPy lineb_rate_from_hessians_python(
     nb::gil_scoped_release release;
     const uint32_t options =
         (interpolated_force_clock ? RGINSTANTON_LINEB_INTERPOLATED_FORCE_CLOCK : 0u) |
-        (batch_surface ? RGINSTANTON_LINEB_BATCH_SURFACE : 0u);
+        (batch_surface ? RGINSTANTON_LINEB_BATCH_SURFACE : 0u) |
+        (relax_ring ? RGINSTANTON_LINEB_RELAX_RING : 0u);
     const int32_t mass_mode =
         molecular ? (adjacent_alignment.value_or(true) ? RGINSTANTON_LINEB_MASSES_MOLECULE_ADJACENT
                                         : RGINSTANTON_LINEB_MASSES_MOLECULE)
@@ -484,7 +528,9 @@ LinebResultPy lineb_rate_from_hessians_python(
   const double energy_noise = rginstanton_lineb_energy_noise();
   const std::string free_motions = free_motion_warning();
   const double path_error = rginstanton_lineb_log_rate_path_error();
-  rethrow_unless_rated(ctx, status);
+  const double hessian_error = rginstanton_lineb_log_rate_hessian_error();
+  const bool lower_limit = rginstanton_lineb_path_error_is_lower_limit() != 0;
+  rethrow_if_it_counts(ctx, status);
   if (status != RGINSTANTON_OK) {
     if (!state.error.empty()) throw std::invalid_argument(state.error);
     throw std::runtime_error(std::string(rginstanton_status_name(status)) + ": " +
@@ -507,8 +553,13 @@ LinebResultPy lineb_rate_from_hessians_python(
   if (modes >= 0) out.modes = modes;
   if (!std::isnan(energy_noise)) out.energy_noise = energy_noise;
   if (!std::isnan(path_error)) out.log_rate_path_error = path_error;
+  if (!std::isnan(hessian_error)) out.log_rate_hessian_error = hessian_error;
+  out.path_error_is_lower_limit = lower_limit;
+  read_relaxation(out);
   warn(free_motions);
-  warn(path_warning(path_error));
+  // A relaxed ring has Hessians of its own in place of those given.
+  const bool relaxed = out.ring_relaxed.value_or(false);
+  warn(path_warning(out, path_error, relaxed ? HessianSource::relaxed : HessianSource::given));
   return out;
 }
 
@@ -579,11 +630,19 @@ NB_MODULE(_core, m) {
           return values;
       }, "Measured return-turn agreement in the surface's units, or None.")
       .def_ro("negative_modes", &LinebResultPy::negative_modes,
-              "Number of negative retained fluctuation eigenvalues, or None without a rate.")
+              "Number of negative retained fluctuation eigenvalues, or None without a rate. It is one, because a rate with another number is an error.")
       .def_ro("energy_noise", &LinebResultPy::energy_noise,
               "Standard deviation of the noise in the energies where it decided how finely half_period was measured, or None.")
       .def_ro("log_rate_path_error", &LinebResultPy::log_rate_path_error,
-              "Estimate of how far log_rate_over_reactant is off because the band is not the orbit of its temperature. Above 0.5 it gives a RuntimeWarning. A small value and no warning do not prove the rate right: the estimate covers the action and leaves out the prefactor, which changes too. A band of a bent molecule was off by 1.5 with an estimate of 0.2. None without a rate or where it can't be told.")
+              "Estimate of how far log_rate_over_reactant is off because the band is not the orbit of its temperature or its Hessians have an error. Above 0.5 it gives a RuntimeWarning. It holds the change of the action and of the prefactor when the ring takes one step to the orbit, and log_rate_hessian_error. A small value and no warning do not prove the rate right, because one step may not reach the orbit. None without a rate or where it can't be told.")
+      .def_ro("path_error_is_lower_limit", &LinebResultPy::path_error_is_lower_limit,
+              "Whether log_rate_path_error leaves something out, because the change of the prefactor or the error of the image_hessian_step could not be told, as where the surface fails beside the path.")
+      .def_ro("log_rate_hessian_error", &LinebResultPy::log_rate_hessian_error,
+              "The part of log_rate_path_error that comes from the Hessians, by noise in the forces and by the image_hessian_step. For the default step it holds the size of what was taken out. More steps of the band don't help against it. Of Hessians that the caller gives, only the noise can be told, and not that either when they are already symmetric. None where it can't be told.")
+      .def_ro("ring_relaxed", &LinebResultPy::ring_relaxed,
+              "Whether the rate is that of the relaxed ring (True) or that of the band because the ring did not relax (False). None without relax_ring=True or without a rate.")
+      .def_ro("ring_kept_reason", &LinebResultPy::ring_kept_reason,
+              "Why the ring did not relax, or an empty text.")
       .def_ro("modes", &LinebResultPy::modes,
               "Fluctuation eigenvalues retained after gauge projection, or None without a rate.")
       .def_prop_ro("iterations", [](const LinebResultPy &report) { return report.iterations; },
@@ -628,7 +687,7 @@ NB_MODULE(_core, m) {
       nb::arg("frozen_atomic_numbers") = std::vector<int32_t>{}, nb::arg("frozen_positions") = std::vector<double>{},
       nb::arg("method") = nb::none(), nb::arg("lbfgs_memory") = static_cast<std::int64_t>(10),
       nb::arg("lbfgs_h0") = nb::none(), nb::arg("fire_variant") = std::string("rgmin"),
-      nb::arg("quickmin_adapt") = nb::none(),
+      nb::arg("quickmin_adapt") = nb::none(), nb::arg("relax_ring") = false,
       nb::sig(
           "def lineb_solve(surface: collections.abc.Callable[..., "
           "tuple[numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64]]], "
@@ -636,16 +695,19 @@ NB_MODULE(_core, m) {
           "energy: float, opt_tol: float, perp_tol: float, molecular: bool = False, max_steps: int = 1000, "
           "beads: int = 0, spring: float = 0.1, endpoint_scale: float = 0.2, time_step: float = 0.1, "
           "max_move: float = 0.2, turning_width: float = 0.001, hbar: float = 1.0, boltzmann: float = 1.0, "
-          "quadrature_pairs: int = 4, endpoint_kappa: float | None = None, linear_seed: bool = False, endpoint_convergence: bool = False, projected_verlet: bool = False, return_orbit: bool = False, interpolated_force_clock: bool = False, interpolated_hessian: bool = False, image_hessian_step: float | None = None, batch_surface: bool = False, adjacent_alignment: bool | None = None, resolved_fields_json: str | None = None, atomic_numbers: collections.abc.Sequence[int] = (), frozen_atomic_numbers: collections.abc.Sequence[int] = (), frozen_positions: collections.abc.Sequence[float] = (), method: str | None = None, lbfgs_memory: int = 10, lbfgs_h0: float | None = None, fire_variant: str = 'rgmin', quickmin_adapt: bool | None = None) -> LinebResult"),
+          "quadrature_pairs: int = 4, endpoint_kappa: float | None = None, linear_seed: bool = False, endpoint_convergence: bool = False, projected_verlet: bool = False, return_orbit: bool = False, interpolated_force_clock: bool = False, interpolated_hessian: bool = False, image_hessian_step: float | None = None, batch_surface: bool = False, adjacent_alignment: bool | None = None, resolved_fields_json: str | None = None, atomic_numbers: collections.abc.Sequence[int] = (), frozen_atomic_numbers: collections.abc.Sequence[int] = (), frozen_positions: collections.abc.Sequence[float] = (), method: str | None = None, lbfgs_memory: int = 10, lbfgs_h0: float | None = None, fire_variant: str = 'rgmin', quickmin_adapt: bool | None = None, relax_ring: bool = False) -> LinebResult"),
       "Fixed-energy LI-NEB path and optional harmonic rate. positions is (n_images, 3N). "
       "atom_masses is one positive mass per atom; molecular=False expands them to coordinates, "
       "molecular=True aligns each image of the free molecule to the one before it. "
-      "A rate of a free molecule with molecular=False is wrong and gives a RuntimeWarning. "
+      "A rate of a free molecule with molecular=False is wrong and gives an error or a RuntimeWarning. "
       "adjacent_alignment=False aligns every image to the first one, which makes the action too large when the molecule turns far along the band. The default callback receives one image. "
       "With batch_surface=True, surface(x) receives (rows, 3N) and returns (rows,) energies "
       "and (rows, 3N) gradients in input order. Call counts count geometries. "
+      "relax_ring=True takes the rate from the stationary ring next to the band, at the temperature of the band, for two to three times the evaluations of the rate. A band that has converged can leave a soft vibration far from its place, and log_rate_path_error is large then. When the ring does not relax, the rate and its error are those of the band and a RuntimeWarning tells why. "
       "beads=0 skips the rate and leaves log_rate_over_reactant as NaN. "
-      "image_hessian_step=None takes the cube root of machine epsilon times the Cartesian length of the path. "
+      "image_hessian_step=None takes 3e-3 of the Cartesian length of the path and takes out the error of this step, "
+      "as the Hessian in the middle of the path over twice the step shows it. A given step is used as it is. "
+      "log_rate_hessian_error tells what noise in the forces and the step do to the rate. "
       "A step below 1e-11 times the largest Cartesian coordinate raises RuntimeError. A calculator exception "
       "propagates. An unconverged search raises with the C status.");
 
@@ -656,10 +718,14 @@ NB_MODULE(_core, m) {
       nb::arg("molecular") = false, nb::arg("hbar") = 1.0, nb::arg("boltzmann") = 1.0,
       nb::arg("quadrature_pairs") = static_cast<std::int64_t>(4),
       nb::arg("interpolated_force_clock") = false, nb::arg("batch_surface") = false,
-      nb::arg("adjacent_alignment") = nb::none(),
+      nb::arg("adjacent_alignment") = nb::none(), nb::arg("relax_ring") = false,
       "Evaluate the harmonic quantum TST rate on a converged path using externally supplied "
       "Cartesian Hessians at support_indices (containing 0 and n_images - 1). Each Hessian has "
       "the axes of its row in positions. A path that has not converged on this surface gives a "
       "RuntimeWarning when log_rate_path_error is above 0.5. No warning is no proof that the rate "
-      "is right, because that estimate leaves out the prefactor.");
+      "is right, because that estimate follows the band for one step only and can't tell that the "
+      "Hessians were taken over a step that is too long. relax_ring=True takes the "
+      "rate from the stationary ring next to the band, whose Hessians are differences of the forces "
+      "of surface. When the ring does not relax, the rate is that of the band and a RuntimeWarning "
+      "tells why.");
 }

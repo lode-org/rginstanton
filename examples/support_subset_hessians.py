@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import csv
 import math
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -86,16 +87,21 @@ def run_ablation(energies: list[float], n_images: int = 11, beads: int = 64) -> 
 
         ref_log_rate: float | None = None
         for name, supports in subsets:
-            res = lineb_rate_from_hessians(
-                anharmonic_bath_surface,
-                opt_pos,
-                masses,
-                energy,
-                beads,
-                full_h[supports],
-                support_indices=supports,
-                batch_surface=True,
-            )
+            try:
+                res = lineb_rate_from_hessians(
+                    anharmonic_bath_surface,
+                    opt_pos,
+                    masses,
+                    energy,
+                    beads,
+                    full_h[supports],
+                    support_indices=supports,
+                    batch_surface=True,
+                )
+            except RuntimeError as error:
+                # Too few supports can lose the one direction down.
+                print(f"no rate for {name} at E = {energy:.2f}: {error}", file=sys.stderr)
+                continue
             if ref_log_rate is None:
                 ref_log_rate = float(res.log_rate_over_reactant)
             rel_err_pct = (math.exp(float(res.log_rate_over_reactant) - ref_log_rate) - 1.0) * 100.0

@@ -138,8 +138,10 @@ def plot_support_hessians(tsv_path: Path, out_dir: Path) -> None:
     ]
 
     for key, label, color, marker in specs:
-        errs = [float(by_sub[key][e]["abs_rel_rate_err_pct"]) for e in energies]
-        ax1.plot(energies, errs, color=color, marker=marker, linewidth=2.0, markersize=6, label=label)
+        # A subset has no row where its ring gave no rate.
+        measured = sorted(by_sub[key])
+        errs = [float(by_sub[key][e]["abs_rel_rate_err_pct"]) for e in measured]
+        ax1.plot(measured, errs, color=color, marker=marker, linewidth=2.0, markersize=6, label=label)
 
     ax1.axhline(0.5, color=PALETTE["ink"], linestyle="--", linewidth=1.0, alpha=0.6, label="0.5% accuracy threshold")
     ax1.set_yscale("log")
@@ -160,8 +162,9 @@ def plot_support_hessians(tsv_path: Path, out_dir: Path) -> None:
         ("coarse_5", "5 (coarse)", PALETTE["slate"]),
         ("no_turn_neighbors_5", "5 (no nbrs)", PALETTE["crimson"]),
     ]
-    costs = [int(by_sub[k][energies[0]]["hessian_grad_cost_per_dof"]) for k, _, _ in order]
-    max_errs = [max(float(by_sub[k][e]["abs_rel_rate_err_pct"]) for e in energies) for k, _, _ in order]
+    rows_of = [list(by_sub[k].values()) for k, _, _ in order]
+    costs = [int(r[0]["hessian_grad_cost_per_dof"]) for r in rows_of]
+    max_errs = [max(float(row["abs_rel_rate_err_pct"]) for row in r) for r in rows_of]
     labels = [lbl for _, lbl, _ in order]
     colors = [c for _, _, c in order]
 

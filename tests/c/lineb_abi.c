@@ -375,13 +375,38 @@ int main(void) {
     if (image_rate != RGINSTANTON_OK) return fail("interpolated image Hessians", image_rate);
     if (details.curvature_evaluations != 2 * N_IMAGES * DOF ||
         details.bead_evaluations != beads || details.image_hessian_step != image_step ||
-        result.rate_calls != details.curvature_evaluations + details.bead_evaluations ||
+        result.rate_calls !=
+            details.curvature_evaluations + details.bead_evaluations + 2 * DOF ||
         total_rows != orbit_counts.seed + orbit_counts.optimizer + orbit_counts.preparation +
                       orbit_counts.quadrature + orbit_counts.dynamics + orbit_counts.rate)
       return fail("per-phase interpolated Hessian accounting", RGINSTANTON_SOLVER);
+    const double from_hessians = rginstanton_lineb_log_rate_hessian_error();
+    if (!(from_hessians > 0.) || !(from_hessians < 1e-2) ||
+        !(rginstanton_lineb_log_rate_path_error() >= from_hessians))
+      return fail("error of a long Hessian step", RGINSTANTON_SOLVER);
     if (!observed) plain_result = result;
     else if (result.log_rate_over_reactant != plain_result.log_rate_over_reactant)
       return fail("observed interpolated rate differs", RGINSTANTON_SOLVER);
+  }
+  for (int images = 0; images < 2; ++images) {
+    double log_rates[2];
+    for (int given = 0; given < 2; ++given) {
+      int64_t total_rows = 0;
+      const rginstanton_status_t status = rginstanton_lineb_solve_counted_rate(
+          &cfg, N_IMAGES, N_ATOMS, pos, masses, 0, 0.25, 200, beads,
+          surface, &total_rows, out_pos, &result, &kappa,
+          RGINSTANTON_LINEB_LINEAR_SEED |
+              (images ? RGINSTANTON_LINEB_INTERPOLATED_HESSIAN : 0),
+          &orbit_counts, &negative_modes, &modes, NULL, NULL,
+          given ? &image_step : NULL, &details);
+      if (status != RGINSTANTON_OK) return fail("step of the Hessians", status);
+      const int hessians = (images ? N_IMAGES : beads / 2 + 1) + !given;
+      if (details.curvature_evaluations != 2 * DOF * hessians)
+        return fail("Hessians of the default and of a given step", RGINSTANTON_SOLVER);
+      log_rates[given] = result.log_rate_over_reactant;
+    }
+    if (log_rates[0] == log_rates[1] || !(fabs(log_rates[0] - log_rates[1]) < 1e-2))
+      return fail("rates of the default and of a given step", RGINSTANTON_SOLVER);
   }
   const double lost_step = 1e-16;
   int64_t lost_rows = 0;
@@ -469,9 +494,12 @@ int main(void) {
     const rginstanton_status_t rated = rginstanton_lineb_solve(
         &cfg, N_IMAGES, 2, pair, pair_masses, alignments[i], 0.25, 2000, 8,
         held_pair, &field, pair_out, &result);
-    if (rated != RGINSTANTON_OK || rginstanton_lineb_free_molecule() != (i == 0) ||
-        rginstanton_lineb_free_motions() != motions[i] ||
-        strcmp(rginstanton_lineb_free_motion_names(), names[i]) != 0) {
+    const int stopped = rated == RGINSTANTON_INVALID_PARAMETER && motions[i] > 0 &&
+                        strstr(rginstanton_last_error(), i == 0 ? "molecular 2 in C" : names[i]) != NULL;
+    const int named = rated == RGINSTANTON_OK && rginstanton_lineb_free_molecule() == (i == 0) &&
+                      rginstanton_lineb_free_motions() == motions[i] &&
+                      strcmp(rginstanton_lineb_free_motion_names(), names[i]) == 0;
+    if (!stopped && !named) {
       fprintf(stderr, "alignment %d in a field of %g: %s, free %d, %d motions, %s, %s\n",
               alignments[i], field, rginstanton_status_name(rated),
               rginstanton_lineb_free_molecule(), rginstanton_lineb_free_motions(),
@@ -486,7 +514,8 @@ int main(void) {
         &cfg, N_IMAGES, N_ATOMS, pos, masses, 0, 0.25, 2000, relaxed ? 32 : 0,
         surface, NULL, out_pos, &result);
     const double error = rginstanton_lineb_log_rate_path_error();
-    if (path != RGINSTANTON_OK || (relaxed ? !(error < 0.1) : !isnan(error))) {
+    if (path != RGINSTANTON_OK || (relaxed ? !(error < 0.1) : !isnan(error)) ||
+        rginstanton_lineb_path_error_is_lower_limit()) {
       fprintf(stderr, "path error %g with a rate %d\n", error, relaxed);
       return 1;
     }
@@ -497,10 +526,12 @@ int main(void) {
   for (int i = 0; i < N_IMAGES; ++i) {
     every[i] = i;
     for (int k = 0; k < DOF; ++k) {
-      const double off = k == 1 ? 1. - pow(2. * i / (N_IMAGES - 1) - 1., 2) : 0.;
+      const double off = k == 1 ? 0.3 - 0.3 * pow(2. * i / (N_IMAGES - 1) - 1., 2) : 0.;
       wide[i * DOF + k] = out_pos[i * DOF + k] + off;
       curvature[i * DOF * DOF + k * (DOF + 1)] = 1.;
     }
+    const double s = 1. / cosh(out_pos[i * DOF]);
+    curvature[i * DOF * DOF] = 4. * s * s - 6. * s * s * s * s;
   }
   const rginstanton_status_t bowed = rginstanton_lineb_rate_from_hessians(
       &cfg, N_IMAGES, N_ATOMS, wide, masses, 0, 0.25, 32, N_IMAGES, every, curvature,
@@ -508,6 +539,23 @@ int main(void) {
   if (bowed != RGINSTANTON_OK || !(rginstanton_lineb_log_rate_path_error() > 10. * path_error)) {
     fprintf(stderr, "bowed band: %s, path error %g after %g, %s\n", rginstanton_status_name(bowed),
             rginstanton_lineb_log_rate_path_error(), path_error, rginstanton_last_error());
+    return 1;
+  }
+  const double bowed_rate = result.log_rate_over_reactant;
+  const int64_t bowed_calls = result.rate_calls;
+  if (rginstanton_lineb_ring_relaxed() != 0 || *rginstanton_lineb_ring_kept_reason())
+    return fail("ring relaxed without the option", bowed);
+  const rginstanton_status_t eased = rginstanton_lineb_rate_from_hessians(
+      &cfg, N_IMAGES, N_ATOMS, wide, masses, 0, 0.25, 32, N_IMAGES, every, curvature,
+      surface, NULL, RGINSTANTON_LINEB_RELAX_RING, &result, NULL, NULL);
+  if (eased != RGINSTANTON_OK || rginstanton_lineb_ring_relaxed() != 1 ||
+      *rginstanton_lineb_ring_kept_reason() ||
+      !(rginstanton_lineb_log_rate_path_error() < 0.1) ||
+      result.log_rate_over_reactant == bowed_rate || result.rate_calls <= bowed_calls) {
+    fprintf(stderr, "relaxed ring: %s, %d, path error %g, %s, %s\n",
+            rginstanton_status_name(eased), rginstanton_lineb_ring_relaxed(),
+            rginstanton_lineb_log_rate_path_error(), rginstanton_lineb_ring_kept_reason(),
+            rginstanton_last_error());
     return 1;
   }
 
