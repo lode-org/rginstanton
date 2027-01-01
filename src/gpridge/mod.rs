@@ -37,7 +37,8 @@ pub struct SearchSettings {
     /// When set to a positive threshold `z`, new rows whose energy and gradient
     /// residuals lie within `z` posterior standard deviations are appended at
     /// fixed hyperparameters via Cholesky block update (`gpr_model_append_fixed_checked`)
-    /// before falling back to a cold hyperparameter refit.
+    /// before falling back to a cold hyperparameter refit. An old GPRidge
+    /// always refits ([`library_limits`]).
     pub judged_append_sigmas: Option<f64>,
     /// Optional per-outer-pass band trust radius in mass-weighted coordinates.
     pub trust_radius: Option<f64>,
@@ -231,7 +232,56 @@ pub struct SearchDiagnostics {
 
 const GPR_ERR_UNSUPPORTED: i32 = -10;
 
+/// What an old GPRidge can lack, numbered as in `rginstanton_gp_missing`.
+#[derive(Clone, Copy)]
+enum Function {
+    CholeskySolver,
+    FixedAppend,
+    HessianProduct,
+    TraceVariance,
+    JointCovariance,
+}
+
+impl Function {
+    const ALL: [Self; 5] = [
+        Self::CholeskySolver,
+        Self::FixedAppend,
+        Self::HessianProduct,
+        Self::TraceVariance,
+        Self::JointCovariance,
+    ];
+
+    /// Why the library lacks this function, if it does.
+    fn missing(self) -> Option<&'static str> {
+        let reason = unsafe { rginstanton_gp_missing(self as i32) };
+        // The reasons are string literals of the C file.
+        (!reason.is_null()).then(|| unsafe { CStr::from_ptr(reason) }.to_str().unwrap_or(""))
+    }
+
+    fn required(self) -> Result<(), SaddleError> {
+        self.missing()
+            .map_or(Ok(()), |reason| Err(SaddleError::Surface(reason.into())))
+    }
+}
+
+/// What this build cannot do because its GPRidge is old, one sentence each,
+/// with the version that is needed. It is empty from the C interface 1.27 on.
+///
+/// Two of the gaps give no error where they are met, and this is the place to
+/// see them: [`PointSurface::hessian_vector`] of a [`Model`] then returns
+/// `None`, which makes a search take differences of gradients, and a model for
+/// [`SearchSettings::judged_append_sigmas`] or several
+/// [`SearchSettings::max_outer_iterations`] keeps the solver that the library
+/// chooses in place of the Cholesky solver.
+pub fn library_limits() -> Vec<&'static str> {
+    Function::ALL
+        .into_iter()
+        .filter_map(Function::missing)
+        .collect()
+}
+
 unsafe extern "C" {
+    fn rginstanton_gp_missing(function: i32) -> *const c_char;
     fn rginstanton_gp_create(
         n: i32,
         numbers: *const i32,
@@ -894,7 +944,8 @@ impl Model {
     }
 
     /// Covariance of the energies and gradients of the surface at `points`
-    /// under the model (ABI 1.27+).
+    /// under the model. An error says so when GPRidge is too old for it
+    /// ([`library_limits`]).
     ///
     /// With `n` points of `d` coordinates the matrix has `n (1 + d)` rows: the
     /// energies of all points come first, then component 0 of all gradients,
@@ -909,6 +960,7 @@ impl Model {
         &self,
         points: ArrayView2<'_, f64>,
     ) -> Result<Array2<f64>, SaddleError> {
+        Function::JointCovariance.required()?;
         let (n, dof) = points.dim();
         if dof != self.dof as usize {
             return Err(SaddleError::Shape(
@@ -938,11 +990,6 @@ impl Model {
                 self.dof,
             )
         };
-        if status == GPR_ERR_UNSUPPORTED {
-            return Err(SaddleError::Surface(
-                "a joint covariance needs GPRidge with the C interface 1.27 or later".into(),
-            ));
-        }
         if status != 0 {
             return Err(native_error("posterior covariance"));
         }
@@ -1056,12 +1103,14 @@ impl Model {
         Ok(out)
     }
 
-    /// Analytical posterior variance `Var[tr(A_i dH(x_i))]` (ABI 1.20+).
+    /// Analytical posterior variance `Var[tr(A_i dH(x_i))]`. An error says so
+    /// when GPRidge is too old for it ([`library_limits`]).
     pub fn hessian_trace_variance(
         &self,
         points: ArrayView2<f64>,
         weights: &[Array2<f64>],
     ) -> Result<Array1<f64>, SaddleError> {
+        Function::TraceVariance.required()?;
         let (n, dof) = points.dim();
         if dof != self.dof as usize || weights.len() != n {
             return Err(SaddleError::Shape(
@@ -1215,6 +1264,8 @@ impl PointSurface for Model {
         Ok(out)
     }
 
+    /// `None` when GPRidge has no such product, because it is too old
+    /// ([`library_limits`] then says so) or because it refuses this model.
     fn hessian_vector(
         &self,
         x: ArrayView1<'_, f64>,
@@ -1733,6 +1784,22 @@ mod tests {
             "{:e}",
             largest(&(&product - &differences)) / scale
         );
+    }
+
+    /// These tests need a GPRidge that has everything. The variance is a
+    /// quadratic form in the weights.
+    #[test]
+    fn a_new_library_has_no_limits() {
+        assert_eq!(library_limits(), Vec::<&str>::new());
+        let model = fitted(6, &SearchSettings::default());
+        let x = array![[0.1, 0.25, 0.15, 0.2, 0.8, -1.0]];
+        let variance = |weight: f64| {
+            let weights = [weight * Array2::<f64>::eye(6)];
+            model.hessian_trace_variance(x.view(), &weights).unwrap()[0]
+        };
+        let one = variance(1.0);
+        assert!(one > 0.0);
+        assert!((variance(2.0) / one - 4.0).abs() < 1e-10);
     }
 
     /// The gradient rows of the joint covariance are derivatives of its
