@@ -52,6 +52,16 @@ impl WardStencil {
         }
     }
 
+    /// The power of the step in the error of the difference.
+    #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
+    pub(crate) fn order(self) -> i32 {
+        match self {
+            Self::Central => 2,
+            Self::FivePointD5 => 4,
+            Self::SevenPointD7 => 6,
+        }
+    }
+
     /// Displaced gradient evaluations required per queried direction.
     pub fn evals_per_direction(self) -> usize {
         2 * self.radii_and_weights().len()
@@ -220,6 +230,12 @@ pub struct WardHessian {
     pub rigid_skew: f64,
     /// Frobenius norm of the skew part of `Qᵀ W Q`.
     pub internal_skew: f64,
+    /// That skew part in mass-weighted coordinates.
+    #[cfg_attr(
+        not(any(test, feature = "lineb-interpolated-hessian")),
+        allow(dead_code)
+    )]
+    pub(crate) uneven: Array2<f64>,
 }
 
 fn cross_axis(axis: usize, v: [f64; 3]) -> [f64; 3] {
@@ -890,12 +906,15 @@ pub fn ward_complete_from_internal_hvps(
     let qt_wq = frame.q.t().dot(&wq);
     let mut internal_skew2 = 0.0;
     let mut s_qq = Array2::<f64>::zeros((n_int, n_int));
+    let mut skew_qq = Array2::<f64>::zeros((n_int, n_int));
     for i in 0..n_int {
         s_qq[(i, i)] = qt_wq[(i, i)];
         for j in (i + 1)..n_int {
             let mean = 0.5 * (qt_wq[(i, j)] + qt_wq[(j, i)]);
             let skew = 0.5 * (qt_wq[(i, j)] - qt_wq[(j, i)]);
             internal_skew2 += 2.0 * skew * skew;
+            skew_qq[(i, j)] = skew;
+            skew_qq[(j, i)] = -skew;
             s_qq[(i, j)] = mean;
             s_qq[(j, i)] = mean;
         }
@@ -955,6 +974,7 @@ pub fn ward_complete_from_internal_hvps(
         rigid_residual,
         rigid_skew: rigid_skew2.sqrt(),
         internal_skew: internal_skew2.sqrt(),
+        uneven: frame.q.dot(&skew_qq).dot(&frame.q.t()),
     })
 }
 

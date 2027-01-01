@@ -117,6 +117,7 @@ struct LinebResultPy {
   std::optional<std::int64_t> modes;
   std::optional<double> energy_noise;
   std::optional<double> log_rate_path_error;
+  std::optional<double> log_rate_hessian_error;
   bool path_error_is_lower_limit = false;
   std::optional<bool> ring_relaxed;
   std::string ring_kept_reason;
@@ -178,6 +179,9 @@ std::string free_motion_warning() {
          ". The surface holds other motions, so molecular=True is no way out";
 }
 
+/** Where the Hessians of a rate come from. */
+enum class HessianSource { replicas, images, given, relaxed };
+
 /** What the last call did with its ring: nothing, relaxed it, or kept that of
  * the band for a reason. */
 void read_relaxation(LinebResultPy &out) {
@@ -186,13 +190,31 @@ void read_relaxation(LinebResultPy &out) {
   out.ring_kept_reason = rginstanton_lineb_ring_kept_reason();
 }
 
-std::string path_warning(const LinebResultPy &out, double error) {
+/** What the caller can do when the Hessians have most of the error. */
+std::string hessian_remedy(HessianSource source) {
+  switch (source) {
+    case HessianSource::given:
+      return "the Hessians are far from symmetric: take them from forces with less noise or over another step";
+    case HessianSource::relaxed:
+      return "noise in the forces puts the Hessians at the relaxed ring off: use forces with less noise";
+    case HessianSource::images:
+      return "noise in the forces or the step puts the Hessians off: set a longer image_hessian_step against noise, "
+             "a shorter one if it is above a few thousandths of the path, or use forces with less noise";
+    default:
+      return "noise in the forces puts the Hessians off: set interpolated_hessian=True with a longer "
+             "image_hessian_step, or use forces with less noise";
+  }
+}
+
+std::string path_warning(const LinebResultPy &out, double error, HessianSource source) {
   const bool kept = out.ring_relaxed && !*out.ring_relaxed;
   const std::string reason = "the ring did not relax, because " + out.ring_kept_reason;
   if (!(error > 0.5)) return kept ? reason + ": log_rate_over_reactant is that of the band" : std::string();
   char size[32];
   std::snprintf(size, sizeof size, "%.2g", error);
   const std::string off = std::string("log_rate_over_reactant is off by about ") + size;
+  if (out.log_rate_hessian_error.value_or(0.0) > 0.5 * error)
+    return off + " because " + hessian_remedy(source) + (kept ? ". " + reason : std::string());
   if (out.ring_relaxed && *out.ring_relaxed)
     return off + " although the ring is relaxed: use more beads or forces with less noise";
   return "the band is no converged instanton of this surface, and " + off +
@@ -335,6 +357,7 @@ LinebResultPy lineb_solve_python(nb::callable fn, Matrix positions, Vector atom_
   const double energy_noise = rginstanton_lineb_energy_noise();
   const std::string free_motions = free_motion_warning();
   const double path_error = rginstanton_lineb_log_rate_path_error();
+  const double hessian_error = rginstanton_lineb_log_rate_hessian_error();
   const bool lower_limit = rginstanton_lineb_path_error_is_lower_limit() != 0;
   if (ctx.has_error()) {
     try {
@@ -381,10 +404,11 @@ LinebResultPy lineb_solve_python(nb::callable fn, Matrix positions, Vector atom_
   if (modes >= 0) out.modes = modes;
   if (!std::isnan(energy_noise)) out.energy_noise = energy_noise;
   if (!std::isnan(path_error)) out.log_rate_path_error = path_error;
+  if (!std::isnan(hessian_error)) out.log_rate_hessian_error = hessian_error;
   out.path_error_is_lower_limit = lower_limit;
   read_relaxation(out);
   warn(free_motions);
-  warn(path_warning(out, path_error));
+  warn(path_warning(out, path_error, interpolated_hessian ? HessianSource::images : HessianSource::replicas));
   return out;
 }
 
@@ -462,6 +486,7 @@ LinebResultPy lineb_rate_from_hessians_python(
   const double energy_noise = rginstanton_lineb_energy_noise();
   const std::string free_motions = free_motion_warning();
   const double path_error = rginstanton_lineb_log_rate_path_error();
+  const double hessian_error = rginstanton_lineb_log_rate_hessian_error();
   const bool lower_limit = rginstanton_lineb_path_error_is_lower_limit() != 0;
   rethrow_unless_rated(ctx, status);
   if (status != RGINSTANTON_OK) {
@@ -486,10 +511,13 @@ LinebResultPy lineb_rate_from_hessians_python(
   if (modes >= 0) out.modes = modes;
   if (!std::isnan(energy_noise)) out.energy_noise = energy_noise;
   if (!std::isnan(path_error)) out.log_rate_path_error = path_error;
+  if (!std::isnan(hessian_error)) out.log_rate_hessian_error = hessian_error;
   out.path_error_is_lower_limit = lower_limit;
   read_relaxation(out);
   warn(free_motions);
-  warn(path_warning(out, path_error));
+  // A relaxed ring has Hessians of its own in place of those given.
+  const bool relaxed = out.ring_relaxed.value_or(false);
+  warn(path_warning(out, path_error, relaxed ? HessianSource::relaxed : HessianSource::given));
   return out;
 }
 
@@ -567,9 +595,11 @@ NB_MODULE(_core, m) {
       .def_ro("energy_noise", &LinebResultPy::energy_noise,
               "Standard deviation of the noise in the energies where it decided how finely half_period was measured, or None.")
       .def_ro("log_rate_path_error", &LinebResultPy::log_rate_path_error,
-              "Estimate of how far log_rate_over_reactant is off because the band is not the orbit of its temperature. Above 0.5 it gives a RuntimeWarning. It holds the change of the action and of the prefactor when the ring takes one step to the orbit. A small value and no warning do not prove the rate right, because one step may not reach the orbit. None without a rate or where it can't be told.")
+              "Estimate of how far log_rate_over_reactant is off because the band is not the orbit of its temperature or its Hessians have an error. Above 0.5 it gives a RuntimeWarning. It holds the change of the action and of the prefactor when the ring takes one step to the orbit, and log_rate_hessian_error. A small value and no warning do not prove the rate right, because one step may not reach the orbit. None without a rate or where it can't be told.")
       .def_ro("path_error_is_lower_limit", &LinebResultPy::path_error_is_lower_limit,
-              "Whether log_rate_path_error holds the action alone, because the change of the prefactor could not be told, as where the surface fails beside the path.")
+              "Whether log_rate_path_error leaves something out, because the change of the prefactor or the error of a long image_hessian_step could not be told, as where the surface fails beside the path.")
+      .def_ro("log_rate_hessian_error", &LinebResultPy::log_rate_hessian_error,
+              "The part of log_rate_path_error that comes from the Hessians, by noise in the forces and by an image_hessian_step that is too long. More steps of the band don't help against it. Of Hessians that the caller gives, only the noise can be told, and not that either when they are already symmetric. None where it can't be told.")
       .def_ro("ring_relaxed", &LinebResultPy::ring_relaxed,
               "Whether the rate is that of the relaxed ring (True) or that of the band because the ring did not relax (False). None without relax_ring=True or without a rate.")
       .def_ro("ring_kept_reason", &LinebResultPy::ring_kept_reason,
@@ -637,6 +667,7 @@ NB_MODULE(_core, m) {
       "relax_ring=True takes the rate from the stationary ring next to the band, at the temperature of the band, for two to three times the evaluations of the rate. A band that has converged can leave a soft vibration far from its place, and log_rate_path_error is large then. When the ring does not relax, the rate and its error are those of the band and a RuntimeWarning tells why. "
       "beads=0 skips the rate and leaves log_rate_over_reactant as NaN. "
       "image_hessian_step=None takes the cube root of machine epsilon times the Cartesian length of the path. "
+      "Noise in the forces needs a longer step, and log_rate_hessian_error tells what noise and step do to the rate. "
       "A step below 1e-11 times the largest Cartesian coordinate raises RuntimeError. A calculator exception "
       "propagates. An unconverged search raises with the C status.");
 
@@ -652,7 +683,8 @@ NB_MODULE(_core, m) {
       "Cartesian Hessians at support_indices (containing 0 and n_images - 1). Each Hessian has "
       "the axes of its row in positions. A path that has not converged on this surface gives a "
       "RuntimeWarning when log_rate_path_error is above 0.5. No warning is no proof that the rate "
-      "is right, because that estimate follows the band for one step only. relax_ring=True takes the "
+      "is right, because that estimate follows the band for one step only and can't tell that the "
+      "Hessians were taken over a step that is too long. relax_ring=True takes the "
       "rate from the stationary ring next to the band, whose Hessians are differences of the forces "
       "of surface. When the ring does not relax, the rate is that of the band and a RuntimeWarning "
       "tells why.");

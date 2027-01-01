@@ -35,7 +35,7 @@
 //! Recovering an absolute rate requires the rigid-body factors and the
 //! reactant normalization described in the LI-NEB guide.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, s};
@@ -158,13 +158,28 @@ pub struct HqtstRate {
     /// has no forces there, or the molecule has [`Self::free_motions`], only the
     /// action counts, and [`Self::path_error_is_lower_limit`] says so.
     ///
+    /// It holds [`Self::log_rate_hessian_error`] as well.
+    ///
     /// A small value does not prove the rate right: one step may not reach the
-    /// orbit. Nor does it cover the error of the Hessians or of the number of
-    /// replicas.
+    /// orbit. Nor does it cover the error of the number of replicas.
     pub log_rate_path_error: Option<f64>,
-    /// Whether [`Self::log_rate_path_error`] is there but holds the action alone,
-    /// because the change of the prefactor could not be told.
+    /// Whether [`Self::log_rate_path_error`] is there but leaves something out,
+    /// because the change of the prefactor or the error of a long step of the
+    /// Hessians could not be told.
     pub path_error_is_lower_limit: bool,
+    /// The part of [`Self::log_rate_path_error`] that comes from the Hessians, by
+    /// noise in the forces and by a step that is too long. More steps of the band
+    /// don't help against it.
+    ///
+    /// The noise is twice its standard deviation. A Hessian is symmetric, so what
+    /// is not in the measured one tells it. For a step above 1e-4 of the length
+    /// of the path, the Hessian of the middle image is measured once more over
+    /// twice the step. The default step is shorter.
+    ///
+    /// Of Hessians that the caller gives, only the noise can be told, and not even
+    /// that when they are already symmetric. `None` where the fluctuations do not
+    /// resolve it or the molecule has [`Self::free_motions`].
+    pub log_rate_hessian_error: Option<f64>,
     /// Log flux with the chosen gauge directions projected out. Free molecules
     /// require rigid-body factors and reactant normalization for an absolute rate.
     pub log_rate_over_reactant: f64,
@@ -180,7 +195,8 @@ pub struct HqtstRate {
     /// Geometries evaluated to tell which motions of the molecule are free.
     pub motion_evaluations: usize,
     /// Geometries evaluated beside the path for [`Self::log_rate_path_error`].
-    /// None where the known Hessians show that the prefactor hardly changes.
+    /// None where the known Hessians show that the prefactor hardly changes and
+    /// their step is short.
     pub path_error_evaluations: usize,
     /// Geometries evaluated to relax the ring and for its new Hessians, zero
     /// when nothing asked for that.
@@ -408,7 +424,7 @@ fn hqtst_rate_observed<S: PointSurface>(
     let dof = replicas.weighted.ncols();
     let distinct = beads / 2 + 1;
     let mut energies = vec![0.0; beads];
-    let mut blocks = Vec::with_capacity(distinct);
+    let (mut blocks, mut uneven) = (Vec::with_capacity(distinct), Vec::with_capacity(distinct));
     let mut positions = Array2::zeros((distinct, dof));
     let mut gradients = Array2::zeros((distinct, dof));
     for bead in 0..distinct {
@@ -420,16 +436,18 @@ fn hqtst_rate_observed<S: PointSurface>(
         observe(bead, cartesian.view(), gradient.view());
         energies[bead] = energy;
         energies[(beads - bead) % beads] = energy;
-        let block = weighted_block(
+        let block = weighted_products(
             &counted,
             &path.masses,
             cartesian.view(),
             gradient.view(),
             step,
         )?;
+        let (block, skew) = halves(block);
         positions.row_mut(bead).assign(&cartesian);
         gradients.row_mut(bead).assign(&gradient);
         blocks.push(block);
+        uneven.push(skew / kappa);
     }
     let (gauges, shape) = gauge_modes(&replicas.weighted, &path.masses, kappa, |bead, v| {
         blocks[bead.min(beads - bead)].dot(v) + 2.0 * kappa * v
@@ -482,7 +500,9 @@ fn hqtst_rate_observed<S: PointSurface>(
         gauges: &gauges,
         force: &force,
     };
-    let left = ring_left(response, &ring, shape, &free.0)?;
+    let uneven = Uneven::at_each(uneven);
+    let second = SecondStep::new(&|_| StepCheck::NotNeeded);
+    let left = ring_left(response, &ring, shape, &free.0, (&uneven, &second))?;
     let rate = finish(
         path,
         &replicas,
@@ -508,7 +528,7 @@ fn hqtst_rate_observed<S: PointSurface>(
         kappa,
         shape,
     };
-    relax_rate(surface, path, start, rate, |surface, places| {
+    relax_rate(surface, path, start, (rate, &second), |surface, places| {
         let mut raw = Vec::with_capacity(places.nrows());
         for place in places.outer_iter() {
             let cartesian = path.masses.to_cartesian(place)?;
@@ -545,7 +565,7 @@ fn relax_rate<S: PointSurface>(
     surface: &S,
     path: &LinebPath<impl Sized>,
     start: Start<'_>,
-    mut band: HqtstRate,
+    (mut band, second): (HqtstRate, &SecondStep<'_, S>),
     measure: impl Fn(&crate::lineb::Counted<'_, S>, &Array2<f64>) -> Result<Measured, SaddleError>,
 ) -> Result<(HqtstRate, Option<LinebRateOrbit>), SaddleError> {
     let calls = AtomicUsize::new(0);
@@ -556,7 +576,7 @@ fn relax_rate<S: PointSurface>(
     let found = if band.free_motions.count > 0 {
         Err("the molecule moves freely, and its masses don't say so".into())
     } else {
-        relaxed(&counted, path, start, &band, measure)
+        relaxed(&counted, path, start, (&band, second), measure)
             .unwrap_or_else(|error| Err(error.to_string()))
     };
     let taken = calls.load(Ordering::Relaxed);
@@ -582,39 +602,63 @@ const SMALL_ERROR: f64 = 0.1;
 /// The Hessians at the distinct replicas from differences of forces.
 struct Measured {
     hessians: Vec<Array2<f64>>,
-    /// Half of what each measured matrix differs from its transpose. A Hessian is
-    /// symmetric, so this is the noise that the forces left in it.
-    uneven: Vec<Array2<f64>>,
-    /// The measured matrix that a replica takes, or the nearest one.
+    uneven: Uneven,
+}
+
+/// Half of what each measured Hessian differs from its transpose. A Hessian is
+/// symmetric, so this is the noise that the forces left in it.
+struct Uneven {
+    matrices: Vec<Array2<f64>>,
+    /// The matrix that a replica takes, or the nearest one. One for each replica
+    /// or for each distinct one.
     source: Vec<usize>,
 }
 
-fn halves(raw: Vec<Array2<f64>>) -> (Vec<Array2<f64>>, Vec<Array2<f64>>) {
-    let split = |raw: Array2<f64>| ((&raw + &raw.t()) * 0.5, (&raw - &raw.t()) * 0.5);
-    raw.into_iter().map(split).unzip()
+fn halves(raw: Array2<f64>) -> (Array2<f64>, Array2<f64>) {
+    ((&raw + &raw.t()) * 0.5, (&raw - &raw.t()) * 0.5)
 }
 
 impl Measured {
     fn at_each(raw: Vec<Array2<f64>>) -> Self {
-        let source = (0..raw.len()).collect();
-        let (hessians, uneven) = halves(raw);
+        let (hessians, uneven) = raw.into_iter().map(halves).unzip();
         Self {
             hessians,
-            uneven,
-            source,
+            uneven: Uneven::at_each(uneven),
         }
+    }
+}
+
+impl Uneven {
+    fn at_each(matrices: Vec<Array2<f64>>) -> Self {
+        let source = (0..matrices.len()).collect();
+        Self { matrices, source }
+    }
+
+    /// For places at `parameters`, from matrices at `knots`.
+    #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
+    fn nearest(matrices: Vec<Array2<f64>>, knots: &[f64], parameters: &[f64]) -> Self {
+        let near = |at: &f64| {
+            let far = |knot: &f64| (knot - at).abs();
+            let nearest = |a: &usize, b: &usize| far(&knots[*a]).total_cmp(&far(&knots[*b]));
+            (0..knots.len()).min_by(nearest).unwrap_or(0)
+        };
+        let source = parameters.iter().map(near).collect();
+        Self { matrices, source }
     }
 
     /// Standard deviation of `ln k` by the noise in the Hessians. `widths` are the
-    /// diagonal blocks of the inverse operator of all replicas, and `own` gives
-    /// the distinct one of a replica.
-    fn noise(&self, widths: &[Array2<f64>], own: impl Fn(usize) -> usize) -> f64 {
+    /// diagonal blocks of the inverse operator of all replicas.
+    fn noise(&self, widths: &[Array2<f64>]) -> f64 {
+        let count = widths.len();
+        let source = |bead: usize| match self.source.get(bead) {
+            Some(source) if self.source.len() == count => *source,
+            _ => self.source[bead.min(count - bead)],
+        };
         let mut carried = 0.0;
-        for (i, uneven) in self.uneven.iter().enumerate() {
+        for (i, uneven) in self.matrices.iter().enumerate() {
             let dof = uneven.nrows();
             let mut width = Array2::<f64>::zeros((dof, dof));
-            let takes = |bead: &usize| self.source[own(*bead)] == i;
-            for bead in (0..widths.len()).filter(takes) {
+            for bead in (0..count).filter(|bead| source(*bead) == i) {
                 width += &widths[bead];
             }
             // The even part of the noise is as large as the uneven one, and the
@@ -631,13 +675,47 @@ impl Measured {
     }
 }
 
+/// A step of the Hessians above this share of the path is checked. The error of
+/// the difference grows with its square and is far below any other one here.
+#[cfg(any(test, feature = "lineb-interpolated-hessian"))]
+const LONG_STEP: f64 = 1e-4;
+
+/// What a second Hessian says about the step of all of them.
+enum StepCheck {
+    /// It is short, or the caller gave the Hessians.
+    NotNeeded,
+    /// How much too large it makes a Hessian, in units of the spring.
+    #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
+    Excess(Array2<f64>),
+    /// The surface has no forces that far away.
+    #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
+    Unknown,
+}
+
+/// Measured once, when the first estimate asks for it.
+struct SecondStep<'a, S> {
+    measure: &'a dyn Fn(&crate::lineb::Counted<'_, S>) -> StepCheck,
+    found: OnceCell<StepCheck>,
+}
+
+impl<'a, S> SecondStep<'a, S> {
+    fn new(measure: &'a dyn Fn(&crate::lineb::Counted<'_, S>) -> StepCheck) -> Self {
+        let found = OnceCell::new();
+        Self { measure, found }
+    }
+
+    fn on(&self, surface: &crate::lineb::Counted<'_, S>) -> &StepCheck {
+        self.found.get_or_init(|| (self.measure)(surface))
+    }
+}
+
 type Relaxation = Result<(HqtstRate, LinebRateOrbit), String>;
 
 fn relaxed<S: PointSurface>(
     counted: &crate::lineb::Counted<'_, S>,
     path: &LinebPath<impl Sized>,
     start: Start<'_>,
-    band: &HqtstRate,
+    (band, second): (&HqtstRate, &SecondStep<'_, S>),
     measure: impl Fn(&crate::lineb::Counted<'_, S>, &Array2<f64>) -> Result<Measured, SaddleError>,
 ) -> Result<Relaxation, SaddleError> {
     let (masses, kappa, shape) = (&path.masses, start.kappa, start.shape);
@@ -666,12 +744,10 @@ fn relaxed<S: PointSurface>(
         rigid: |ring: &Array2<f64>| rigid_directions(ring, masses, shape),
         measure: |places: &Array2<f64>| {
             let mut found = measure(counted, places)?;
-            let all = found.hessians.iter_mut().chain(&mut found.uneven);
+            let all = found.hessians.iter_mut().chain(&mut found.uneven.matrices);
             all.for_each(|matrix| *matrix /= kappa);
-            let Measured { hessians, .. } = &found;
-            let hessians = hessians.clone();
-            last.replace(Some(found));
-            Ok(hessians)
+            last.replace(Some(found.uneven));
+            Ok(found.hessians)
         },
     };
     let half = match relaxing.run(half)? {
@@ -688,8 +764,7 @@ fn relaxed<S: PointSurface>(
     let links = links(&hessians);
     let chain = CyclicChain::new(&links, None, columns(&gauges).as_ref().map(|g| g.view()))?;
     let determinant = chain.determinant();
-    let widths = chain.inverse_diagonal_blocks();
-    let (Some(log_abs_det), Ok(widths)) = (determinant.log_abs_det, widths) else {
+    let Some(log_abs_det) = determinant.log_abs_det else {
         return Ok(Err("its fluctuations are not resolved".into()));
     };
     let negative_modes = determinant.inertia.negative;
@@ -726,7 +801,23 @@ fn relaxed<S: PointSurface>(
         gauges: &gauges,
         force: &force,
     };
-    let left = ring_left(response, &ring, shape, &band.free_motions)?;
+    let uneven = last.take().unwrap_or(Uneven::at_each(Vec::new()));
+    let left = ring_left(
+        response,
+        &ring,
+        shape,
+        &band.free_motions,
+        (&uneven, second),
+    )?;
+    let Some(left) = left else {
+        return Ok(Err("the error of its rate is not resolved".into()));
+    };
+    if left.prefactor.is_none() {
+        return Ok(Err("the surface does not tell the error of its rate".into()));
+    }
+    let noise = left.noise.unwrap_or(0.0);
+    // The step of the Hessians is as wrong on the band as here.
+    let step = left.step.unwrap_or(0.0);
     let replicas = path::Replicas {
         weighted: places,
         #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
@@ -737,7 +828,7 @@ fn relaxed<S: PointSurface>(
         path,
         &replicas,
         &energies,
-        (spectrum, left, modes),
+        (spectrum, Some(left), modes),
         band.image_hessian_displacement,
         (band.free_motions.clone(), band.free_molecule),
         RateWork {
@@ -747,19 +838,16 @@ fn relaxed<S: PointSurface>(
             motions: 0,
         },
     )?;
-    let noise = last.take().map_or(0.0, |found| found.noise(&widths, own));
-    rate.log_rate_path_error = rate.log_rate_path_error.map(|error| error + 2.0 * noise);
-    let before = band.log_rate_path_error.unwrap_or(f64::INFINITY);
-    match rate.log_rate_path_error {
-        Some(_) if rate.path_error_is_lower_limit => {
-            return Ok(Err("the surface does not tell the error of its rate".into()));
-        }
+    let from_hessians = band.log_rate_hessian_error.unwrap_or(0.0);
+    let before = band
+        .log_rate_path_error
+        .map_or(f64::INFINITY, |error| error - from_hessians);
+    match rate.log_rate_path_error.map(|error| error - step) {
         None => return Ok(Err("the error of its rate is not resolved".into())),
         Some(error) if error > before.max(SMALL_ERROR) => {
             return Ok(Err(format!(
-                "ln k would be uncertain by {error:.2} there, {:.2} of it from the noise in its \
-                 Hessians",
-                2.0 * noise
+                "ln k would be uncertain by {error:.2} there, {noise:.2} of it from the noise in its \
+                 Hessians"
             )));
         }
         Some(_) => {}
@@ -828,17 +916,11 @@ fn hessians_along<S: PointSurface>(
         .collect();
     asked.dedup();
     let images = places.select(Axis(0), &asked);
-    let (hessians, uneven) = halves(measure(images.view())?);
+    let Measured { hessians, uneven } = Measured::at_each(measure(images.view())?);
     let knots: Vec<_> = asked.iter().map(|j| parameters[*j]).collect();
-    let near = |at: &f64| {
-        let far = |knot: &f64| (knot - at).abs();
-        let nearest = |a: &usize, b: &usize| far(&knots[*a]).total_cmp(&far(&knots[*b]));
-        (0..knots.len()).min_by(nearest).unwrap_or(0)
-    };
     Ok(Measured {
         hessians: interpolated_blocks(&hessians, &knots, &parameters, places.ncols(), 0.0)?,
-        uneven,
-        source: parameters.iter().map(near).collect(),
+        uneven: Uneven::nearest(uneven.matrices, &knots, &parameters),
     })
 }
 
@@ -900,21 +982,26 @@ pub(crate) fn interpolated_from_images<S: PointSurface>(
             "the image Hessian displacement must be finite and positive".into(),
         ));
     }
-    let calls = std::sync::atomic::AtomicUsize::new(0);
-    let counted = crate::lineb::Counted {
-        surface,
-        calls: &calls,
+    let support_indices: Vec<usize> = (0..path.weighted.nrows()).collect();
+    let measure = |surface: &crate::lineb::Counted<'_, S>, slot: usize, step: f64| {
+        let cartesian = path.masses.to_cartesian(path.weighted.row(slot))?;
+        let block = cartesian_image_hessian(surface, cartesian.view(), step)?;
+        weighted_halves(&block, &path.masses)
     };
-    let hessians = image_hessians(&counted, &path.masses, path.weighted.view(), step)?;
+    let supports = Supports {
+        indices: &support_indices,
+        step,
+        order: 2,
+        spent: 0,
+    };
     interpolated_rate(
         surface,
         path,
         beads,
-        &hessians,
-        Some(step),
-        calls.load(Ordering::Relaxed),
+        &supports,
+        &measure,
         return_orbit,
-        relax.then_some(None),
+        relax,
     )
 }
 
@@ -976,21 +1063,18 @@ pub(crate) fn interpolated_from_given<S: PointSurface>(
             "one Cartesian Hessian per curvature support index is required".into(),
         ));
     }
-    let weighted = cartesian_hessians
+    let halves = cartesian_hessians
         .iter()
-        .map(|h| weight_cartesian_hessian(h, &path.masses))
+        .map(|h| weighted_halves(h, &path.masses))
         .collect::<Result<Vec<_>, _>>()?;
-    interpolated_rate_on_supports(
-        surface,
-        path,
-        beads,
-        support_indices,
-        &weighted,
-        None,
-        0,
-        return_orbit,
-        relax,
-    )
+    let given = Images {
+        indices: support_indices,
+        halves,
+        step: None,
+        evaluations: 0,
+        second: &|_, _| StepCheck::NotNeeded,
+    };
+    interpolated_rate_on_supports(surface, path, beads, given, return_orbit, relax)
 }
 
 /// Evaluate finite-difference Hessians ONLY at `support_indices` (containing
@@ -1016,27 +1100,27 @@ pub fn hqtst_rate_interpolated_hessian_supports<S: PointSurface>(
             "the image Hessian displacement must be finite and positive".into(),
         ));
     }
-    let calls = std::sync::atomic::AtomicUsize::new(0);
-    let counted = crate::lineb::Counted {
-        surface,
-        calls: &calls,
+    let measure = |surface: &crate::lineb::Counted<'_, S>, slot: usize, step: f64| {
+        let cartesian = path
+            .masses
+            .to_cartesian(path.weighted.row(support_indices[slot]))?;
+        let block = cartesian_image_hessian(surface, cartesian.view(), step)?;
+        weighted_halves(&block, &path.masses)
     };
-    let mut hessians = Vec::with_capacity(support_indices.len());
-    for &idx in support_indices {
-        let cartesian = path.masses.to_cartesian(path.weighted.row(idx))?;
-        let block = cartesian_image_hessian(&counted, cartesian.view(), step)?;
-        hessians.push(weight_cartesian_hessian(&block, &path.masses)?);
-    }
-    interpolated_rate_on_supports(
+    let supports = Supports {
+        indices: support_indices,
+        step,
+        order: 2,
+        spent: 0,
+    };
+    interpolated_rate(
         surface,
         path,
         beads,
-        support_indices,
-        &hessians,
-        Some(step),
-        calls.load(Ordering::Relaxed),
+        &supports,
+        &measure,
         return_orbit,
-        None,
+        false,
     )
 }
 
@@ -1104,8 +1188,7 @@ pub fn hqtst_rate_ward_interpolated_hessian_supports<S: PointSurface>(
             None
         };
 
-    let mut hessians = Vec::with_capacity(support_indices.len());
-    for slot in 0..support_indices.len() {
+    let measure = |surface: &crate::lineb::Counted<'_, S>, slot: usize, step: f64| {
         let cartesian = support_coords.row(slot);
         if use_ward_molecule {
             let grad = match support_gradients {
@@ -1123,15 +1206,14 @@ pub fn hqtst_rate_ward_interpolated_hessian_supports<S: PointSurface>(
             match super::ward::ward_rigid_frame(cartesian, grad, &path.masses, true) {
                 Ok(_) => {
                     let wh = super::ward::ward_cartesian_hessian(
-                        &counted,
+                        surface,
                         &path.masses,
                         cartesian,
                         Some(grad),
                         step,
                         stencil,
                     )?;
-                    hessians.push(wh.weighted);
-                    continue;
+                    return Ok((wh.weighted, wh.uneven));
                 }
                 Err(SaddleError::Invalid(_)) => {
                     // Rank-deficient or coincident molecular geometry: fall back
@@ -1140,21 +1222,23 @@ pub fn hqtst_rate_ward_interpolated_hessian_supports<S: PointSurface>(
                 Err(other) => return Err(other),
             }
         }
-        let block =
-            super::ward::full_stencil_cartesian_hessian(&counted, cartesian, step, stencil)?;
-        hessians.push(weight_cartesian_hessian(&block, &path.masses)?);
-    }
-
-    interpolated_rate_on_supports(
+        let block = super::ward::full_stencil_cartesian_hessian(surface, cartesian, step, stencil)?;
+        weighted_halves(&block, &path.masses)
+    };
+    let supports = Supports {
+        indices: support_indices,
+        step,
+        order: stencil.order(),
+        spent: calls.load(Ordering::Relaxed),
+    };
+    interpolated_rate(
         surface,
         path,
         beads,
-        support_indices,
-        &hessians,
-        Some(step),
-        calls.load(Ordering::Relaxed),
+        &supports,
+        &measure,
         return_orbit,
-        None,
+        false,
     )
 }
 
@@ -1177,42 +1261,88 @@ pub(crate) fn validate_support_indices(
     Ok(())
 }
 
+/// Where and how the Hessians of the images are measured.
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
-#[allow(clippy::too_many_arguments)]
+struct Supports<'a> {
+    indices: &'a [usize],
+    step: f64,
+    /// The power of the step in the error of the difference.
+    order: i32,
+    /// Evaluations before the first of these Hessians.
+    spent: usize,
+}
+
+/// A mass-weighted Hessian and what is not symmetric in it, from forces at a
+/// distance around one of the [`Supports`].
+#[cfg(any(test, feature = "lineb-interpolated-hessian"))]
+type MeasureAt<'a, S> = &'a dyn Fn(
+    &crate::lineb::Counted<'_, S>,
+    usize,
+    f64,
+) -> Result<(Array2<f64>, Array2<f64>), SaddleError>;
+
+/// Mass-weighted Hessians of images with what is not symmetric in them.
+#[cfg(any(test, feature = "lineb-interpolated-hessian"))]
+struct Images<'a, S> {
+    indices: &'a [usize],
+    halves: Vec<(Array2<f64>, Array2<f64>)>,
+    /// `None` for those that the caller gives.
+    step: Option<f64>,
+    evaluations: usize,
+    /// For the spring constant.
+    second: &'a dyn Fn(&crate::lineb::Counted<'_, S>, f64) -> StepCheck,
+}
+
+#[cfg(any(test, feature = "lineb-interpolated-hessian"))]
 fn interpolated_rate<S: PointSurface>(
     surface: &S,
     path: &LinebPath<impl Sized>,
     beads: usize,
-    hessians: &[Array2<f64>],
-    step: Option<f64>,
-    setup_evaluations: usize,
+    supports: &Supports<'_>,
+    measure: MeasureAt<'_, S>,
     return_orbit: bool,
-    relax: Option<Option<f64>>,
+    relax: bool,
 ) -> Result<(HqtstRate, Option<LinebRateOrbit>), SaddleError> {
-    let support_indices: Vec<usize> = (0..path.weighted.nrows()).collect();
-    interpolated_rate_on_supports(
+    let calls = AtomicUsize::new(0);
+    let counted = crate::lineb::Counted {
         surface,
-        path,
-        beads,
-        &support_indices,
-        hessians,
-        step,
-        setup_evaluations,
-        return_orbit,
-        relax,
-    )
+        calls: &calls,
+    };
+    let &Supports { step, order, .. } = supports;
+    let halves = (0..supports.indices.len())
+        .map(|slot| measure(&counted, slot, step))
+        .collect::<Result<Vec<_>, _>>()?;
+    let middle = halves.len() / 2;
+    let own = halves[middle].0.clone();
+    let long = step > LONG_STEP * cartesian_length(path);
+    let second = |surface: &crate::lineb::Counted<'_, S>, kappa: f64| {
+        if !long {
+            return StepCheck::NotNeeded;
+        }
+        match measure(surface, middle, 2.0 * step) {
+            Ok((wide, _)) => {
+                StepCheck::Excess((wide - &own) / (kappa * (2.0_f64.powi(order) - 1.0)))
+            }
+            Err(_) => StepCheck::Unknown,
+        }
+    };
+    let images = Images {
+        indices: supports.indices,
+        halves,
+        step: Some(step),
+        evaluations: supports.spent + calls.load(Ordering::Relaxed),
+        second: &second,
+    };
+    let relax = relax.then_some(None);
+    interpolated_rate_on_supports(surface, path, beads, images, return_orbit, relax)
 }
 
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
-#[allow(clippy::too_many_arguments)]
 fn interpolated_rate_on_supports<S: PointSurface>(
     surface: &S,
     path: &LinebPath<impl Sized>,
     beads: usize,
-    support_indices: &[usize],
-    hessians: &[Array2<f64>],
-    step: Option<f64>,
-    setup_evaluations: usize,
+    images: Images<'_, S>,
     return_orbit: bool,
     relax: Option<Option<f64>>,
 ) -> Result<(HqtstRate, Option<LinebRateOrbit>), SaddleError> {
@@ -1221,11 +1351,13 @@ fn interpolated_rate_on_supports<S: PointSurface>(
     let dof = replicas.weighted.ncols();
     let curve =
         Curve::with_end_tangents(path.weighted.view(), path.time_table.end_tangents.as_ref())?;
-    let support_knots: Vec<f64> = support_indices
+    let support_knots: Vec<f64> = images
+        .indices
         .iter()
         .map(|&idx| curve.knots()[idx])
         .collect();
-    let blocks = interpolated_blocks(hessians, &support_knots, &replicas.parameter, dof, kappa)?;
+    let (hessians, mut uneven): (Vec<_>, Vec<_>) = images.halves.into_iter().unzip();
+    let blocks = interpolated_blocks(&hessians, &support_knots, &replicas.parameter, dof, kappa)?;
     let mut coordinates = Array2::zeros(replicas.weighted.dim());
     for (mut point, row) in coordinates.outer_iter_mut().zip(replicas.weighted.rows()) {
         point.assign(&path.masses.to_cartesian(row)?);
@@ -1277,16 +1409,20 @@ fn interpolated_rate_on_supports<S: PointSurface>(
         gauges: &gauges,
         force: &force,
     };
-    let left = ring_left(response, &ring, shape, &free.0)?;
+    uneven.iter_mut().for_each(|skew| *skew /= kappa);
+    let uneven = Uneven::nearest(uneven, &support_knots, &replicas.parameter);
+    let check = |surface: &crate::lineb::Counted<'_, S>| (images.second)(surface, kappa);
+    let second = SecondStep::new(&check);
+    let left = ring_left(response, &ring, shape, &free.0, (&uneven, &second))?;
     let mut rate = finish(
         path,
         &replicas,
         &energies,
         (spectrum, left, modes),
-        step,
+        images.step,
         free,
         RateWork {
-            curvature: setup_evaluations,
+            curvature: images.evaluations,
             beads,
             motions,
             beside: calls.load(Ordering::Relaxed) - motions,
@@ -1301,12 +1437,12 @@ fn interpolated_rate_on_supports<S: PointSurface>(
             kappa,
             shape,
         };
-        let step = match step.or(asked) {
+        let step = match images.step.or(asked) {
             Some(step) => step,
             None => difference_step(path)?,
         };
-        let found = relax_rate(surface, path, start, rate, |surface, places| {
-            hessians_along(surface, &path.masses, places, step, support_indices.len())
+        let found = relax_rate(surface, path, start, (rate, &second), |surface, places| {
+            hessians_along(surface, &path.masses, places, step, support_knots.len())
         })?;
         if found.1.is_some() {
             return Ok(found);
@@ -1367,32 +1503,64 @@ fn held_response(
     Some((&moved * &force).sum())
 }
 
-/// What the force that is left on the replicas does to the rate.
+/// What the force that is left on the replicas and the errors of the Hessians do
+/// to the rate.
 struct Left {
     /// `f · x` of [`held_response`].
     response: f64,
     /// The change of `ln k` by the prefactor, where it can be told.
     prefactor: Option<f64>,
+    /// Twice the standard deviation of `ln k` by the noise in the Hessians.
+    noise: Option<f64>,
+    /// The change of `ln k` without the error of their step, where it can be told.
+    step: Option<f64>,
+}
+
+impl Left {
+    fn hessians(&self) -> Option<f64> {
+        self.noise.map(|noise| noise + self.step.unwrap_or(0.0))
+    }
+
+    fn is_whole(&self) -> bool {
+        self.prefactor.is_some() && self.noise.is_some() && self.step.is_some()
+    }
 }
 
 fn ring_left<S: PointSurface>(
     response: Option<f64>,
-    ring: &Ring<'_, S>,
+    ring: &Ring<'_, crate::lineb::Counted<'_, S>>,
     shape: Shape,
     free: &FreeMotions,
+    (uneven, second): (&Uneven, &SecondStep<'_, S>),
 ) -> Result<Option<Left>, SaddleError> {
     let Some(response) = response else {
         return Ok(None);
     };
-    // Vibrations without a frequency take the ring anywhere.
-    let prefactor = match free.count {
-        0 => ring.change(|beads| flat_directions(beads, ring.masses, shape))?,
-        _ => None,
-    };
-    Ok(Some(Left {
+    let mut left = Left {
         response,
-        prefactor,
-    }))
+        prefactor: None,
+        noise: None,
+        step: None,
+    };
+    // Vibrations without a frequency take the ring anywhere.
+    if free.count > 0 {
+        return Ok(Some(left));
+    }
+    let own = links(&ring.hessians);
+    let Some((chain, widths)) = ring.inverse(&own) else {
+        return Ok(Some(left));
+    };
+    let gauges_at = |beads: &Array2<f64>| flat_directions(beads, ring.masses, shape);
+    left.prefactor = ring.change((&chain, &widths), gauges_at)?;
+    left.noise = Some(2.0 * uneven.noise(&widths)).filter(|noise| noise.is_finite());
+    left.step = match second.on(ring.surface) {
+        StepCheck::NotNeeded => Some(0.0),
+        #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
+        StepCheck::Excess(excess) => ring.without(&chain, excess),
+        #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
+        StepCheck::Unknown => None,
+    };
+    Ok(Some(left))
 }
 
 struct RateWork {
@@ -1421,10 +1589,13 @@ fn finish(
     let log_rate = log_rate(beads, period, path.hbar, log_abs_det, modes, bead_action)?;
     let beta_n = period / (path.hbar * beads.nrows() as f64);
     let spring = spring_constant(period, path.hbar, beads.nrows())?;
-    let action_alone = left.as_ref().is_some_and(|left| left.prefactor.is_none());
+    let lower_limit = left.as_ref().is_some_and(|left| !left.is_whole());
+    let from_hessians = left.as_ref().and_then(Left::hessians);
     let log_rate_path_error = left
         .map(|left| {
-            (0.5 * beta_n * spring * left.response).abs() + left.prefactor.unwrap_or(0.0).abs()
+            (0.5 * beta_n * spring * left.response).abs()
+                + left.prefactor.unwrap_or(0.0).abs()
+                + from_hessians.unwrap_or(0.0)
         })
         .filter(|error| error.is_finite());
     Ok(HqtstRate {
@@ -1439,7 +1610,8 @@ fn finish(
         free_molecule,
         free_motions,
         log_rate_path_error,
-        path_error_is_lower_limit: action_alone && log_rate_path_error.is_some(),
+        path_error_is_lower_limit: lower_limit && log_rate_path_error.is_some(),
+        log_rate_hessian_error: from_hessians.filter(|_| log_rate_path_error.is_some()),
         log_rate_over_reactant: log_rate,
         rate_over_reactant: if log_rate > rgsafemath_core::ln_certified(f64::MAX) {
             f64::INFINITY
@@ -1535,27 +1707,7 @@ fn log_rate(
 }
 
 /// Mass-weighted Hessian block `M^{−½} H M^{−½}` at one replica from
-/// `dof` Hessian-vector products, symmetrized.
-fn weighted_block<S: PointSurface>(
-    surface: &S,
-    masses: &Masses,
-    cartesian: ArrayView1<f64>,
-    gradient: ArrayView1<f64>,
-    step: f64,
-) -> Result<Array2<f64>, SaddleError> {
-    let mut block = weighted_products(surface, masses, cartesian, gradient, step)?;
-    let dof = block.nrows();
-    for row in 0..dof {
-        for column in row + 1..dof {
-            let mean = 0.5 * (block[(row, column)] + block[(column, row)]);
-            block[(row, column)] = mean;
-            block[(column, row)] = mean;
-        }
-    }
-    Ok(block)
-}
-
-/// The same as the products come, not yet symmetric.
+/// `dof` Hessian-vector products, as they come and not yet symmetric.
 fn weighted_products<S: PointSurface>(
     surface: &S,
     masses: &Masses,
@@ -1588,11 +1740,7 @@ fn weighted_products<S: PointSurface>(
 /// `ε^{1/3}` times the Cartesian length of the path: the roundoff-optimal
 /// central step for a gradient difference on a path of that length.
 fn difference_step(path: &LinebPath<impl Sized>) -> Result<f64, SaddleError> {
-    let mut length = 0.0;
-    for j in 1..path.cartesian.nrows() {
-        let chord = &path.cartesian.row(j) - &path.cartesian.row(j - 1);
-        length += l2(chord.view());
-    }
+    let length = cartesian_length(path);
     if length <= 0.0 || !length.is_finite() {
         return Err(SaddleError::Invalid(
             "the tunneling path has no Cartesian length, so a Hessian difference has no step"
@@ -1600,6 +1748,15 @@ fn difference_step(path: &LinebPath<impl Sized>) -> Result<f64, SaddleError> {
         ));
     }
     Ok(length * rgsafemath_core::cbrt_certified(f64::EPSILON))
+}
+
+fn cartesian_length(path: &LinebPath<impl Sized>) -> f64 {
+    let mut length = 0.0;
+    for j in 1..path.cartesian.nrows() {
+        let chord = &path.cartesian.row(j) - &path.cartesian.row(j - 1);
+        length += l2(chord.view());
+    }
+    length
 }
 
 /// The directions in which the action of the ring is flat. `block` applies the
@@ -1772,22 +1929,6 @@ fn deflated_log_abs_det(
     Ok(spectrum)
 }
 
-#[cfg(any(test, feature = "lineb-interpolated-hessian"))]
-fn image_hessians<S: PointSurface>(
-    surface: &S,
-    masses: &Masses,
-    images: ArrayView2<f64>,
-    step: f64,
-) -> Result<Vec<Array2<f64>>, SaddleError> {
-    let mut hessians = Vec::with_capacity(images.nrows());
-    for row in images.rows() {
-        let cartesian = masses.to_cartesian(row)?;
-        let block = cartesian_image_hessian(surface, cartesian.view(), step)?;
-        hessians.push(weight_cartesian_hessian(&block, masses)?);
-    }
-    Ok(hessians)
-}
-
 /// Cartesian energy Hessian from central gradient differences at one image.
 /// Each column uses two gradients in an ordered batch, separated by twice
 /// `step` in the surface's length units. The returned matrix precedes mass
@@ -1821,11 +1962,12 @@ pub fn cartesian_image_hessian<S: PointSurface>(
     Ok(hessian)
 }
 
+/// The mass-weighted Hessian and what is not symmetric in it.
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
-fn weight_cartesian_hessian(
+fn weighted_halves(
     hessian: &Array2<f64>,
     masses: &Masses,
-) -> Result<Array2<f64>, SaddleError> {
+) -> Result<(Array2<f64>, Array2<f64>), SaddleError> {
     let dof = masses.dof();
     if hessian.dim() != (dof, dof) {
         return Err(SaddleError::Shape(
@@ -1836,14 +1978,17 @@ fn weight_cartesian_hessian(
         return Err(SaddleError::NonFinite("Cartesian image Hessian"));
     }
     let mut weighted_hessian = Array2::zeros((dof, dof));
+    let mut uneven = Array2::zeros((dof, dof));
     for row in 0..dof {
         for column in 0..dof {
             let symmetric = 0.5 * (hessian[(row, column)] + hessian[(column, row)]);
-            weighted_hessian[(row, column)] =
-                symmetric / (masses.sqrt_at(row) * masses.sqrt_at(column));
+            let skew = 0.5 * (hessian[(row, column)] - hessian[(column, row)]);
+            let mass = masses.sqrt_at(row) * masses.sqrt_at(column);
+            weighted_hessian[(row, column)] = symmetric / mass;
+            uneven[(row, column)] = skew / mass;
         }
     }
-    Ok(weighted_hessian)
+    Ok((weighted_hessian, uneven))
 }
 
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]

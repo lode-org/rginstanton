@@ -9,6 +9,7 @@ thread_local! {
     static PATH_ERROR_IS_LOWER_LIMIT: Cell<bool> = const { Cell::new(false) };
     static FREE_MOTIONS: Cell<i32> = const { Cell::new(0) };
     static LOG_RATE_PATH_ERROR: Cell<f64> = const { Cell::new(f64::NAN) };
+    static LOG_RATE_HESSIAN_ERROR: Cell<f64> = const { Cell::new(f64::NAN) };
     static RING_RELAXED: Cell<i32> = const { Cell::new(0) };
     static RING_KEPT: RefCell<CString> = RefCell::new(c_string(""));
     static FREE_MOTION_NAMES: RefCell<CString> = RefCell::new(c_string(""));
@@ -44,6 +45,8 @@ pub(super) fn set_energy_noise(noise: Option<f64>) {
 pub(super) fn set_rate_checks(rate: Option<&HqtstRate>) {
     let path_error = rate.and_then(|rate| rate.log_rate_path_error);
     LOG_RATE_PATH_ERROR.set(path_error.unwrap_or(f64::NAN));
+    let hessian_error = rate.and_then(|rate| rate.log_rate_hessian_error);
+    LOG_RATE_HESSIAN_ERROR.set(hessian_error.unwrap_or(f64::NAN));
     PATH_ERROR_IS_LOWER_LIMIT.set(rate.is_some_and(|rate| rate.path_error_is_lower_limit));
     let (relaxed, kept) = match rate.and_then(|rate| rate.relaxation.as_ref()) {
         None => (0, ""),
@@ -82,15 +85,23 @@ pub extern "C" fn rginstanton_lineb_free_motion_names() -> *const c_char {
 }
 
 /// Estimate of how far the log rate of the last LI-NEB call of this thread is
-/// off because its band is not the orbit of its temperature. NaN without one.
+/// off because its band is not the orbit of its temperature or its Hessians have
+/// an error. NaN without one.
 /// A small value does not prove the rate right: see [`crate::HqtstRate::log_rate_path_error`].
 #[unsafe(no_mangle)]
 pub extern "C" fn rginstanton_lineb_log_rate_path_error() -> f64 {
     LOG_RATE_PATH_ERROR.get()
 }
 
-/// 1 when that estimate holds the action alone, because the change of the
-/// prefactor could not be told, and 0 otherwise.
+/// The part of that estimate that comes from the Hessians. NaN without one: see
+/// [`crate::HqtstRate::log_rate_hessian_error`].
+#[unsafe(no_mangle)]
+pub extern "C" fn rginstanton_lineb_log_rate_hessian_error() -> f64 {
+    LOG_RATE_HESSIAN_ERROR.get()
+}
+
+/// 1 when that estimate leaves something out, because the change of the prefactor
+/// or the error of a long step of the Hessians could not be told, and 0 otherwise.
 #[unsafe(no_mangle)]
 pub extern "C" fn rginstanton_lineb_path_error_is_lower_limit() -> i32 {
     i32::from(PATH_ERROR_IS_LOWER_LIMIT.get())
