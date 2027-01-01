@@ -48,6 +48,7 @@ use super::optimize::LinebPath;
 use super::path;
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
 use super::path::Curve;
+use super::prefactor::Ring;
 use crate::checked;
 use crate::cyclic_chain::CyclicChain;
 #[cfg(all(
@@ -60,7 +61,7 @@ use crate::gaussian_segment::GaussianSegment;
 use crate::linalg::numerical_hvp;
 use crate::minmode::PointSurface;
 use crate::path_search::check_difference;
-use crate::rigid_motion::RigidMotion;
+use crate::rigid_motion::{RigidMotion, Shape};
 use crate::sparse_hessian::lanczos_spectrum;
 #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
 use crate::spline::Spline;
@@ -146,16 +147,24 @@ pub struct HqtstRate {
     pub free_motions: FreeMotions,
     /// Estimate of how far [`Self::log_rate_over_reactant`] is off because the
     /// path is not the orbit of its temperature, as a band that has not
-    /// converged. The forces left on the replicas give the change of the
-    /// action, over `ℏ`, to the second order. Above about 0.5 the band needs
-    /// more steps, or more replicas if it has converged. `None` where the
-    /// fluctuations do not resolve it.
+    /// converged. It is the change of the action, over `ℏ`, and that of the
+    /// prefactor when the ring takes one Newton step to the orbit. Above about
+    /// 0.5 the band needs more steps, or more replicas if it has converged.
+    /// `None` where the fluctuations do not resolve it.
     ///
-    /// A small value does not prove the rate right. The estimate leaves out the
-    /// prefactor, which changes too: a band of a bent molecule was off by 1.5
-    /// with an estimate of 0.2. Nor does it cover the error of the Hessians or
-    /// of the number of replicas.
+    /// The change of the prefactor needs the curvature beside the path, which
+    /// takes [`Self::path_error_evaluations`] geometries. Where soft vibrations
+    /// are far from their place it is by far the larger part. Where the surface
+    /// has no forces there, or the molecule has [`Self::free_motions`], only the
+    /// action counts, and [`Self::path_error_is_lower_limit`] says so.
+    ///
+    /// A small value does not prove the rate right: one step may not reach the
+    /// orbit. Nor does it cover the error of the Hessians or of the number of
+    /// replicas.
     pub log_rate_path_error: Option<f64>,
+    /// Whether [`Self::log_rate_path_error`] is there but holds the action alone,
+    /// because the change of the prefactor could not be told.
+    pub path_error_is_lower_limit: bool,
     /// Log flux with the chosen gauge directions projected out. Free molecules
     /// require rigid-body factors and reactant normalization for an absolute rate.
     pub log_rate_over_reactant: f64,
@@ -170,6 +179,9 @@ pub struct HqtstRate {
     pub bead_evaluations: usize,
     /// Geometries evaluated to tell which motions of the molecule are free.
     pub motion_evaluations: usize,
+    /// Geometries evaluated beside the path for [`Self::log_rate_path_error`].
+    /// None where the known Hessians show that the prefactor hardly changes.
+    pub path_error_evaluations: usize,
     /// Surface evaluations used to build the factor.
     pub evaluations: usize,
 }
@@ -304,7 +316,7 @@ fn hqtst_rate_observed<S: PointSurface>(
         gradients.row_mut(bead).assign(&gradient);
         blocks.push(block);
     }
-    let gauges = gauge_modes(&replicas.weighted, &path.masses, kappa, |bead, v| {
+    let (gauges, shape) = gauge_modes(&replicas.weighted, &path.masses, kappa, |bead, v| {
         blocks[bead.min(beads - bead)].dot(v) + 2.0 * kappa * v
     })?;
     let spectrum = deflated_log_abs_det(beads * dof, &gauges, kappa, |vector| {
@@ -342,17 +354,32 @@ fn hqtst_rate_observed<S: PointSurface>(
         level: path.energy,
     };
     let free = free_motions(&counted, &path.masses, &free)?;
+    let motions = calls.load(Ordering::Relaxed) - distinct - curvature;
+    let ring = Ring {
+        surface: &counted,
+        masses: &path.masses,
+        beads: &replicas.weighted,
+        kappa,
+        stiffness: beads as f64 / (replicas.period * path.hbar),
+        hessians: (0..beads)
+            .map(|bead| &blocks[bead.min(beads - bead)] / kappa)
+            .collect(),
+        gauges: &gauges,
+        force: &force,
+    };
+    let left = ring_left(response, &ring, shape, &free.0)?;
     finish(
         path,
         &replicas,
         &energies,
-        (spectrum, response, modes),
+        (spectrum, left, modes),
         None,
         free,
         RateWork {
             curvature,
             beads: distinct,
-            motions: calls.load(Ordering::Relaxed) - distinct - curvature,
+            motions,
+            beside: calls.load(Ordering::Relaxed) - distinct - curvature - motions,
         },
     )
 }
@@ -713,12 +740,12 @@ fn interpolated_rate_on_supports<S: PointSurface>(
         gradients.row_mut(i).assign(&gradient);
         energies.push(energy);
     }
-    let gauges = gauge_modes(&replicas.weighted, &path.masses, kappa, |bead, v| {
+    let (gauges, shape) = gauge_modes(&replicas.weighted, &path.masses, kappa, |bead, v| {
         blocks[bead].dot(v)
     })?;
     let modes = beads * dof - gauges.len();
     let force = replica_force(path, &replicas, kappa, |bead| gradients.row(bead))?;
-    let (spectrum, response) = ring_spectrum(&blocks, kappa, gauges, &force)?;
+    let (spectrum, response) = ring_spectrum(&blocks, kappa, gauges.clone(), &force)?;
     let calls = AtomicUsize::new(0);
     let counted = crate::lineb::Counted {
         surface,
@@ -732,17 +759,37 @@ fn interpolated_rate_on_supports<S: PointSurface>(
         level: path.energy,
     };
     let free = free_motions(&counted, &path.masses, &free)?;
+    let motions = calls.load(Ordering::Relaxed);
+    let ring = Ring {
+        surface: &counted,
+        masses: &path.masses,
+        beads: &replicas.weighted,
+        kappa,
+        stiffness: beads as f64 / (replicas.period * path.hbar),
+        hessians: blocks
+            .iter()
+            .map(|block| {
+                let mut hessian = block / kappa;
+                hessian.diag_mut().mapv_inplace(|value| value - 2.0);
+                hessian
+            })
+            .collect(),
+        gauges: &gauges,
+        force: &force,
+    };
+    let left = ring_left(response, &ring, shape, &free.0)?;
     let rate = finish(
         path,
         &replicas,
         &energies,
-        (spectrum, response, modes),
+        (spectrum, left, modes),
         step,
         free,
         RateWork {
             curvature: setup_evaluations,
             beads,
-            motions: calls.load(Ordering::Relaxed),
+            motions,
+            beside: calls.load(Ordering::Relaxed) - motions,
         },
     )?;
     let orbit = return_orbit
@@ -799,9 +846,38 @@ fn held_response(
     Some((&moved * &force).sum())
 }
 
+/// What the force that is left on the replicas does to the rate.
+struct Left {
+    /// `f · x` of [`held_response`].
+    response: f64,
+    /// The change of `ln k` by the prefactor, where it can be told.
+    prefactor: Option<f64>,
+}
+
+fn ring_left<S: PointSurface>(
+    response: Option<f64>,
+    ring: &Ring<'_, S>,
+    shape: Shape,
+    free: &FreeMotions,
+) -> Result<Option<Left>, SaddleError> {
+    let Some(response) = response else {
+        return Ok(None);
+    };
+    // Vibrations without a frequency take the ring anywhere.
+    let prefactor = match free.count {
+        0 => ring.change(|beads| flat_directions(beads, ring.masses, shape))?,
+        _ => None,
+    };
+    Ok(Some(Left {
+        response,
+        prefactor,
+    }))
+}
+
 struct RateWork {
     curvature: usize,
     beads: usize,
+    beside: usize,
     motions: usize,
 }
 
@@ -809,7 +885,7 @@ fn finish(
     path: &LinebPath<impl Sized>,
     replicas: &path::Replicas,
     energies: &[f64],
-    (spectrum, response, modes): (FluctuationSpectrum, Option<f64>, usize),
+    (spectrum, left, modes): (FluctuationSpectrum, Option<Left>, usize),
     image_hessian_displacement: Option<f64>,
     (free_motions, free_molecule): (FreeMotions, bool),
     work: RateWork,
@@ -824,8 +900,11 @@ fn finish(
     let log_rate = log_rate(beads, period, path.hbar, log_abs_det, modes, bead_action)?;
     let beta_n = period / (path.hbar * beads.nrows() as f64);
     let spring = spring_constant(period, path.hbar, beads.nrows())?;
-    let log_rate_path_error = response
-        .map(|response| (0.5 * beta_n * spring * response).abs())
+    let action_alone = left.as_ref().is_some_and(|left| left.prefactor.is_none());
+    let log_rate_path_error = left
+        .map(|left| {
+            (0.5 * beta_n * spring * left.response).abs() + left.prefactor.unwrap_or(0.0).abs()
+        })
         .filter(|error| error.is_finite());
     Ok(HqtstRate {
         temperature: path::temperature(0.5 * period, path.hbar, path.boltzmann)?,
@@ -839,14 +918,16 @@ fn finish(
         free_molecule,
         free_motions,
         log_rate_path_error,
+        path_error_is_lower_limit: action_alone && log_rate_path_error.is_some(),
         log_rate_over_reactant: log_rate,
         rate_over_reactant: if log_rate > rgsafemath_core::ln_certified(f64::MAX) {
             f64::INFINITY
         } else {
             rgsafemath_core::exp_certified(log_rate)
         },
-        evaluations: work.curvature + work.beads + work.motions,
+        evaluations: work.curvature + work.beads + work.beside + work.motions,
         motion_evaluations: work.motions,
+        path_error_evaluations: work.beside,
         bead_evaluations: work.beads,
         curvature_evaluations: work.curvature,
     })
@@ -992,11 +1073,9 @@ fn gauge_modes(
     masses: &Masses,
     kappa: f64,
     block: impl Fn(usize, &ArrayView1<f64>) -> Array1<f64>,
-) -> Result<Vec<Array1<f64>>, SaddleError> {
-    let mut modes = Vec::new();
-    modes.push(velocity_mode(beads)?);
+) -> Result<(Vec<Array1<f64>>, Shape), SaddleError> {
+    let mut shape = Shape::Bent;
     if masses.atoms.is_some() {
-        // The whole ring moves rigidly.
         let ring: Vec<_> = beads.rows().into_iter().map(|q| q.to_owned()).collect();
         let (count, dof) = beads.dim();
         let stiffness = |v: &Array1<f64>| {
@@ -1010,7 +1089,22 @@ fn gauge_modes(
             out
         };
         let motion = RigidMotion::Molecule(masses.metric().clone());
-        let shape = motion.shape(&ring, stiffness, "the band")?;
+        shape = motion.shape(&ring, stiffness, "the band")?;
+    }
+    Ok((flat_directions(beads, masses, shape)?, shape))
+}
+
+/// The same for a ring whose atoms lie as `shape` says.
+fn flat_directions(
+    beads: &Array2<f64>,
+    masses: &Masses,
+    shape: Shape,
+) -> Result<Vec<Array1<f64>>, SaddleError> {
+    let mut modes = vec![velocity_mode(beads)?];
+    if masses.atoms.is_some() {
+        // The whole ring moves rigidly.
+        let ring: Vec<_> = beads.rows().into_iter().map(|q| q.to_owned()).collect();
+        let motion = RigidMotion::Molecule(masses.metric().clone());
         let orbit = motion.orbit_as(&ring, shape)?;
         modes.extend(orbit.directions.columns().into_iter().map(|q| q.to_owned()));
     }
