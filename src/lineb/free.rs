@@ -295,7 +295,9 @@ impl Frame {
     /// Copies of `image` as many as `motions` has columns, moved along
     /// orthogonal mixtures of them, so that none can escape all copies. No
     /// mixture lacks one of the motions. A turn is at most one radian, and the
-    /// middle of the molecule moves by at most its size.
+    /// middle of the molecule moves by at most its size. Atoms near one point, as
+    /// displacements can be at the barrier, move by the length of the frame, because
+    /// a copy next to the image has its energy whether something holds it or not.
     fn copies(&self, image: ArrayView1<'_, f64>, motions: ArrayView2<'_, f64>) -> Array2<f64> {
         let count = motions.ncols();
         let mixture = Array2::from_shape_fn((count, count), |(i, j)| {
@@ -309,7 +311,7 @@ impl Frame {
         let size = arms
             .iter()
             .map(|a| length([0, 1, 2].map(|k| a[k] - middle[k])))
-            .fold(0.0, f64::max);
+            .fold(1.0, f64::max);
         let mut copies = Array2::zeros((count, image.len()));
         for (mut copy, motion) in copies.outer_iter_mut().zip(mixed.columns()) {
             let (v, w) = ([0, 1, 2].map(|k| motion[k]), [3, 4, 5].map(|k| motion[k]));
