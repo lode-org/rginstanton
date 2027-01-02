@@ -66,6 +66,7 @@ pub mod segment_chain;
 mod sparse_hessian;
 pub mod spectral_bath;
 pub mod spectral_determinant;
+pub mod weave;
 pub mod weighted_surface;
 pub use arc_newton::{
     ArcDuration, ArcNewtonStep, IndexOneKernel, arc_newton_step, index_one_kernel,

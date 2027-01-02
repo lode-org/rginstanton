@@ -36,6 +36,9 @@ rgsaddle = { version = "3.2", default-features = false }
 rgmin = "2.2.1"
 ndarray = "0.17"
 rgsafemath-core = { version = "0.25", features = ["ndarray"] }
+rgweave-ir = { git = "https://github.com/OmniPotentRPC/rgweave.git", tag = "v0.1.0" }
+rgweave-plan = { git = "https://github.com/OmniPotentRPC/rgweave.git", tag = "v0.1.0" }
+rgweave-rt = { git = "https://github.com/OmniPotentRPC/rgweave.git", tag = "v0.1.0" }
 gauss-jacobi-quad = { version = "0.6.1", default-features = false, features = ["spectral"] }
 rayon = { version = "1", optional = true }
 faer = { version = "0.24.4", optional = true, default-features = false, features = ["std", "linalg"] }
@@ -69,6 +72,10 @@ required-features = ["capi"]
 [[example]]
 name = "rgpot_surface"
 required-features = ["rgpot"]
+
+[[example]]
+name = "rgweave_band_bench"
+path = "examples/rgweave_band_bench.rs"
 
 [lints.clippy]
 disallowed_methods = "allow"
