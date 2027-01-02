@@ -22,8 +22,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # GitHub Pages and Cloudflare Pages get the site of one build. The environment
-  # github-pages holds the two secrets of Cloudflare.
+  # GitHub Pages gets the site of one build.
   docs:
     if: github.event.action != 'closed'
     permissions:
@@ -31,10 +30,3 @@ jobs:
       pages: write
       id-token: write
     uses: stackhands/.github/.github/workflows/docs-pages.yml@8adb8f414d438d4582504864d9c3d2f7a2ee366e # main
-    with:
-      cloudflare-project: rginstanton-docs
-      cloudflare-environment: github-pages
-      address: https://rginstanton.rgoswami.me
-    secrets:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
