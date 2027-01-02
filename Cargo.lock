@@ -238,6 +238,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "eindir-core"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "37b2c15c07adbc9e24f961ea1542758d082da90664c36a0b017b12695681f875"
+dependencies = [
+ "dlpk",
+ "ndarray",
+ "num-traits",
+ "rand",
+ "rand_distr",
+ "rayon",
+ "thiserror 2.0.24",
+]
+
+[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -610,6 +625,16 @@ name = "linkcell"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "446606999340e2c0bcc472221247a1aea76046a4d4be010089b635c6229217de"
+dependencies = [
+ "cc",
+ "minimage",
+]
+
+[[package]]
+name = "linkcell"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "96ccb455b7d772b0f9fa25149987a957110be6f605e727338b8e0ac381a97d32"
 dependencies = [
  "cc",
  "minimage",
@@ -1019,7 +1044,7 @@ checksum = "03251193000f4bd3b042892be858ee50e8b3719f2b08e5833ac4353724632430"
 
 [[package]]
 name = "rginstanton"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "cc",
  "faer",
@@ -1036,12 +1061,12 @@ dependencies = [
 
 [[package]]
 name = "rgmin"
-version = "2.2.1"
+version = "2.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4478dde204efac59cb5b7e123a95b8d18498f85bdc16d16dc729403aada46a48"
+checksum = "046ebf6bfaa0bbb561cd6fd5ec4bdf9c696941af04de9eaa94e0e95f1813e083"
 dependencies = [
  "dlpk",
- "eindir-core",
+ "eindir-core 0.8.1",
  "gauss-jacobi-quad",
  "libm",
  "multiversion",
@@ -1054,14 +1079,16 @@ dependencies = [
 
 [[package]]
 name = "rgpot-core"
-version = "3.8.0"
+version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0c74535a45a0b7978a14c1451df8f49ce03b0bf10223d646a2e96013f8c5f57e"
+checksum = "185da55a181ebe4a32616421345d5570b543db266551132c34bf09027f88f177"
 dependencies = [
+ "cc",
  "dlpk",
- "eindir-core",
+ "eindir-core 0.8.1",
  "libc",
  "libloading",
+ "linkcell 0.9.0",
  "maryada",
 ]
 
@@ -1072,10 +1099,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6b532591198f3f78762c90c6e10ac37d1e5387c95805508aa14350a469512533"
 dependencies = [
  "dlpk",
- "eindir-core",
+ "eindir-core 0.6.0",
  "either",
  "faer",
- "linkcell",
+ "linkcell 0.8.9",
  "minimage",
  "ndarray",
  "rayon",

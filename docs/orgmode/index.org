@@ -30,8 +30,8 @@ polymer or as an arc with a harmonic tail, and its rate.
 Add the Rust crate, or install the Python wheel built for CPython 3.12:
 
 #+begin_src sh
-cargo add rginstanton@=0.10.0
-pip install rginstanton==0.10.0
+cargo add rginstanton@=0.11.0
+pip install rginstanton==0.11.0
 #+end_src
 
 Start with [[file:guide.org][Getting started]] to install and run the Eckart
@@ -40,6 +40,8 @@ calculation, or read [[file:theory.org][Theory and comparison]] for what the
 path search finds and how it compares with ring-polymer instanton codes.
 [[file:thermal.org][Instantons at a fixed temperature]] covers the closed paths.
 [[file:bath.org][A ring coupled to a harmonic bath]] takes a harmonic bath out of the rate.
+[[file:vibration.org][Levels of anharmonic vibrations]] gives the levels and the partition function of a
+stretch, a bend, a turn or a product of them.
 
 ** Why rginstanton
 
@@ -99,6 +101,7 @@ reports the measurements.
 | Path and rate at a fixed temperature | [[file:thermal.org][Instantons at a fixed temperature]] |
 | A first path for that search | [[file:geodesic.org][A geodesic start]] |
 | A particle or a ring in a harmonic bath | [[file:bath.org][A ring coupled to a harmonic bath]] |
+| Levels and $\ln Q$ of an anharmonic vibration | [[file:vibration.org][Levels of anharmonic vibrations]] |
 | Thermal flux & Goswami factor | [[file:goswami.org][Goswami thermal factor]] |
 | Rate observation | [[file:reference.org][API reference]] |
 | Native potential | =rgpot= Cargo feature |
@@ -110,7 +113,7 @@ The Python wheels on PyPI are built for CPython 3.12. With uv, create a
 
 #+begin_src sh
 uv venv --python 3.12 .venv
-uv pip install --python .venv --only-binary=:all: rginstanton==0.10.0
+uv pip install --python .venv --only-binary=:all: rginstanton==0.11.0
 #+end_src
 
 The [[file:guide.org][Getting started]] page covers the rg-forge packages,
@@ -156,6 +159,13 @@ the C consumer and the =rgpot= feature.
       :link-alt: A ring coupled to a harmonic bath
 
       Take a harmonic bath out of the rate, exactly or between two bounds, and compute the escape rate of a damped particle.
+
+   .. grid-item-card:: Levels of anharmonic vibrations
+      :link: vibration
+      :link-type: doc
+      :link-alt: Levels of anharmonic vibrations
+
+      Compute the energy levels and the partition function of a stretch, a bend, a turn or a product of them, each with an error.
 
    .. grid-item-card:: GPRidge active learning
       :link: gpridge-active
@@ -220,6 +230,7 @@ the C consumer and the =rgpot= feature.
    Instantons at a fixed temperature <thermal>
    A geodesic start <geodesic>
    A ring coupled to a harmonic bath <bath>
+   Levels of anharmonic vibrations <vibration>
    GPRidge active learning <gpridge-active>
    Goswami thermal factor <goswami>
 

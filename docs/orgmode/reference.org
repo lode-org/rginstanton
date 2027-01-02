@@ -69,6 +69,7 @@ These entry points are Rust only. [[file:thermal.org][Instantons at a fixed temp
 | =optimize_arc= | Move an arc to rest, at fixed times or with a free duration. |
 | =optimize_learned_ring=, =optimize_learned_arc= | Look for the whole path on a model, then measure it. |
 | =MetastableWell::ring_rate= | Compute the rate through a stationary ring, without the leading error of its links, and estimate the rest. |
+| =MetastableWell::ring_rate_with_beside= | Do the same with an error that holds what noise in the forces does to a soft vibration, from one more set of Hessians beside the ring. |
 | =MetastableWell::require_orbit=, =require_orbit= | Refuse a path that is no orbit of the surface because its links are too long. |
 | =MetastableWell::ring_response= | Differentiate that rate in the surface, to correct it or to tell its error. |
 | =RingFluctuations::new= | Hold the fluctuations about a stationary ring: its move under other forces, its width and its unstable direction. |
@@ -100,6 +101,22 @@ These entry points are Rust only. [[file:bath.org][A ring coupled to a harmonic 
 | =log_rate_sensitivity= | Bound the change of the logarithm of a ring rate inside those bounds. |
 | =RingSample::require_orbit= | Refuse a ring that is no orbit of the surface with its bath. |
 | =influence= | Take a Gaussian bath out of a quadratic action. |
+
+* Levels of vibrations
+
+[[file:vibration.org][Levels of anharmonic vibrations]] explains them.
+
+| Rust | Python | C | Purpose |
+|------+--------+---+---------|
+| =Coordinate= | =Coordinate= | =rginstanton_coordinate_t= | Name a line, a period or a plane with its range and its mass. |
+| =Vibration::lowest= | =vibration_levels(…, count)= | =rginstanton_vibration_lowest= | Find the levels of the lowest states. |
+| =Vibration::below= | =vibration_levels(…, below=…)= | =rginstanton_vibration_below= | Find all levels below an energy. |
+| =Vibration::log_partition= | =log_partition= | =rginstanton_vibration_log_partition= | Sum all levels at a temperature. |
+| =VibrationOptions= | keyword arguments | =rginstanton_vibration_options_t= | Set the tolerance, the limits and what is refused. |
+| =VibrationStates= | =VibrationLevels= | =rginstanton_vibration_levels_waves= and others | Take the waves at any place and elements between them. |
+| =VibrationGrid= | =vibration_grid= | =rginstanton_vibration_grid= | Get the points and weights of a grid for energies of your own. |
+| =VibrationGrid::kinetic= | =vibration_kinetic= | =rginstanton_vibration_kinetic= | Get the matrix of the kinetic energy along a coordinate. |
+| =VibrationGrid::derivative= | =vibration_derivative= | =rginstanton_vibration_derivative= | Get the matrix of the first derivative along a line or a period. |
 
 * Rates and their diagnostics
 
@@ -148,7 +165,9 @@ Rank 3 keeps the three translations, not the leading three singular vectors
 of the six generators.
 Ranks 5 and 6 keep that many leading singular directions of those generators.
 A request above the numerical rank, the count of singular values above
-$\epsilon \cdot 3N \cdot \sigma_{\max}$, is refused.
+$\epsilon \cdot 3N \cdot \max(\sigma_{\max}, \lVert M^{1/2} x \rVert)$, is refused.
+The second part is the rounding of the coordinates, which grows with the
+distance from the origin.
 The nearly-linear reduction drops a rotation smaller than one hundredth of
 the largest one.
 It stays on =ward_rigid_frame= and does not apply to a fixed rank.
@@ -184,7 +203,15 @@ index, sampled orbit, force-clock turning error, rate breakdown, and
 decoupled support-subset Hessian rates (exposed in Python as
 =rginstanton.lineb_rate_from_hessians=). After a rate,
 =rginstanton_lineb_log_rate_path_error= estimates how far it is off because
-the band has not converged.
+the band has not converged, infinite where it is too far off to tell, and
+=rginstanton_lineb_path_error_is_lower_limit= whether that is only a lower limit.
+=rginstanton_lineb_log_rate_hessian_error= is the part of it that comes from noise in the
+Hessians and from their step.
+=rginstanton_lineb_log_rate_noise_shift= is what the rate lost because this noise raises
+it on average.
+With ~RGINSTANTON_LINEB_RELAX_RING~ in the options,
+=rginstanton_lineb_ring_relaxed= tells whether the rate is that of the ring at
+rest next to the band, and =rginstanton_lineb_ring_kept_reason= why it is not.
 Caller-owned output arrays must stay valid throughout the call.
 The header documents capacities and optional null pointers for each call.
 Use =rginstanton_status_name= and =rginstanton_last_error= to report a

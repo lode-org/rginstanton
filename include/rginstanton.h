@@ -180,6 +180,15 @@ rginstanton_status_t rginstanton_lineb_solve_with_kappa(const rginstanton_lineb_
  * Both singleton and batched requests carry their row count in n_images.
  * LI-NEB call counts always count geometry rows. */
 #define RGINSTANTON_LINEB_BATCH_SURFACE (1u << 5)
+/** Take the rate from the stationary ring next to the band, at the temperature
+ * of the band. The replicas move there from the band, and their Hessians are
+ * measured again. A band that has converged can leave a soft vibration, such as
+ * the turn of a methyl group, far from its place, and
+ * rginstanton_lineb_log_rate_path_error is large then. The rate takes two to
+ * three times as many evaluations, which rate_calls counts, and more where the
+ * caller gives the Hessians. The orbit is the relaxed ring. When the ring does not relax, all results are those of the band:
+ * read rginstanton_lineb_ring_relaxed() after the call. */
+#define RGINSTANTON_LINEB_RELAX_RING (1u << 6)
 
 /** Optimize with a choice of initial path, convergence test, and
  * integrator. Combine RGINSTANTON_LINEB_LINEAR_SEED,
@@ -289,7 +298,9 @@ rginstanton_status_t rginstanton_lineb_solve_counted_turning(const rginstanton_l
                                        rginstanton_lineb_orbit_t *orbit, rginstanton_lineb_turning_t *turning);
 
 /** Geometry counts within the rate, and the Cartesian finite-difference
- * displacement used at the path images (NaN for direct or path-only solves). */
+ * displacement used at the path images (NaN for direct or path-only solves).
+ * curvature_evaluations has those of the Hessian that corrects the default
+ * displacement. */
 typedef struct {
     rginstanton_version_t version;
     uint64_t flags;
@@ -298,9 +309,13 @@ typedef struct {
     double image_hessian_step;
 } rginstanton_lineb_rate_diagnostics_t;
 
+#define RGINSTANTON_HAS_LINEB_REPLICA_HESSIAN_STEP 1
 /** Counted solve with selectable image-Hessian interpolation. A null step
- * uses the cube root of machine epsilon times the Cartesian length of the
- * path. A step below 1e-11 times the largest Cartesian coordinate of an image
+ * uses 3e-3 of the Cartesian length of the path and takes the error of this step
+ * out, as the Hessian in the middle of the path over twice the step shows it.
+ * That takes two gradients for each coordinate. A given step is used as it is,
+ * for the Hessians of the images and for those of the replicas. The latter need
+ * RGINSTANTON_HAS_LINEB_REPLICA_HESSIAN_STEP. A step below 1e-11 times the largest Cartesian coordinate of an image
  * returns RGINSTANTON_INVALID_PARAMETER. Optional diagnostic and orbit output
  * buffers add no energy or gradient requests. */
 rginstanton_status_t rginstanton_lineb_solve_counted_rate(const rginstanton_lineb_config_t *cfg,
@@ -439,15 +454,61 @@ const char *rginstanton_lineb_free_motion_names(void);
 
 /** Estimate of how far log_rate_over_reactant of the last LI-NEB call of this
  * thread is off because the band is not the orbit of its temperature, as a band
- * that has not converged on this surface. The forces left on the replicas give
- * the change of the action, without a further evaluation. Above about 0.5 the
- * band needs more steps, or more beads if it has converged. NaN without a rate,
- * or where the fluctuations do not resolve the estimate.
- * A small value does not prove the rate right. The estimate leaves out the
- * prefactor, which changes too: a band of a bent molecule was off by 1.5 with an
- * estimate of 0.2. */
+ * that has not converged on this surface, or because its Hessians have an error.
+ * It holds the change of the action and of the prefactor when the ring takes two
+ * steps to the orbit, the error of the number of beads, and
+ * rginstanton_lineb_log_rate_hessian_error(). It is infinite where the band is
+ * too far from the orbit to tell: RGINSTANTON_LINEB_RELAX_RING then takes the
+ * rate from the orbit itself. Above about 0.5 the band needs more steps, or more
+ * beads if it has converged, or the Hessians another step where most of it is
+ * theirs. NaN without a rate, or where the fluctuations do not resolve the
+ * estimate. The prefactor can take geometries beside the path, which rate_calls
+ * counts.
+ * A small value does not prove the rate right, because two steps may not reach
+ * the orbit. */
 #define RGINSTANTON_HAS_LINEB_LOG_RATE_PATH_ERROR 1
 double rginstanton_lineb_log_rate_path_error(void);
+
+/** The part of that estimate that comes from the Hessians: noise in the forces,
+ * and a step of the differences that is too long. More steps of the band do not
+ * help against it. The noise is twice its standard deviation, from how far the
+ * Hessians are from symmetric, and the size of the shift below. Where noise could
+ * turn a direction of the ring down, this direction counts 1.3 or more, and
+ * rginstanton_lineb_path_error_is_lower_limit() is 1. The error of the
+ * default step is taken out of the rate, and the size of this change counts here
+ * where it is above the noise. For a given image_hessian_step above 1e-4 of the
+ * length of the path, the Hessian in the middle of the path is measured once more
+ * over twice the step, which rate_calls counts. Of Hessians that the caller gives
+ * only the noise can be told, and from symmetric ones only for a molecule that
+ * moves and turns freely.
+ * NaN where it can't be told. */
+#define RGINSTANTON_HAS_LINEB_LOG_RATE_HESSIAN_ERROR 1
+double rginstanton_lineb_log_rate_hessian_error(void);
+
+/** What log_rate_over_reactant of the last LI-NEB call of this thread lost because
+ * noise in the Hessians raises it on average, to the second order in the noise.
+ * Its size also counts in that estimate. 0 below 1e-4, and where the noise is
+ * too large to tell it: only the estimate holds it there. NaN without a rate. */
+#define RGINSTANTON_HAS_LINEB_LOG_RATE_NOISE_SHIFT 1
+double rginstanton_lineb_log_rate_noise_shift(void);
+
+/** 1 when that estimate is only a lower limit, and 0 otherwise. It then leaves
+ * out the change of the prefactor or the error of the image_hessian_step,
+ * because the surface fails beside the path or the fluctuations do not resolve
+ * them, the error of an odd number of beads, or noise in the Hessians hides how
+ * stiff a direction of the ring is. */
+#define RGINSTANTON_HAS_LINEB_PATH_ERROR_IS_LOWER_LIMIT 1
+int32_t rginstanton_lineb_path_error_is_lower_limit(void);
+
+/** What RGINSTANTON_LINEB_RELAX_RING did in the last LI-NEB call of this thread:
+ * 1 when the rate is that of the relaxed ring, -1 when the ring did not relax and
+ * the rate and its error are those of the band, and 0 without the option or
+ * without a rate. */
+#define RGINSTANTON_HAS_LINEB_RELAX_RING 1
+int32_t rginstanton_lineb_ring_relaxed(void);
+/** Why the ring did not relax, or an empty text. Valid until the next LI-NEB
+ * call of this thread. */
+const char *rginstanton_lineb_ring_kept_reason(void);
 
 /** Evaluate the harmonic quantum TST rate on an already-converged path using
  * externally supplied Cartesian Hessians at a strictly increasing subset of
@@ -455,7 +516,10 @@ double rginstanton_lineb_log_rate_path_error(void);
  * holds `n_supports * dof * dof` row-major doubles (`dof = 3 * n_atoms`). Each
  * Hessian has the axes of its image in `positions`. The images of a molecule
  * need not be aligned with each other. Nothing here checks that the path has
- * converged: read rginstanton_lineb_log_rate_path_error() after the call. */
+ * converged: read rginstanton_lineb_log_rate_path_error() after the call. options
+ * takes RGINSTANTON_LINEB_INTERPOLATED_FORCE_CLOCK, RGINSTANTON_LINEB_BATCH_SURFACE
+ * and RGINSTANTON_LINEB_RELAX_RING. The last one takes the Hessians of the relaxed
+ * ring from differences of the forces of surface. */
 rginstanton_status_t rginstanton_lineb_rate_from_hessians(const rginstanton_lineb_config_t *cfg,
                                        int64_t n_images, int64_t n_atoms,
                                        const double *positions,
@@ -468,6 +532,171 @@ rginstanton_status_t rginstanton_lineb_rate_from_hessians(const rginstanton_line
                                        uint32_t options,
                                        rginstanton_lineb_result_t *out,
                                        int64_t *negative_modes, int64_t *modes);
+
+#define RGINSTANTON_HAS_VIBRATION_LEVELS 1
+
+/** Kinds of a coordinate of a vibration. */
+typedef enum {
+  /** From one end to the other. A wave ends there. */
+  RGINSTANTON_COORDINATE_LINE = 0,
+  /** An angle or another period: its end is its start again. */
+  RGINSTANTON_COORDINATE_PERIODIC = 1,
+  /** Distance from the origin of a plane, for a bend in two directions. The
+   * potential depends on this distance only. */
+  RGINSTANTON_COORDINATE_PLANE = 2
+} rginstanton_coordinate_kind_t;
+
+/** One coordinate. A plane goes from 0 to its radius. The mass of an angle is
+ * its moment of inertia. */
+typedef struct {
+  int32_t kind;
+  double from;
+  double to;
+  double mass;
+} rginstanton_coordinate_t;
+
+/** Write the energies of n_places places. Each has n_coordinates numbers,
+ * row-major. An energy of INFINITY is a wall. */
+typedef rginstanton_status_t (*rginstanton_potential_fn)(void *user, int64_t n_places,
+                                                    int64_t n_coordinates,
+                                                    const double *places, double *energies);
+
+/** Start from rginstanton_vibration_options_default. */
+typedef struct {
+  /** Error at which the grid stops growing: an energy for levels, and in ln Q
+   * for a partition function. 0 is 1e-9 of the height of each level above the
+   * lowest energy, and 1e-6 for ln Q. */
+  double tolerance;
+  /** Part of a range that is taken off at each end, once and twice, to see what
+   * the ends change (0.05). Where this says too little, a quarter and a
+   * sixteenth of it come off at one end after the other. */
+  double end_width;
+  /** Largest part of the height of a level that the ends may change. A level
+   * that they change more is refused (1e-4). */
+  double end_error;
+  /** Largest part of Q from such levels. The error of ln Q has it (0.01). */
+  double end_weight;
+  /** Most points of a grid (65536). */
+  int64_t max_points;
+  /** Most levels below the energy of a request (5000). */
+  int64_t max_levels;
+  /** Largest grid whose whole matrix is diagonalized (800). */
+  int64_t dense_points;
+  /** Nonzero keeps the waves of the levels (0). */
+  int32_t states;
+} rginstanton_vibration_options_t;
+
+/**
+ * A vibration in one to three coordinates. Units are the caller's, with hbar in
+ * them. NULL options are the defaults. The potential is a function at places
+ * that are chosen here, or without it the energies at the points of the grid
+ * with counts, in the order of rginstanton_vibration_grid.
+ */
+typedef struct {
+  int64_t n_coordinates;
+  const rginstanton_coordinate_t *coordinates;
+  double hbar;
+  const rginstanton_vibration_options_t *options;
+  rginstanton_potential_fn potential;
+  void *user;
+  const int64_t *counts;
+  const double *energies;
+} rginstanton_vibration_t;
+
+/** One level. range_error is the part of the error from the ends. A momentum
+ * above zero has two states, so its degeneracy is 2. */
+typedef struct {
+  double energy;
+  double error;
+  double range_error;
+  int64_t momentum;
+  int64_t degeneracy;
+} rginstanton_vibration_level_t;
+
+typedef struct {
+  double value;
+  double error;
+  rginstanton_vibration_level_t ground;
+  int64_t states;
+  double end_weight;
+  int64_t evaluations;
+} rginstanton_log_partition_t;
+
+typedef struct rginstanton_vibration_levels rginstanton_vibration_levels_t;
+typedef struct rginstanton_vibration_density rginstanton_vibration_density_t;
+
+rginstanton_status_t rginstanton_vibration_options_default(rginstanton_vibration_options_t *out);
+
+/**
+ * Levels of the lowest count states, or all below an energy. A level that
+ * depends on an end of the range is RGINSTANTON_INVALID_PARAMETER, and
+ * rginstanton_last_error names the end. out is NULL after a failure.
+ */
+rginstanton_status_t rginstanton_vibration_lowest(const rginstanton_vibration_t *vibration,
+                                             int64_t count,
+                                             rginstanton_vibration_levels_t **out);
+rginstanton_status_t rginstanton_vibration_below(const rginstanton_vibration_t *vibration,
+                                            double energy,
+                                            rginstanton_vibration_levels_t **out);
+void rginstanton_vibration_levels_free(rginstanton_vibration_levels_t *levels);
+int64_t rginstanton_vibration_levels_len(const rginstanton_vibration_levels_t *levels);
+/** Number of points of the last grid: the product of its counts. */
+int64_t rginstanton_vibration_levels_points(const rginstanton_vibration_levels_t *levels);
+/** Places where the potential was taken. */
+int64_t rginstanton_vibration_levels_evaluations(const rginstanton_vibration_levels_t *levels);
+/** out holds rginstanton_vibration_levels_len levels, in ascending order. */
+rginstanton_status_t rginstanton_vibration_levels_copy(const rginstanton_vibration_levels_t *levels,
+                                                  rginstanton_vibration_level_t *out);
+/** counts holds a number for each coordinate. */
+rginstanton_status_t
+rginstanton_vibration_levels_counts(const rginstanton_vibration_levels_t *levels, int64_t *counts);
+/** Waves with the norm one: a row for each point of the last grid and a column
+ * for each level. They need the option states. */
+rginstanton_status_t rginstanton_vibration_levels_waves(const rginstanton_vibration_levels_t *levels,
+                                                   double *out);
+/** The same at n_places other places, a row for each. */
+rginstanton_status_t
+rginstanton_vibration_levels_waves_at(const rginstanton_vibration_levels_t *levels, int64_t n_places,
+                                    const double *places, double *out);
+/** Elements <i|D|j> with a row for each of levels and a column for each of
+ * others. Both have to be on one grid, which counts with energies gives them. D
+ * has the value diagonal at each point. NULL gives the overlaps. */
+rginstanton_status_t rginstanton_vibration_levels_elements(
+    const rginstanton_vibration_levels_t *levels, const rginstanton_vibration_levels_t *others,
+    const double *diagonal, double *out);
+
+/**
+ * ln Q of all levels at a temperature, with the energies on the scale of the
+ * potential. A density that is not NULL receives the probability of each point
+ * over its weight. Free it with rginstanton_vibration_density_free.
+ */
+rginstanton_status_t
+rginstanton_vibration_log_partition(const rginstanton_vibration_t *vibration, double temperature,
+                                  double boltzmann, rginstanton_log_partition_t *out,
+                                  rginstanton_vibration_density_t **density);
+int64_t rginstanton_vibration_density_points(const rginstanton_vibration_density_t *density);
+/** The counts of its grid and the density at each point. Either can be NULL. */
+rginstanton_status_t
+rginstanton_vibration_density_copy(const rginstanton_vibration_density_t *density, int64_t *counts,
+                                 double *values);
+void rginstanton_vibration_density_free(rginstanton_vibration_density_t *density);
+
+/**
+ * Points of a product grid, a row for each and the last coordinate fastest, and
+ * their weights in an integral. Either can be NULL. A plane has the weight r dr.
+ */
+rginstanton_status_t rginstanton_vibration_grid(int64_t n_coordinates,
+                                           const rginstanton_coordinate_t *coordinates,
+                                           const int64_t *counts, double *points,
+                                           double *weights);
+/** Kinetic energy between the points of one coordinate, count * count. It acts
+ * on a wave times the roots of the weights. momentum counts in a plane only. */
+rginstanton_status_t rginstanton_vibration_kinetic(const rginstanton_coordinate_t *coordinate,
+                                              int64_t count, int64_t momentum, double hbar,
+                                              double *out);
+/** First derivative between the points of a line or a period, count * count. */
+rginstanton_status_t rginstanton_vibration_derivative(const rginstanton_coordinate_t *coordinate,
+                                                 int64_t count, double *out);
 
 #ifdef __cplusplus
 }

@@ -313,6 +313,44 @@ fn a_fixed_rank_above_the_numerical_rank_is_refused() {
 }
 
 #[test]
+fn a_straight_molecule_far_from_the_origin_has_no_sixth_direction() {
+    let masses = Masses::molecule(&[1.0, 12.0, 14.0]).unwrap();
+    let norm = (1.0_f64 + 0.7 * 0.7 + 0.4 * 0.4).sqrt();
+    let along = [1.0 / norm, 0.7 / norm, -0.4 / norm];
+    for distance in [1.0, 10.0, 1.0e2, 1.0e3, 1.0e4] {
+        for turn in 0..50 {
+            let angle = 0.13 * turn as f64;
+            let origin = [
+                distance * angle.cos(),
+                distance * angle.sin(),
+                0.3 * distance,
+            ];
+            let x = Array1::from_shape_fn(9, |i| {
+                origin[i % 3] + [0.0, 1.07, 2.22][i / 3] * along[i % 3]
+            });
+            let (gradient, hessian) = quartic_grad_hess(x.view(), 0.9, 1.4);
+            let six =
+                ward_rigid_frame_with_rank(x.view(), gradient.view(), &masses, WardRigidRank::Six);
+            assert!(
+                matches!(six, Err(SaddleError::Invalid(ref text)) if text.contains("exceeds the numerical rank")),
+                "a straight line at {distance}, turn {turn}, accepted rank 6"
+            );
+            let five =
+                ward_rigid_frame_with_rank(x.view(), gradient.view(), &masses, WardRigidRank::Five)
+                    .unwrap();
+            let products = five.frame().unit_cartesian_dirs.dot(&hessian);
+            let completed =
+                ward_complete_from_internal_hvps(five.frame(), &masses, &products).unwrap();
+            let gap = max_abs(&(&completed.cartesian - &hessian)) / max_abs(&hessian);
+            assert!(
+                gap < 1.0e-10,
+                "rank 5 at {distance}, turn {turn}, missed the exact Hessian by {gap:.3e}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_stored_combination_refuses_a_rank_above_the_coordinates() {
     let one = Masses::coordinates(array![2.0, 2.0, 2.0].view()).unwrap();
     let gradient = array![0.1, -0.2, 0.3];

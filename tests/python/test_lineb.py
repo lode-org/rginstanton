@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import warnings
 import zlib
+from functools import partial
 
 import numpy as np
 import pytest
@@ -102,14 +103,18 @@ def test_lineb_batches_callback_rows_without_changing_the_solution() -> None:
     scalar_sizes = []
     batch_sizes = []
 
+    def held(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        energy, gradient = eckart(x)
+        return energy + (x[:, 1:] ** 2).sum(1) / 2, gradient + x * [0, 1, 1]
+
     def scalar_surface(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         scalar_sizes.append(len(x))
         assert len(x) == 1
-        return eckart(x)
+        return held(x)
 
     def batch_surface(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         batch_sizes.append(len(x))
-        energies, gradients = zip(*(eckart(x[i : i + 1]) for i in range(len(x))))
+        energies, gradients = zip(*(held(x[i : i + 1]) for i in range(len(x))))
         return np.concatenate(energies), np.concatenate(gradients)
 
     scalar = lineb_solve(scalar_surface, *arguments, max_steps=500, beads=8)
@@ -284,32 +289,58 @@ def solve_pair(held=(0.0, 0.0, 0.0), sideways=(0.0, 0.0), noise=0.0, edge=np.inf
 
 @pytest.mark.parametrize("options", [{}, {"interpolated_hessian": True}])
 @pytest.mark.parametrize("noise", [0.0, 1e-5])
-def test_a_rate_of_a_free_molecule_without_alignment_warns(options: dict, noise: float) -> None:
-    with pytest.warns(RuntimeWarning, match="set molecular=True") as seen:
+def test_a_free_molecule_without_alignment_has_no_rate(options: dict, noise: float) -> None:
+    with pytest.raises(RuntimeError, match="the molecule moves or turns, .* set molecular=True"):
         solve_pair(noise=noise, **options)
-    assert [warning.filename for warning in seen] == [__file__]
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         solve_pair(noise=noise, beads=0)
         solve_pair(noise=noise, molecular=True)
         solve_pair([0.1] * 3, [0.1] * 2, noise, **options)
-        with pytest.raises(RuntimeWarning, match="set molecular=True"):
-            solve_pair(noise=noise, **options)
 
 
 def test_a_rate_names_the_motions_that_a_surface_leaves_free() -> None:
     axis = r"turns about \(0.00, 0.00, 1.00\), so"
-    with pytest.warns(RuntimeWarning, match=f"molecule {axis}"):
+    with pytest.raises(RuntimeError, match=f"exactly one. The energy doesn't change when the molecule {axis}"):
         solve_pair([0.1] * 3, [0.0, 0.1])
     wall = r"moves along \(1.00, 0.00, 0.00\) and \(0.00, 1.00, 0.00\) and "
-    with pytest.warns(RuntimeWarning, match=wall + axis):
+    with pytest.raises(RuntimeError, match=wall + axis):
         solve_pair([0.0, 0.0, 0.1], [0.0, 0.1])
+    with pytest.warns(RuntimeWarning, match=r"molecule moves along \(1.00, 0.00, 0.00\), so .* and is wrong") as seen:
+        # The weak spring keeps rounding from turning the shift along x down.
+        solve_pair([1e-5, 0.0, 0.1], [0.1, 0.1])
+    assert [warning.filename for warning in seen] == [__file__]
+
+
+@pytest.mark.parametrize("away", [0.0, 1e-3, 2.0])
+def test_springs_hold_atoms_that_meet_in_one_point(away: float) -> None:
+    springs = np.array([1.0, 0.7, 0.9, 1.2, 0.8])
+
+    def surface(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        along, off = x[:, 0], x[:, 1:] - [0, 0, away, 0, 0]
+        height = np.cosh(along) ** -2
+        slope = -2 * height * np.tanh(along)
+        return height + (springs * off**2).sum(1) / 2, np.column_stack([slope, springs * off])
+
+    seed = np.zeros((13, 6))
+    seed[:, 0] = np.linspace(-1.03, 1.03, 13)
+    seed[:, 3] = away
+    for more in ({}, {"interpolated_hessian": True}, {"relax_ring": True}):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            rate = lineb_solve(
+                surface, seed, np.ones(2), 0.4, 1e-3, 1e-3,
+                endpoint_kappa=0.2, beads=32, batch_surface=True, max_steps=3000, **more,
+            )
+        assert rate.negative_modes == 1
+        assert rate.log_rate_hessian_error is not None
 
 
 def test_a_rate_does_not_fail_where_only_a_moved_copy_does() -> None:
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        assert solve_pair(edge=0.1).log_rate_over_reactant is not None
+        with pytest.raises(RuntimeError, match="as in a molecule without molecular=True"):
+            solve_pair(edge=0.1)
     with pytest.raises(KeyboardInterrupt):
         solve_pair(edge=0.1, error=KeyboardInterrupt)
     with pytest.raises(ValueError, match="outside of the table"):
@@ -328,7 +359,7 @@ def test_a_rate_of_a_band_that_has_not_converged_warns() -> None:
         step = 1e-5 * np.eye(3)
         hessians = np.stack([(surface(x + step)[1] - surface(x - step)[1]) / 2e-5 for x in positions])
         return lineb_rate_from_hessians(
-            surface, positions, np.ones(1), 0.4, 32, hessians, hbar=0.1, batch_surface=True
+            surface, positions, np.ones(1), 0.4, 128, hessians, hbar=0.1, batch_surface=True
         )
 
     options = {"hbar": 0.1, "batch_surface": True, "max_steps": 5000}
@@ -340,13 +371,339 @@ def test_a_rate_of_a_band_that_has_not_converged_warns() -> None:
         assert path.log_rate_path_error is None
         converged = rate(path.positions)
     assert converged.log_rate_path_error < 0.05
+    near = path.positions * [1.0, 0.7, 1.0]
     with pytest.warns(RuntimeWarning, match="is no converged instanton") as seen:
-        result = rate(straight)
+        result = rate(near)
     assert [warning.filename for warning in seen] == [__file__]
-    assert result.log_rate_path_error > 1
-    with pytest.warns(RuntimeWarning, match="is no converged instanton"):
-        solved = lineb_solve(surface, straight, np.ones(1), 0.4, 1e9, 1e9, beads=32, **options)
-    assert solved.log_rate_path_error > 1
+    assert 1 < result.log_rate_path_error < np.inf
+    with pytest.warns(RuntimeWarning, match="is too far from the ring"):
+        assert rate(straight).log_rate_path_error == np.inf
+
+    def solved(tolerance: float) -> LinebResult:
+        return lineb_solve(
+            surface, straight, np.ones(1), 0.4, tolerance, tolerance, beads=128, **options
+        )
+
+    with pytest.warns(RuntimeWarning, match="is no converged instanton .* set relax_ring=True"):
+        loose = solved(0.02)
+    assert 0.05 < loose.log_rate_path_error < np.inf
+    with pytest.warns(RuntimeWarning, match="is too far from the ring .* set relax_ring=True"):
+        assert solved(1e9).log_rate_path_error == np.inf
+    assert not (converged.path_error_is_lower_limit or loose.path_error_is_lower_limit)
+
+
+def test_a_rate_says_when_the_surface_hides_the_error_of_its_prefactor() -> None:
+    def surface(x: np.ndarray, *, edge: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
+        if (x[:, 1] < edge).any():
+            raise ValueError("no forces beside the path")
+        height = np.cosh(x[:, 0]) ** -2
+        bent = x[:, 1] ** 2 - 0.09
+        slope = [-2 * height * np.tanh(x[:, 0]), bent * x[:, 1] / 9, x[:, 2]]
+        return height + bent**2 / 36 + x[:, 2] ** 2 / 2, np.stack(slope, axis=1)
+
+    positions = np.zeros((21, 3))
+    positions[:, 0] = np.linspace(-1.02, 1.02, 21)
+    positions[:, 1] = 0.45
+    step = 1e-5 * np.eye(3)
+    hessians = np.stack([(surface(x + step)[1] - surface(x - step)[1]) / 2e-5 for x in positions])
+
+    def rate(edge: float) -> LinebResult:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return lineb_rate_from_hessians(
+                partial(surface, edge=edge),
+                positions,
+                np.ones(1),
+                0.4,
+                32,
+                hessians,
+                hbar=0.1,
+                batch_surface=True,
+            )
+
+    whole, alone = rate(0.0), rate(0.42)
+    assert alone.log_rate_over_reactant == whole.log_rate_over_reactant
+    assert alone.log_rate_path_error < whole.log_rate_path_error - 0.2
+    assert alone.path_error_is_lower_limit
+    assert not whole.path_error_is_lower_limit
+
+
+def test_a_rate_says_what_the_step_and_noise_of_its_hessians_do() -> None:
+    def surface(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        height = np.cosh(x[:, 0]) ** -2
+        bent = x[:, 1] ** 2 - 0.09
+        slope = [-2 * height * np.tanh(x[:, 0]), bent * x[:, 1] / 9, x[:, 2]]
+        return height + bent**2 / 36 + x[:, 2] ** 2 / 2, np.stack(slope, axis=1)
+
+    seed = np.zeros((21, 3))
+    seed[:, 0] = np.linspace(-1.02, 1.02, 21)
+    seed[:, 1] = 0.3
+    options = {"beads": 32, "hbar": 0.1, "batch_surface": True, "max_steps": 5000}
+
+    def solve(forces: object, start: np.ndarray = seed, **more: object) -> LinebResult:
+        return lineb_solve(forces, start, np.ones(1), 0.4, 1e-4, 1e-4, **options, **more)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        right = solve(surface, interpolated_hessian=True)
+    assert right.log_rate_hessian_error < 1e-3
+    with pytest.warns(RuntimeWarning, match="the step puts the Hessians off: set a longer image_hessian_step"):
+        long = solve(surface, interpolated_hessian=True, image_hessian_step=0.8)
+    off = abs(long.log_rate_over_reactant - right.log_rate_over_reactant)
+    assert 0.4 < off < long.log_rate_hessian_error < 3 * off
+    assert long.log_rate_hessian_error <= long.log_rate_path_error
+    assert not long.path_error_is_lower_limit
+
+    solve = partial(solve, start=right.positions)
+
+    def noisy(x: np.ndarray, *, phase: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
+        # A function of the position, so that every platform has the same noise.
+        energy, gradient = surface(x)
+        mixed = 1e5 * x @ np.array([[1, 2, 3], [3, 1, 2], [2, 3, 1]]) + np.arange(3)
+        return energy, gradient + 7e-7 * np.sin(mixed + phase)
+
+    for images, phase in ((False, 4.0), (True, 0.0)):
+        rough = partial(noisy, phase=phase)
+        with pytest.warns(RuntimeWarning, match="noise in the forces or the step puts the Hessians off"):
+            short = solve(rough, interpolated_hessian=images, image_hessian_step=1e-5)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            result = solve(rough, interpolated_hessian=images)
+        assert short.log_rate_hessian_error > 0.5
+        assert abs(result.log_rate_over_reactant - right.log_rate_over_reactant) < 0.05
+        assert result.curvature_evaluations == short.curvature_evaluations + 2 * 3
+    step = 1e-5 * np.eye(3)
+    raw = np.stack([(noisy(x + step)[1] - noisy(x - step)[1]) / 2e-5 for x in right.positions])
+
+    def rate(hessians: np.ndarray) -> LinebResult:
+        return lineb_rate_from_hessians(
+            surface, right.positions, np.ones(1), 0.4, 32, hessians, hbar=0.1, batch_surface=True
+        )
+
+    with pytest.warns(RuntimeWarning, match="the Hessians have noise: take them from forces with less noise"):
+        assert rate(raw).log_rate_hessian_error > 0.5
+    assert rate((raw + raw.transpose(0, 2, 1)) / 2).log_rate_hessian_error == 0
+
+
+def ammonia() -> tuple[object, np.ndarray, np.ndarray, float]:
+    """A bent molecule that turns over, as in NH3, and its band at half the barrier."""
+    masses = np.array([14.007, 1.008, 1.008, 1.008])
+    rest, height = np.cos(np.radians(107)), 1.9 * 3 * (0.5 + np.cos(np.radians(107))) ** 2
+
+    def surface(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        atoms = x.reshape(-1, 4, 3)
+        bonds = atoms[:, 1:] - atoms[:, :1]
+        length = np.linalg.norm(bonds, axis=2, keepdims=True)
+        unit = bonds / length
+        cosine = unit @ unit.transpose(0, 2, 1)
+        off = (cosine - rest) * (1 - np.eye(3))
+        slope = 44 * (length - 1.012) * unit + 3.8 * (off @ unit - (off * cosine).sum(2, keepdims=True) * unit) / length
+        energy = 22 * ((length - 1.012) ** 2).sum((1, 2)) + 0.95 * (off**2).sum((1, 2))
+        return energy, np.concatenate([-slope.sum(1, keepdims=True), slope], axis=1).reshape(len(x), -1)
+
+    turns = 2 * np.pi * np.arange(3) / 3
+    seed = np.zeros((13, 4, 3))
+    seed[:, 0, 2] = np.linspace(-0.4, 0.4, 13)
+    seed[:, 1:, :2] = np.stack([np.cos(turns), np.sin(turns)], axis=1)
+    seed[:, 1:, :2] *= np.sqrt(1.012**2 - seed[:, 0, 2] ** 2)[:, None, None]
+    return surface, seed.reshape(13, 12), masses, height / 2
+
+
+def test_noise_that_turns_more_than_one_direction_down_stops_the_rate() -> None:
+    surface, seed, masses, energy = ammonia()
+    units = {"hbar": 0.0646541, "boltzmann": 8.617333e-5, "molecular": True, "batch_surface": True}
+    draw = np.random.default_rng(3)
+
+    def noisy(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        value, gradient = surface(x)
+        return value, gradient + 1e-4 * draw.normal(size=gradient.shape)
+
+    def solve(**more: object) -> LinebResult:
+        return lineb_solve(noisy, seed, masses, energy, 1e-3, 1e-3, beads=32, max_steps=3000, **units, **more)
+
+    assert solve().negative_modes == 1
+    named = "the orbit has [0-9]+ negative modes, and a rate needs exactly one. Noise in the forces is large enough"
+    for more in ({}, {"interpolated_hessian": True}):
+        with pytest.raises(RuntimeError, match=named):
+            solve(image_hessian_step=6e-6, **more)
+
+    band = lineb_solve(surface, seed, masses, energy, 1e-3, 1e-3, beads=0, max_steps=3000, **units).positions
+    shifts = 1e-3 * np.eye(12)
+    exact = np.stack([(surface(x + shifts)[1] - surface(x - shifts)[1]) / 2e-3 for x in band])
+
+    def rate(noise: float) -> LinebResult:
+        hessians = exact + noise * draw.normal(size=exact.shape)
+        hessians = (hessians + hessians.transpose(0, 2, 1)) / 2
+        return lineb_rate_from_hessians(surface, band, masses, energy, 32, hessians, **units)
+
+    assert rate(0.0).negative_modes == 1
+    with pytest.raises(RuntimeError, match=named):
+        rate(7.0)
+    with pytest.raises(RuntimeError, match="noise in the forces hides in the Hessians whether the molecule"):
+        rate(300.0)
+
+
+def test_noise_in_the_hessians_does_not_raise_the_rate_on_average() -> None:
+    surface, seed, masses, energy = ammonia()
+    units = {"hbar": 0.0646541, "boltzmann": 8.617333e-5, "molecular": True, "batch_surface": True}
+    band = lineb_solve(surface, seed, masses, energy, 1e-3, 1e-3, beads=0, max_steps=3000, **units).positions
+    shifts = 1e-3 * np.eye(12)
+    exact = np.stack([(surface(x + shifts)[1] - surface(x - shifts)[1]) / 2e-3 for x in band])
+    draw = np.random.default_rng(11)
+
+    def rate(noise: float) -> LinebResult:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            hessians = exact + noise * draw.normal(size=exact.shape)
+            return lineb_rate_from_hessians(surface, band, masses, energy, 32, hessians, **units)
+
+    right = rate(0.0)
+    assert right.log_rate_noise_shift == 0
+    rates = [rate(0.6) for _ in range(60)]
+    off = np.array([r.log_rate_over_reactant for r in rates]) - right.log_rate_over_reactant
+    taken = np.array([r.log_rate_noise_shift for r in rates])
+    assert np.mean(off + taken) > 0.12
+    assert abs(np.mean(off)) < 0.08
+    assert all(abs(o) < r.log_rate_hessian_error for o, r in zip(off, rates, strict=True))
+    assert all(t < r.log_rate_hessian_error for t, r in zip(taken, rates, strict=True))
+
+
+def test_symmetric_hessians_of_a_molecule_show_their_noise() -> None:
+    surface, seed, masses, energy = ammonia()
+    units = {"hbar": 0.0646541, "boltzmann": 8.617333e-5, "molecular": True, "batch_surface": True}
+    band = lineb_solve(surface, seed, masses, energy, 1e-3, 1e-3, beads=0, max_steps=3000, **units).positions
+    shifts = 1e-3 * np.eye(12)
+    exact = np.stack([(surface(x + shifts)[1] - surface(x - shifts)[1]) / 2e-3 for x in band])
+    exact = (exact + exact.transpose(0, 2, 1)) / 2
+    still = np.eye(12) - np.kron(np.ones((4, 4)) / 4, np.eye(3))
+
+    def rate(hessians: np.ndarray, at: np.ndarray = band) -> LinebResult:
+        return lineb_rate_from_hessians(surface, at, masses, energy, 128, hessians, **units)
+
+    right = rate(exact)
+    assert right.log_rate_hessian_error < 1e-4
+    draw = np.random.default_rng(5)
+    for _ in range(5):
+        noise = 0.7 * draw.normal(size=exact.shape)
+        raw, symmetric = exact + noise, exact + (noise + noise.transpose(0, 2, 1)) / 2
+        for hessians in (raw, symmetric, still @ symmetric @ still):
+            with pytest.warns(RuntimeWarning, match="the Hessians have noise"):
+                found = rate(hessians)
+            off = abs(found.log_rate_over_reactant - right.log_rate_over_reactant)
+            assert off < found.log_rate_hessian_error < 3
+            assert found.log_rate_noise_shift > 0
+
+
+def test_a_ring_without_one_direction_down_has_no_rate() -> None:
+    def surface(x: np.ndarray, *, across: float) -> tuple[np.ndarray, np.ndarray]:
+        height = np.cosh(x[:, 0]) ** -2
+        slope = [-2 * height * np.tanh(x[:, 0]), across * x[:, 1], x[:, 2]]
+        return height + (across * x[:, 1] ** 2 + x[:, 2] ** 2) / 2, np.stack(slope, axis=1)
+
+    seed = np.zeros((11, 3))
+    seed[:, 0] = np.linspace(-1.4, 1.4, 11)
+    options = {"beads": 32, "endpoint_kappa": 0.2, "batch_surface": True, "max_steps": 2000}
+    others = "The path has not converged, crosses a saddle of a higher order, has too few Hessians or replicas, or has Hessians over too long a step. It can also be that nothing holds"
+    for more in ({}, {"interpolated_hessian": True}):
+        assert lineb_solve(partial(surface, across=1.0), seed, np.ones(1), 0.4, 1e-4, 1e-4, **options, **more).negative_modes == 1
+        with pytest.raises(RuntimeError, match=f"the orbit has 2 negative modes, and a rate needs exactly one. {others}"):
+            lineb_solve(partial(surface, across=-0.05), seed, np.ones(1), 0.4, 1e-4, 1e-4, **options, **more)
+
+    def valley(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        height, off = np.cosh(x[:, 0]) ** -2, x[:, 1] - x[:, 0] ** 2
+        slope = [-2 * height * np.tanh(x[:, 0]) - 2 * off * x[:, 0], off, x[:, 2]]
+        return height + (off**2 + x[:, 2] ** 2) / 2, np.stack(slope, axis=1)
+
+    bent = seed.copy()
+    bent[:, 1] = seed[:, 0] ** 2
+    for more in ({}, {"interpolated_hessian": True}):
+        solve = partial(lineb_solve, valley, bent, np.ones(1), 0.4, 1e-3, 1e-3, **options, **more)
+        assert solve(image_hessian_step=1e-3).negative_modes == 1
+        with pytest.raises(RuntimeError, match="The step of the Hessians is long enough to put them off by that: take a shorter one"):
+            solve(image_hessian_step=0.5)
+
+    stiff = partial(surface, across=1.0)
+    band = lineb_solve(stiff, seed, np.ones(1), 0.4, 1e-4, 1e-4, **(options | {"beads": 0})).positions
+    hessians = np.stack([np.eye(3)] * len(band))
+    with pytest.raises(RuntimeError, match=f"the orbit has no negative mode, and a rate needs exactly one. {others}"):
+        lineb_rate_from_hessians(stiff, band, np.ones(1), 0.4, 32, hessians, batch_surface=True)
+
+
+def test_a_ring_relaxes_only_on_request_and_says_what_came_of_it() -> None:
+    def surface(x: np.ndarray, *, edge: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
+        if (x[:, 1] < edge).any():
+            raise ValueError("no forces beside the path")
+        height = np.cosh(x[:, 0]) ** -2
+        bent = x[:, 1] ** 2 - 0.09
+        slope = [-2 * height * np.tanh(x[:, 0]), bent * x[:, 1] / 9, x[:, 2]]
+        return height + bent**2 / 36 + x[:, 2] ** 2 / 2, np.stack(slope, axis=1)
+
+    seed = np.zeros((21, 3))
+    seed[:, 0] = np.linspace(-1.02, 1.02, 21)
+    options = {"beads": 32, "hbar": 0.1, "batch_surface": True, "max_steps": 5000}
+
+    def solve(bend: float, **more: object) -> LinebResult:
+        seed[:, 1] = bend
+        return lineb_solve(surface, seed, np.ones(1), 0.4, 2.5e-3, 2.5e-3, **options, **more)
+
+    def value(result: LinebResult) -> float:
+        return result.log_rate_over_reactant + 8 * result.half_period
+
+    right = value(solve(0.3))
+    band = solve(0.45)
+    assert (band.ring_relaxed, band.ring_kept_reason) == (None, "")
+    for more in ({}, {"interpolated_hessian": True}):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            relaxed = solve(0.45, relax_ring=True, return_orbit=True, **more)
+        assert (relaxed.ring_relaxed, relaxed.ring_kept_reason) == (True, "")
+        assert abs(value(relaxed) - right) < 0.02 < 0.3 < abs(value(band) - right)
+        assert relaxed.log_rate_path_error < 0.1
+        assert np.abs(relaxed.orbit.positions[:, 1] - 0.3).max() < 1e-3
+
+    far = "^the band is too far from the ring that is at rest at its temperature to tell how far log_rate_over_reactant is off: set relax_ring=True"
+    with pytest.warns(RuntimeWarning, match=far):
+        loose = solve(0.18)
+    assert loose.log_rate_path_error == np.inf
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert abs(value(solve(0.18, relax_ring=True)) - right) < 0.02
+
+    step = 1e-5 * np.eye(3)
+    hessians = [(surface(x + step)[1] - surface(x - step)[1]) / 2e-5 for x in band.positions]
+
+    def curled(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        energy, gradient = surface(x, edge=-np.inf)
+        return energy, gradient + np.stack([x[:, 2], 0 * x[:, 0], -x[:, 0]], axis=1)
+
+    def rate(forces: object, *, relax_ring: bool) -> LinebResult:
+        return lineb_rate_from_hessians(
+            forces,
+            band.positions,
+            np.ones(1),
+            0.4,
+            32,
+            np.stack(hessians),
+            hbar=0.1,
+            batch_surface=True,
+            relax_ring=relax_ring,
+        )
+
+    given = rate(surface, relax_ring=True)
+    assert given.ring_relaxed
+    assert abs(value(given) - right) < 0.02
+    with pytest.warns(RuntimeWarning, match="puts the Hessians at the relaxed ring off: use forces with less noise"):
+        off = rate(curled, relax_ring=True)
+    assert off.ring_relaxed
+    assert off.log_rate_hessian_error > 0.5
+    hidden = partial(surface, edge=0.42)
+    alone = rate(hidden, relax_ring=False)
+    with pytest.warns(RuntimeWarning, match="did not relax, because surface evaluation failed"):
+        kept = rate(hidden, relax_ring=True)
+    assert kept.ring_relaxed is False
+    assert "surface evaluation failed" in kept.ring_kept_reason
+    assert kept.log_rate_over_reactant == alone.log_rate_over_reactant
+    assert kept.log_rate_path_error == alone.log_rate_path_error
 
 
 def test_lineb_fixed_endpoint_coefficient() -> None:
@@ -455,11 +812,14 @@ def test_interpolated_hessian_orbit_reuses_each_measured_replica(beads):
     assert result.curvature_evaluations == 2*positions.size
     assert result.bead_evaluations == beads
     assert result.image_hessian_step == 0.005
-    assert result.rate_calls == 2*positions.size+beads
+    # The error of the band may take more, after the orbit.
+    beside = result.rate_calls - 2*positions.size - beads
+    assert beside >= 0
+    orbit = observed[len(observed)-beside-beads:len(observed)-beside]
     assert result.log_rate_over_reactant == plain.log_rate_over_reactant
     assert result.orbit is not None
-    np.testing.assert_array_equal(result.orbit.positions,np.concatenate([row for row, _ in observed[-beads:]]))
-    np.testing.assert_array_equal(result.orbit.gradients,np.concatenate([g for _,g in observed[-beads:]]))
+    np.testing.assert_array_equal(result.orbit.positions,np.concatenate([row for row, _ in orbit]))
+    np.testing.assert_array_equal(result.orbit.gradients,np.concatenate([g for _,g in orbit]))
 
 
 def test_hessian_step_lost_in_rounding_is_an_error():

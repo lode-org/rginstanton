@@ -52,6 +52,16 @@ impl WardStencil {
         }
     }
 
+    /// The power of the step in the error of the difference.
+    #[cfg(any(test, feature = "lineb-interpolated-hessian"))]
+    pub(crate) fn order(self) -> i32 {
+        match self {
+            Self::Central => 2,
+            Self::FivePointD5 => 4,
+            Self::SevenPointD7 => 6,
+        }
+    }
+
     /// Displaced gradient evaluations required per queried direction.
     pub fn evals_per_direction(self) -> usize {
         2 * self.radii_and_weights().len()
@@ -220,6 +230,12 @@ pub struct WardHessian {
     pub rigid_skew: f64,
     /// Frobenius norm of the skew part of `Qᵀ W Q`.
     pub internal_skew: f64,
+    /// That skew part in mass-weighted coordinates.
+    #[cfg_attr(
+        not(any(test, feature = "lineb-interpolated-hessian")),
+        allow(dead_code)
+    )]
+    pub(crate) uneven: Array2<f64>,
 }
 
 fn cross_axis(axis: usize, v: [f64; 3]) -> [f64; 3] {
@@ -432,8 +448,10 @@ pub fn ward_rigid_frame(
 /// [`WardRigidRank::Three`] keeps the three translations and ignores
 /// the rotations. [`WardRigidRank::Five`] and [`WardRigidRank::Six`] keep
 /// that many leading singular directions of the six generators. The numerical
-/// rank is the count of singular values above `ε · 3N · σ_max`. A chosen rank
-/// above that count is refused. The nearly-linear reduction of
+/// rank is the count of singular values above `ε · 3N · max(σ_max, ‖M^{1/2} x‖)`.
+/// The second part is the rounding of the coordinates, so a straight molecule
+/// far from the origin has rank 5 too. A chosen rank above that count is
+/// refused. The nearly-linear reduction of
 /// [`ward_rigid_frame`] does not apply, so a small but numerically nonzero
 /// rotation stays when the caller asks for rank 6. That sixth column divides
 /// the rotated gradient by that singular value, so a tiny value amplifies
@@ -713,8 +731,15 @@ fn rigid_frame(
             }
         }
         RigidSelection::Fixed(chosen) => {
+            // A straight molecule far from the origin is straight only to the
+            // rounding of its coordinates, which grows with that distance.
+            let reach = (0..dof)
+                .map(|i| (masses.sqrt_at(i) * cartesian[i]).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            let rounding = tol.max(f64::EPSILON * (dof as f64) * reach);
             let wanted = chosen.count();
-            if wanted > independent {
+            if sigma_all.len() < wanted || sigma_all[wanted - 1] <= rounding {
                 return Err(SaddleError::Invalid(
                     "requested Ward rigid rank exceeds the numerical rank".into(),
                 ));
@@ -881,12 +906,15 @@ pub fn ward_complete_from_internal_hvps(
     let qt_wq = frame.q.t().dot(&wq);
     let mut internal_skew2 = 0.0;
     let mut s_qq = Array2::<f64>::zeros((n_int, n_int));
+    let mut skew_qq = Array2::<f64>::zeros((n_int, n_int));
     for i in 0..n_int {
         s_qq[(i, i)] = qt_wq[(i, i)];
         for j in (i + 1)..n_int {
             let mean = 0.5 * (qt_wq[(i, j)] + qt_wq[(j, i)]);
             let skew = 0.5 * (qt_wq[(i, j)] - qt_wq[(j, i)]);
             internal_skew2 += 2.0 * skew * skew;
+            skew_qq[(i, j)] = skew;
+            skew_qq[(j, i)] = -skew;
             s_qq[(i, j)] = mean;
             s_qq[(j, i)] = mean;
         }
@@ -946,6 +974,7 @@ pub fn ward_complete_from_internal_hvps(
         rigid_residual,
         rigid_skew: rigid_skew2.sqrt(),
         internal_skew: internal_skew2.sqrt(),
+        uneven: frame.q.dot(&skew_qq).dot(&frame.q.t()),
     })
 }
 

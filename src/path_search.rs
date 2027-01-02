@@ -28,6 +28,17 @@ pub trait PathSurface: PointSurface {
     -> Result<Vec<Array2<f64>>, SaddleError>;
 }
 
+/// A converged search goes on as long as a step leaves less than this part of
+/// the force or of the step after it. Noise in the forces ends that. A step cut
+/// to the longest step of the search has to gain its share of the rest.
+const SETTLING: f64 = 0.9;
+
+/// Most of these steps, without those that were cut.
+const SETTLING_STEPS: usize = 8;
+
+/// Longest such step that is left out, over the extent of the path.
+pub(crate) const SETTLED: f64 = 1e-6;
+
 /// Linear conditions `N^T q = target` on the nodes of a path.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PathConstraints {
@@ -214,6 +225,112 @@ pub(crate) trait Stepper {
         }
         Ok((state, status.unwrap_or(PathSearchStatus::IterationLimit)))
     }
+}
+
+/// A search that can go on from the path on which it has converged until only the
+/// noise of the forces is left.
+///
+/// A force that the tolerance accepts leaves a soft vibration, such as the bend
+/// of a nearly straight molecule, far from its minimum, and a rate takes the
+/// Hessian there. The length of the next step tells that, and the force does
+/// not.
+pub(crate) trait Settles: Stepper {
+    /// A Newton step.
+    type Step;
+
+    fn path(state: &Self::State) -> &[Array1<f64>];
+
+    fn displacement(step: &Self::Step) -> &[Array1<f64>];
+
+    /// Take the search Hessians along the path of `state`.
+    fn look_along(&mut self, state: &mut Self::State) -> Result<(), SaddleError>;
+
+    /// Take back the last look, at a path that is refused.
+    fn look_back(&mut self) {}
+
+    /// The step from `state` to the zero of the gradient for the search Hessians
+    /// at hand, or none where the path has a free direction.
+    fn step_from(&self, state: &Self::State) -> Result<Option<Self::Step>, SaddleError>;
+
+    /// The fraction of a step that keeps it within the limits of the search.
+    fn admitted(&self, state: &Self::State, step: &Self::Step) -> f64;
+
+    /// The state after `scale` times a step.
+    fn trial(
+        &mut self,
+        state: &Self::State,
+        step: &Self::Step,
+        scale: f64,
+    ) -> Result<Self::State, SaddleError>;
+
+    /// The force that is left at `state`, on the scale of `reference`.
+    fn residual(&self, state: &Self::State, reference: &Self::State) -> f64;
+
+    fn accept(&mut self, state: Self::State) -> Self::State;
+
+    /// Go on from the converged `state`. `known` says that the search Hessians
+    /// at hand are those of the last step to it; they tell whether to go on.
+    /// Returns whether it has looked at new ones.
+    fn settle(
+        &mut self,
+        mut state: Self::State,
+        known: bool,
+        limit: usize,
+        observe: &mut impl FnMut(&Self::State),
+    ) -> Result<(Self::State, bool), SaddleError> {
+        let least = SETTLED * extent(Self::path(&state));
+        let far = |step: &Self::Step| largest_norm(Self::displacement(step)) > least;
+        if known && !self.step_from(&state)?.as_ref().is_some_and(far) {
+            return Ok((state, false));
+        }
+        self.look_along(&mut state)?;
+        let mut step = self.step_from(&state)?;
+        let mut whole = 0;
+        for _ in 0..limit.max(SETTLING_STEPS) {
+            let Some(own) = step.filter(far) else { break };
+            let share = self.admitted(&state, &own);
+            let mut next = self.trial(&state, &own, share)?;
+            self.look_along(&mut next)?;
+            let Some(further) = self.step_from(&next)? else {
+                self.look_back();
+                break;
+            };
+            let length = |step: &Self::Step| norm(&flat(Self::displacement(step)));
+            let left = [
+                length(&further) / length(&own),
+                self.residual(&next, &state) / self.residual(&state, &state),
+            ];
+            let left = left[0].min(left[1]);
+            if !(left < 1.0 && self.outcome(&next) == Some(PathSearchStatus::Converged)) {
+                self.look_back();
+                break;
+            }
+            state = self.accept(next);
+            observe(&state);
+            whole += usize::from(share == 1.0);
+            if left > 1.0 - (1.0 - SETTLING) * share || whole == SETTLING_STEPS {
+                break;
+            }
+            step = Some(further);
+        }
+        Ok((state, true))
+    }
+}
+
+/// Longest distance of a node from the first one.
+pub(crate) fn extent(path: &[Array1<f64>]) -> f64 {
+    path.iter()
+        .map(|node| norm(&(node - &path[0])))
+        .fold(0.0, f64::max)
+}
+
+/// How the Hessians along a path change when it moves a little.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Bend {
+    /// The displacement of every node.
+    pub(crate) way: Vec<Array1<f64>>,
+    /// The change of the Hessian there.
+    pub(crate) turns: Vec<Array2<f64>>,
 }
 
 /// The largest distance between corresponding points.

@@ -1,4 +1,4 @@
-//! Compiles and runs tests/c/lineb_abi.c against the built cdylib.
+//! Compiles and runs the programs in tests/c against the built cdylib.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -23,6 +23,12 @@ fn cc() -> Option<String> {
 #[cfg_attr(not(feature = "capi"), ignore)]
 fn lineb_c_abi() {
     run_c_contract("lineb_abi", "RGINSTANTON_LINEB_ABI_OK");
+}
+
+#[test]
+#[cfg_attr(not(feature = "capi"), ignore)]
+fn levels_of_vibrations() {
+    run_c_contract("vibration_levels", "RGINSTANTON_VIBRATION_LEVELS_OK");
 }
 
 #[cfg(all(feature = "gpridge", feature = "capi"))]
