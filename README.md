@@ -30,4 +30,4 @@ Run the workflow by hand on a branch to build and test the distributions. Such a
 
 PyPI and crates.io trust the workflow file `release.yml` of this repository with the environments `pypi` and `crates-io`. A new PyPI project can use a pending publisher. For a crate that crates.io does not know yet, store a scoped `CARGO_REGISTRY_TOKEN` in the environment `crates-io`, and remove it once the crate has its trusted publisher.
 
-The workflow `docs` publishes the manual of `main` on GitHub Pages and on the Cloudflare Pages project `rginstanton-docs` from one build. It then waits until https://rginstanton.rgoswami.me serves that commit. The environment `github-pages` holds the Cloudflare account ID and a token with Pages Write access.
+The workflow `docs` publishes the manual of `main` on GitHub Pages from one build; `https://rginstanton.rgoswami.me` serves the published documentation.

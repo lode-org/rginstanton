@@ -4,8 +4,8 @@ extensions = ["sphinxcontrib.bibtex", "meerkat.sphinx_site"]
 
 html_theme_options = {"accent_color": "indigo"}
 
-# Cloudflare Pages reads _headers and _routes.json at the root of the site.
-html_extra_path = ["_headers", "_routes.json"]
+# Static hosts read _headers at the root of the site.
+html_extra_path = ["_headers"]
 
 # Escape closes the menu of the header, and a long identifier breaks after a separator.
 html_js_files = ["nav-dismiss.js", "code-breaks.js"]
