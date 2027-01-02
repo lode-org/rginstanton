@@ -135,7 +135,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/python_abi-3.15-9_cp315.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/sysroot_linux-64-2.28-h4ee821c_9.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/tzdata-2026e-h5d301ff_0.conda
-      - pypi: git+https://github.com/TurtleTech-ehf/meerkat?tag=v0.10.3#0f1be1664e3b6f36cd05393b53803056286a07d9
+      - pypi: git+https://github.com/TurtleTech-ehf/meerkat?tag=v0.13.3#689ed154940b0d91d4f2ad5f1d240d9f0e4a6f85
       - pypi: https://files.pythonhosted.org/packages/01/f9/575c8d760eae1fc99651b7cc5efd96ad5379ca4d6b53750b0fb4fe983f34/imagesize-2.0.1-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/04/54/6f679c435d28e0a568d8e8a7c0a93a09010818634c3c3907fc98d8983770/roman_numerals-4.1.0-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/0a/7b/18a8c0bcec9182c05a0b3ec2a776bba4ead82750a55ff798e8d406dae604/sphinxcontrib_htmlhelp-2.1.0-py3-none-any.whl
@@ -2024,9 +2024,9 @@ packages:
   run_exports: {}
   size: 119208
   timestamp: 1792758382821
-- pypi: git+https://github.com/TurtleTech-ehf/meerkat?tag=v0.10.3#0f1be1664e3b6f36cd05393b53803056286a07d9
+- pypi: git+https://github.com/TurtleTech-ehf/meerkat?tag=v0.13.3#689ed154940b0d91d4f2ad5f1d240d9f0e4a6f85
   name: meerkat-stats
-  version: 0.10.3
+  version: 0.13.3
   requires_dist:
   - myst-parser>=4 ; extra == 'site'
   - shibuya==2026.7.12 ; extra == 'site'
